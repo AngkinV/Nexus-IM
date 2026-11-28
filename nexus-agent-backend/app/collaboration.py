@@ -47,6 +47,8 @@ class AnalystResult:
     usage_out: int = 0
     tool_calls: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     ms: int = 0
+    finish_reason: str = "stop"
+    limited: bool = False
 
     def as_payload(self) -> dict[str, Any]:
         return {
@@ -57,6 +59,8 @@ class AnalystResult:
             "usage": {"inputTokens": self.usage_in, "outputTokens": self.usage_out},
             "toolCalls": self.tool_calls,
             "ms": self.ms,
+            "finishReason": self.finish_reason,
+            "limited": self.limited,
         }
 
 
@@ -71,13 +75,13 @@ async def _one(agent_id: str, base: list[dict[str, Any]], client: LLMClient, emi
         start_options["_runtime_start"] = (emit, start_data)
     else:
         await emit("stage", start_data)
-    messages = [{"role": "system", "content": _BRIEF[agent_id]}, *base]
+    messages = [{"role": "system", "content": _BRIEF[agent_id] + " 直接给关键结论，最多8个简短要点，优先回答本问题，不重复历史。"}, *base]
     result = AnalystResult(agent_id, "")
     parts: list[str] = []
-    finish = "stop"
+    finish = "interrupted"
     try:
         stream = client.complete(messages, **start_options, tools=None, temperature=options.temperature,
-                                 max_tokens=min(options.maxOutputTokens, 2048), timeout_sec=120)
+                                 max_tokens=options.maxOutputTokens, timeout_sec=120)
         async with contextlib.aclosing(stream) as chunks:
             async for chunk in chunks:
                 if chunk.kind == "text" and chunk.text:
@@ -100,16 +104,25 @@ async def _one(agent_id: str, base: list[dict[str, Any]], client: LLMClient, emi
         finish, result.error = "error", f"{type(exc).__name__}: {str(exc)[:160]}"
     result.text = "".join(parts)
     result.ms = int((time.monotonic() - started) * 1000)
-    if finish not in ("stop",) and not result.error:
-        result.error = f"the analyst stopped with {finish}"
+    result.finish_reason = finish
+    result.limited = finish == "length" and bool(result.text.strip()) and not result.error
+    # A provider's output-limit stop is not an unavailable model. Use visible
+    # findings as explicitly limited evidence, never reasoning or filtered text.
+    if finish != "stop" and not result.limited and not result.error:
+        result.error = ("output token limit reached before any visible analysis; increase the configured output budget"
+                        if finish == "length" else f"the analyst stopped with {finish}")
+    if not result.text.strip() and not result.error:
+        result.error = "the analyst returned no visible analysis"
     if result.error:
         await emit("error", {"code": "AGENT_MODEL_50202", "scope": "agent",
             "agentId": agent_id, "nodeId": node_id, "message": result.error})
     if result.text:
-        await emit("agent_output", {"agentId": agent_id, "nodeId": node_id, "iteration": 1, "text": result.text})
-    await emit("stage", {"phase": "model", "status": "failed" if result.error else "done", "agentId": agent_id,
+        await emit("agent_output", {"agentId": agent_id, "nodeId": node_id, "iteration": 1, "text": result.text,
+                                    "finishReason": result.finish_reason, "limited": result.limited})
+    await emit("stage", {"phase": "model", "status": "failed" if result.error else "limited" if result.limited else "done", "agentId": agent_id,
                          "nodeId": node_id, "parentIds": parent_ids, "iteration": 1, "ms": result.ms,
-                         "inputTokens": result.usage_in, "outputTokens": result.usage_out})
+                         "inputTokens": result.usage_in, "outputTokens": result.usage_out,
+                         "finishReason": result.finish_reason, "limited": result.limited})
     return result
 
 
@@ -147,7 +160,7 @@ async def run_collaboration(messages: list[dict[str, Any]], client: LLMClient, t
                 "nodeId": f"{node_id}-{agent_id}", "ms": result.ms, **source})
             return result
         result = await _one(agent_id, messages, client, emit, options, f"{node_id}-{agent_id}", [node_id])
-        if store and not result.error:
+        if store and not result.error and not result.limited:
             await store.commit(run_id, "agent", agent_id, fingerprint,
                 {"result": dataclasses.asdict(result), "attemptId": attempt_id})
         return result
@@ -171,7 +184,10 @@ async def run_collaboration(messages: list[dict[str, Any]], client: LLMClient, t
                 "usage_out": sum(r.usage_out for r in results), "agent_results": [r.as_payload() for r in results],
                 "failed": True, "artifacts": [], "sources": []}
 
-    brief = "\n\n".join(f"[{r.agent_id}]\n{r.text}" for r in usable)
+    brief = "\n\n".join(
+        f"[{r.agent_id}{'：输出长度截断，仅为部分发现；不要当完整结论' if r.limited else ''}]\n{r.text}"
+        for r in usable
+    )
     skipped = [r.agent_id for r in results if r not in usable]
     synth_messages = [
         {"role": "system", "content": _SYNTH},
@@ -218,7 +234,7 @@ async def run_collaboration(messages: list[dict[str, Any]], client: LLMClient, t
         failure = failure or f"synthesis stopped with {finish}"
         await emit("error", {"code": "AGENT_MODEL_50202", "scope": "run", "agentId": "synth",
             "nodeId": synth_node, "message": failure})
-    await emit("stage", {"phase": "model", "status": "failed" if failure else "done", "agentId": "synth",
+    await emit("stage", {"phase": "model", "status": "failed" if failure else "limited" if finish != "stop" else "done", "agentId": "synth",
                          "nodeId": synth_node, "iteration": 1, "ms": int((time.monotonic() - synth_started) * 1000),
                          "inputTokens": usage_in, "outputTokens": usage_out,
                          "finishReason": finish})
