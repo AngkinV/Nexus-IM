@@ -1171,3 +1171,112 @@ async def test_the_service_starts_with_the_scope_policy_installed_once(monkeypat
     assert orchestrator.authorization_binding(request) == orchestrator.authorization_binding(
         request.model_copy(update={"scope": again})) == [[request.scope.scopeKey, 1]]
 
+
+async def test_three_length_limited_analysts_still_produce_an_honest_synthesis(monkeypatch):
+    rig = install(collab_case([
+        [{"text": "code partial finding"}, {"finish": "length"}],
+        [{"text": "doc partial finding"}, {"finish": "length"}],
+        [{"text": "arch partial finding"}, {"finish": "length"}],
+        [{"text": "joined limited findings"}, {"finish": "stop"}],
+    ]), monkeypatch)
+    events = await rig.run()
+    # Observe the public error/result, not merely the branch that was taken.
+    assert not [e for e in events if e.name == "error" and e.data.get("code") == "AGENT_COLLAB_50203"]
+    assert final(events)["answer"] == "joined limited findings"
+    assert final(events)["finishReason"] == "stop"
+    assert model_starts(events) == 4
+    synthesis_input = rig.model.calls[-1]["messages"][-1]["content"]
+    for agent in ("code", "doc", "arch"):
+        assert f"[{agent}：输出长度截断，仅为部分发现；不要当完整结论]" in synthesis_input
+    outputs = [e.data for e in events if e.name == "agent_output"]
+    assert len(outputs) == 3 and all(e["limited"] and e["finishReason"] == "length" for e in outputs)
+    assert rig.memory.turns == [["user", "查询本会话"], ["assistant", "joined limited findings"]]
+    ends = [e.data for e in events if e.name == "stage" and e.data.get("agentId") in ("code", "doc", "arch") and e.data.get("status") != "start"]
+    assert len(ends) == 3 and all(e["status"] == "limited" and e["finishReason"] == "length" for e in ends)
+
+
+async def test_reasoning_only_length_analysts_do_not_become_fake_visible_results(monkeypatch):
+    rig = install(collab_case([
+        [{"reasoning": "private thought"}, {"finish": "length"}],
+        [{"finish": "length"}],
+        [{"finish": "length"}],
+    ]), monkeypatch)
+    events = await rig.run()
+    assert not [e for e in events if e.name == "agent_output"]
+    assert len(rig.model.calls) == 3
+    assert final(events)["finishReason"] == "error"
+    assert rig.memory.turns == [["user", "查询本会话"]]
+
+
+async def test_limited_analysts_do_not_disguise_true_provider_failures(monkeypatch):
+    rig = install(collab_case([
+        [{"text": "limited code"}, {"finish": "length"}],
+        [{"error": "provider error"}, {"finish": "error"}],
+        [{"text": "complete arch"}, {"finish": "stop"}],
+        [{"text": "joined with disclosure"}, {"finish": "stop"}],
+    ]), monkeypatch)
+    events = await rig.run()
+    assert final(events)["answer"] == "joined with disclosure"
+    errors = [e.data for e in events if e.name == "error"]
+    assert [(e.get("scope"), e.get("agentId")) for e in errors] == [("agent", "doc")]
+    assert len(rig.model.calls) == 4
+
+
+async def test_limited_analyst_is_recomputed_when_synthesis_resumes(monkeypatch):
+    rig = install(collab_case([
+        [{"text": "limited code"}, {"finish": "length"}], analyst("doc complete"), analyst("arch complete"),
+        [{"text": "half synthesis"}, {"finish": "timeout"}],
+        analyst("code now complete"), [{"text": "full synthesis"}, {"finish": "stop"}],
+    ]), monkeypatch)
+    first = await rig.run()
+    assert final(first)["finishReason"] == "timeout"
+    second = await rig.resume(final(first)["runId"])
+    assert final(second)["answer"] == "full synthesis" and final(second)["finishReason"] == "stop"
+    assert len(rig.model.calls) == 6
+    reused = [e.data["agentId"] for e in second if e.name == "stage" and e.data.get("reused")]
+    assert sorted(reused) == ["arch", "doc"]
+    assert usage(second)["modelCalls"] == 6
+
+
+async def test_collaboration_honors_explicit_budget_above_old_2048_cap():
+    from app.collaboration import _one
+    from app.llm.base import LLMChunk
+    from app.schemas import Options
+    class Client:
+        async def complete(self, messages, **kwargs):
+            self.budget = kwargs["max_tokens"]
+            yield LLMChunk(kind="text", text="visible finding")
+            yield LLMChunk(kind="finish", finish_reason="stop")
+    c = Client()
+    async def emit(*args):
+        pass
+    r = await _one("code", [], c, emit, Options(maxOutputTokens=8192), "code", [])
+    assert c.budget == 8192 and r.finish_reason == "stop" and not r.limited and not r.error
+
+
+@pytest.mark.parametrize("ending", ["content_filter", "timeout", "error"])
+async def test_unusable_analyst_terminal_states_are_not_partial_evidence(monkeypatch, ending):
+    rig = install(collab_case([
+        [{"text": "must not synthesize this"}, {"finish": ending}],
+        [{"finish": ending}], [{"finish": ending}],
+    ]), monkeypatch)
+    events = await rig.run()
+    assert len(rig.model.calls) == 3 and final(events)["finishReason"] == "error"
+    assert [e for e in events if e.name == "error" and e.data.get("code") == "AGENT_COLLAB_50203"]
+    assert rig.memory.turns == [["user", "查询本会话"]]
+
+
+async def test_an_empty_analyst_result_is_failed_and_not_reused_as_complete():
+    from app.collaboration import _one
+    from app.llm.base import LLMChunk
+    from app.schemas import Options
+    class Client:
+        async def complete(self, messages, **kwargs):
+            yield LLMChunk(kind="text", text="   ")
+            yield LLMChunk(kind="finish", finish_reason="stop")
+    events = []
+    async def emit(kind, payload):
+        events.append((kind, payload))
+    r = await _one("code", [], Client(), emit, Options(), "code", [])
+    assert r.error and not r.limited
+    assert events[-1][1]["status"] == "failed"
