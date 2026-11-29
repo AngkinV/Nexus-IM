@@ -24,11 +24,13 @@ test('only backend loaded receipts claim actual use',()=>{
   ]}),['first · r1'])
   assert.deepEqual(contextSkillNames(null),[])
 })
-test('role settings and workbench reuse the same editor and real source endpoint',async()=>{
+test('role conversation and workbench reuse the same editor and real source endpoint',async()=>{
   const settings=await readFile(new URL('./RoleSettingsPanel.vue',import.meta.url),'utf8')
+  const conversation=await readFile(new URL('../../views/companion/RoleChatView.vue',import.meta.url),'utf8')
   const drawer=await readFile(new URL('../agent/AgentArtifactDrawer.vue',import.meta.url),'utf8')
   const api=await readFile(new URL('../../services/companionSkills.js',import.meta.url),'utf8')
-  assert.match(settings,/<RoleSkillsPanel :role-id="activeRole.id"/)
+  assert.doesNotMatch(settings,/<RoleSkillsPanel/)
+  assert.match(conversation,/<RoleSkillsPanel[^>]+:role-id="skillsRoleId"[^>]+conversation-scoped/)
   assert.match(drawer,/<RoleSkillsPanel[^>]+:artifact-id=/)
   assert.match(api,/\/from-artifact/)
   assert.match(api,/_settingsOwner/)

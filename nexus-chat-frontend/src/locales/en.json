@@ -388,6 +388,7 @@
     "encryptionTurnedOff": "Local encryption disabled",
     "resetConfirm": "Restore interface, notification and rendering defaults. Language, local encryption, role bindings and privacy are kept.",
     "roleLoadFailed": "Could not load role settings; stale local data is not used.",
+    "skillsConversationHint": "Manage skills and persona from the Skills / persona toolbar in the corresponding role conversation.",
     "assetLoadFailed": "Could not load the asset library. An empty list does not mean no server data.",
     "sessionUnverified": "Sign-in could not be verified. Settings are read-only until retry or sign-in succeeds; a local placeholder token is not authentication.",
     "roleManageHint": "Manage this account’s roles and models"

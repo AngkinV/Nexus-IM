@@ -388,6 +388,7 @@
     "encryptionTurnedOff": "已关闭本地加密",
     "resetConfirm": "将恢复界面、通知与渲染偏好的默认值。语言、本地加密、角色绑定和隐私设置保持不变。",
     "roleLoadFailed": "无法读取角色设置，不能使用本地旧数据代替。",
+    "skillsConversationHint": "Skills 和人格请在对应角色对话的「Skills / 人格」工具行管理。",
     "assetLoadFailed": "模型或动作库读取失败，请重试；空列表不代表服务器没有数据。",
     "sessionUnverified": "未能验证登录状态，设置暂不可修改。请重试或重新登录；本地占位令牌不能代替真实登录。",
     "roleManageHint": "管理当前账号的角色与模型"
