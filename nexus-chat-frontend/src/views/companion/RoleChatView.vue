@@ -47,8 +47,6 @@
       </button>
 
       <div class="role-chat-actions">
-        <el-button :disabled="!activeRoleId || sending || closing" @click="skillsRoleId = activeRoleId">{{ roleText('skills') }}</el-button>
-        <el-button :disabled="!activeRoleId || sending || closing" @click="renameRole">{{ roleText('rename') }}</el-button>
         <!-- The model capsule from the design export: which engine is behind
              this character, one click from its settings. -->
         <button
@@ -82,6 +80,23 @@
         </button>
       </div>
     </header>
+    <section class="role-chat-tools" :aria-label="roleText('tools')">
+      <div class="role-tools-context">
+        <span class="role-tools-name" :title="activeRole?.name">{{ activeRole?.name || $t('companion.defaultName') }}</span>
+        <span class="role-tools-hint">{{ roleText('scope') }}</span>
+      </div>
+      <div class="role-tools-buttons">
+        <el-button class="role-tool-button" :disabled="!activeRoleId || sending || closing" :aria-label="roleText('skills')" aria-haspopup="dialog" :aria-expanded="skillsRoleId !== null" @click="skillsRoleId = activeRoleId">
+          <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+          <span>{{ roleText('skillsShort') }}</span>
+        </el-button>
+        <el-button class="role-tool-button" :disabled="!renameReady || sending || closing" :title="renameReady ? roleText('rename') : companionStore.sessionProtocolError || roleText('renameUnavailable')" @click="renameRole">
+          <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+          <span>{{ roleText('rename') }}</span>
+        </el-button>
+      </div>
+      <p v-if="activeRoleId && !renameReady" class="role-tools-note" role="status">{{ companionStore.sessionProtocolError || roleText('renameUnavailable') }}</p>
+    </section>
     <p v-if="companionStore.sessionProtocolError" role="alert">{{ companionStore.sessionProtocolError }}</p>
     <p v-if="companionStore.sessionNotice" role="status">{{ companionStore.sessionNotice }}</p>
     <CompanionContextNote :receipt="contextReceipt" style="padding-inline:16px" />
@@ -431,7 +446,8 @@ const dossierOpen = ref(false)
 // The model settings popover, opened from the header capsule.
 const modelPanelOpen = ref(false)
 const skillsRoleId = ref(null)
-const roleText = key => ({ zh: { skills: 'Skills 与人格', rename: '改名', name: '角色姓名', invalid: '姓名须为 1–50 个字符，不能只有空白或包含控制字符。', failed: '更新失败，请刷新后重试。' }, en: { skills: 'Skills & persona', rename: 'Rename', name: 'Role name', invalid: 'Use 1–50 characters without blank-only names or control characters.', failed: 'Update failed. Refresh and retry.' } }[locale.value.startsWith('en') ? 'en' : 'zh'][key])
+const renameReady = computed(() => !!activeRole.value && activeRoleId.value != null && activeRole.value.version != null && companionStore.activeSessionGeneration != null && (!activeSession.value || activeSession.value.version != null) && !companionStore.sessionProtocolError)
+const roleText = key => ({ zh: { skills: 'Skills 与人格', skillsShort: 'Skills / 人格', tools: '角色对话设置', scope: '此角色的技能、人格与姓名', renameUnavailable: '当前场次信息未就绪，读取完成后可改名。', rename: '改名', name: '角色姓名', invalid: '姓名须为 1–50 个字符，不能只有空白或包含控制字符。', failed: '更新失败，请刷新后重试。' }, en: { skills: 'Skills & persona', skillsShort: 'Skills / persona', tools: 'Role conversation settings', scope: 'Skills, persona and name for this role', renameUnavailable: 'Rename is available when the current scene has finished loading.', rename: 'Rename', name: 'Role name', invalid: 'Use 1–50 characters without blank-only names or control characters.', failed: 'Update failed. Refresh and retry.' } }[locale.value.startsWith('en') ? 'en' : 'zh'][key])
 watch(() => [activeRoleId.value, companionStore.ownerEpoch], () => { skillsRoleId.value = null }, { flush: 'sync' })
 async function skillsApplied(receipt) {
   const account = userId(), role = skillsRoleId.value, epoch = companionStore.ownerEpoch
@@ -449,11 +465,18 @@ async function skillsApplied(receipt) {
   }
 }
 async function renameRole() {
+  if (!renameReady.value) {
+    ElMessage.warning(companionStore.sessionProtocolError || roleText('renameUnavailable'))
+    return
+  }
   const account = userId(), role = activeRoleId.value, epoch = companionStore.ownerEpoch
   const expectedSession = companionStore.sessionToken()
   const selection = companionStore.selectionEpoch
   const roleVersion = activeRole.value.version
-  if (!expectedSession) return
+  if (!expectedSession) {
+    ElMessage.warning(companionStore.sessionProtocolError || roleText('renameUnavailable'))
+    return
+  }
   try {
     const result = await ElMessageBox.prompt(roleText('name'), roleText('rename'), {
       inputValue: activeRole.value.name,
@@ -1259,6 +1282,33 @@ function stop() {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.role-chat-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  flex-shrink: 0;
+  padding: 12px 16px;
+  background: var(--tg-surface);
+  border-bottom: 1px solid var(--tg-divider);
+}
+
+.role-tools-context { flex: 1 1 180px; min-width: 0; }
+.role-tools-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--tg-text-primary); }
+.role-tools-hint, .role-tools-note { font-size: 12px; line-height: 1.5; color: var(--tg-text-secondary); }
+.role-tools-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.role-tool-button { min-height: 36px; font-size: 13px; }
+.role-tool-button .material-symbols-outlined { font-size: 18px; margin-right: 5px; }
+.role-tools-buttons :deep(.el-button + .el-button) { margin-left: 0; }
+.role-tools-note { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 480px) {
+  .role-chat-tools { padding: 10px 12px; }
+  .role-tools-context, .role-tools-buttons { flex-basis: 100%; }
+  .role-tool-button { min-height: 44px; }
 }
 
 /* Model capsule: the engine behind this character, plus a way into its
