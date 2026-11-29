@@ -82,6 +82,22 @@ class CompanionMemoryEngineTest {
         engine.history(s,4000); assertTrue(s.getRollingSummary().contains("我喜欢喝茶")); assertFalse(s.getRollingSummary().contains("虚构"));
         assertEquals(2L,s.getSummaryThroughId()); verify(sessions).save(s);
     }
+
+    @Test void millionTokenHistoryReadsBeyondThirtyTwoTurnsAndRespectsTheForgetBarrier() {
+        TavernSession scene = new TavernSession(); scene.setId(10L); scene.setUserId(1L); scene.setRoleId(2L); scene.setSummaryResetThroughId(1L);
+        var rows = java.util.stream.LongStream.rangeClosed(1, 300).mapToObj(id -> {
+            var message = new CompanionMessage(); message.setId(301 - id); message.setContent("word ".repeat(1000)); return message;
+        }).toList();
+        when(messages.findBySessionIdOrderByIdDesc(eq(10L), any())).thenAnswer(invocation -> {
+            Pageable page = invocation.getArgument(1); int from = Math.min((int) page.getOffset(), rows.size());
+            return rows.subList(from, Math.min(from + page.getPageSize(), rows.size()));
+        });
+        var large = engine.history(scene, 1_000_000);
+        assertEquals(299, large.size()); assertEquals(2L, large.get(0).getId()); assertEquals(300L, large.get(298).getId());
+        var small = engine.history(scene, 32_000);
+        assertTrue(small.size() < large.size()); assertEquals(300L, small.get(small.size() - 1).getId());
+        verifyNoInteractions(gateway, memories);
+    }
     @Test void forgetWaitsForTheConversationRatherThanLettingOldRepliesReviveMemory() {
         var m=row();var service=mock(CompanionService.class,org.mockito.Mockito.CALLS_REAL_METHODS);var guard=new CompanionConversationGuard();
         org.springframework.test.util.ReflectionTestUtils.setField(service,"memoryRepository",memories);

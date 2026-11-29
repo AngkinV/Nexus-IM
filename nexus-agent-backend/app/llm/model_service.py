@@ -118,7 +118,11 @@ async def catalog(provider: dict | None) -> dict:
                     methods = row.get('supportedGenerationMethods') if gemini else None
                     chat = 'generateContent' in methods if isinstance(methods, list) else None
                     embed = 'embedContent' in methods if isinstance(methods, list) else None
-                    result['models'].append({'id':model,'chat':chat,'embedding':embed})
+                    input_limit = row.get('inputTokenLimit' if gemini else 'max_input_tokens')
+                    output_limit = row.get('outputTokenLimit' if gemini else 'max_tokens')
+                    result['models'].append({'id':model,'chat':chat,'embedding':embed,
+                        'maxInputTokens': input_limit if type(input_limit) is int and input_limit > 0 else None,
+                        'maxOutputTokens': output_limit if type(output_limit) is int and output_limit > 0 else None})
                 cursor = data.get('nextPageToken') if gemini else data.get('last_id') if data.get('has_more') else None
                 if data.get('has_more') and not gemini and not cursor and rows:
                     cursor = rows[-1]['id']
@@ -145,7 +149,7 @@ async def catalog(provider: dict | None) -> dict:
     return result
 
 
-async def events(provider: dict | None, messages: list[dict], temperature: float, max_tokens: int, timeout: int, stage: str):
+async def events(provider: dict | None, messages: list[dict], temperature: float, max_tokens: int | None, timeout: int, stage: str):
     visible = False
     error = None
     finish = None

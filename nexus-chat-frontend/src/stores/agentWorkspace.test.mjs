@@ -21,10 +21,10 @@ before(async () => {
     assert.ok(responses.length, `unexpected ${config.method} ${config.url}`)
     return responses.shift()()
   }
-  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR, configFile: false, optimizeDeps: { noDiscovery: true },
     root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
   ;({ agentAPI: api } = await server.ssrLoadModule('/src/services/agentApi.js'))
 })
 after(async () => { await server?.close(); axios.defaults.adapter = oldAdapter; globalThis.localStorage = oldStorage })

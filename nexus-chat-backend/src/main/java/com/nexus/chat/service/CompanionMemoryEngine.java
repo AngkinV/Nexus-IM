@@ -125,11 +125,21 @@ public class CompanionMemoryEngine {
     public List<CompanionMessage> history(TavernSession session, int tokenBudget) {
         if (session == null) return List.of();
         long barrier = Optional.ofNullable(session.getSummaryResetThroughId()).orElse(0L);
-        List<CompanionMessage> recent = new ArrayList<>(messages.findBySessionIdOrderByIdDesc(session.getId(), PageRequest.of(0, 32)));
-        recent.removeIf(m -> m.getId() == null || m.getId() <= barrier);
+        List<CompanionMessage> recent = new ArrayList<>();
+        int budget = tokenBudget;
+        boolean full = false;
+        for (int page = 0; page < 64 && !full; page++) {
+            var rows = messages.findBySessionIdOrderByIdDesc(session.getId(), PageRequest.of(page, 256));
+            for (CompanionMessage message : rows) {
+                if (message.getId() <= barrier || recent.size() == 16_000) { full = true; break; }
+                int tokens = CompanionService.estimateTokens(message.getContent()) + 8;
+                if (!recent.isEmpty() && tokens > budget) { full = true; break; }
+                recent.add(message);
+                budget -= tokens;
+            }
+            if (rows.size() < 256) break;
+        }
         Collections.reverse(recent);
-        int budget=Math.min(128000,Math.max(512,tokenBudget))*2;
-        while(recent.size()>1 && recent.stream().mapToInt(m -> Objects.toString(m.getContent(),"").length()).sum()>budget) recent.remove(0);
         if (!recent.isEmpty()) {
             long before = recent.get(0).getId();
             long through = Math.max(barrier, Optional.ofNullable(session.getSummaryThroughId()).orElse(0L));

@@ -118,6 +118,35 @@ class CompanionExchangeTest {
                 .thenReturn(new CompanionModelResolver.Resolved(binding, credential, true));
     }
 
+    @Test void staleSessionTokenRejectsBeforeAnyBusinessWrite() {
+        var active = new TavernSession(); active.setId(901L); active.setUserId(USER); active.setRoleId(ROLE); active.setVersion(2L);
+        when(sessionRepository.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(USER, ROLE, TavernSession.Status.active)).thenReturn(Optional.of(active));
+        when(sessionRepository.findFirstByUserIdAndRoleIdOrderByIdDesc(USER, ROLE)).thenReturn(Optional.of(active));
+        var request = new com.nexus.chat.dto.CompanionTurnRequest(ROLE, "late", null, "late-id", new com.nexus.chat.dto.CompanionSessionToken(900L, 0L, 900L));
+        assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.sendMessage(USER, request)).getStatusCode().value());
+        verify(messageRepository, never()).save(any()); verify(sessionRepository, never()).save(any());
+        verifyNoInteractions(conversationRepository, modelService, growthRepository, memoryRepository);
+    }
+
+    @Test void noActiveTokenIncludesTheLastClosedGeneration() {
+        var closed = new TavernSession(); closed.setId(900L); closed.setUserId(USER); closed.setRoleId(ROLE); closed.setStatus(TavernSession.Status.closed);
+        when(sessionRepository.findFirstByUserIdAndRoleIdOrderByIdDesc(USER, ROLE)).thenReturn(Optional.of(closed));
+        var request = new com.nexus.chat.dto.CompanionTurnRequest(ROLE, "late first line", null, "first", new com.nexus.chat.dto.CompanionSessionToken(null, null, 0L));
+        assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.sendMessage(USER, request)).getStatusCode().value());
+        verifyNoInteractions(conversationRepository, messageRepository, modelService);
+    }
+
+    @Test void closedRetriesCannotDeleteFragmentsOrMoveTheOriginalUserLine() {
+        var archived = new CompanionMessage(); archived.setId(11L); archived.setUserId(USER); archived.setRoleId(ROLE); archived.setConversationId(50L);
+        archived.setSessionId(900L); archived.setContent("original"); archived.setClientMsgId("closed-id");
+        var active = new TavernSession(); active.setId(901L); active.setRoleId(ROLE);
+        when(sessionRepository.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(USER, ROLE, TavernSession.Status.active)).thenReturn(Optional.of(active));
+        when(messageRepository.findFirstByUserIdAndRoleIdAndClientMsgIdOrderByIdAsc(USER, ROLE, "closed-id")).thenReturn(Optional.of(archived));
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.sendMessage(USER, ROLE, "replacement", null, "closed-id"));
+        assertTrue(error.getReason().contains("CLOSED_SESSION_RETRY")); assertEquals(900L, archived.getSessionId()); assertEquals("original", archived.getContent());
+        verify(messageRepository, never()).save(any()); verify(messageRepository, never()).delete(any()); verifyNoInteractions(modelService, conversationRepository);
+    }
+
     private void noModel() {
         when(modelResolver.resolve(USER, ROLE))
                 .thenReturn(new CompanionModelResolver.Resolved(null, null, true));
@@ -174,6 +203,7 @@ class CompanionExchangeTest {
         user.setSenderType(CompanionMessage.SenderType.user);
         user.setContent("晚上好");
         user.setSessionId(900L);
+        user.setConversationId(50L);
         CompanionMessage reply = new CompanionMessage();
         reply.setId(12L);
         reply.setRoleId(ROLE);
@@ -181,6 +211,8 @@ class CompanionExchangeTest {
         reply.setContent("坐吧。");
         reply.setFallback(false);
         reply.setSessionId(900L);
+        TavernSession active = new TavernSession(); active.setId(900L); active.setRoleId(ROLE);
+        when(sessionRepository.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(USER, ROLE, TavernSession.Status.active)).thenReturn(Optional.of(active));
         when(messageRepository.findFirstByUserIdAndRoleIdAndClientMsgIdOrderByIdAsc(USER, ROLE, "c-1"))
                 .thenReturn(Optional.of(user));
         when(messageRepository.findFirstByConversationIdAndIdGreaterThanOrderByIdAsc(50L, 11L))
@@ -204,6 +236,7 @@ class CompanionExchangeTest {
         user.setSenderType(CompanionMessage.SenderType.user);
         user.setContent("晚上好");
         user.setSessionId(900L);
+        user.setConversationId(50L);
         TavernSession active = new TavernSession();
         active.setId(900L);
         active.setRoleId(ROLE);

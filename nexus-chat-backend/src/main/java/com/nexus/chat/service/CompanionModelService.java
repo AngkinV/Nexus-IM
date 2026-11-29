@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,28 +30,25 @@ public class CompanionModelService {
     private final CompanionCryptoService cryptoService;
     private final PythonModelGateway gateway;
     private final int timeoutSec;
-    private final int maxReplyTokens;
 
     public CompanionModelService(CompanionCryptoService cryptoService, PythonModelGateway gateway,
-                                 @Value("${companion.model.read-timeout-sec:60}") int timeoutSec,
-                                 @Value("${companion.model.max-reply-tokens:1200}") int maxReplyTokens) {
+                                 @Value("${companion.model.read-timeout-sec:60}") int timeoutSec) {
         this.cryptoService = cryptoService;
         this.gateway = gateway;
         this.timeoutSec = Math.max(10, Math.min(300, timeoutSec));
-        this.maxReplyTokens = maxReplyTokens > 0 ? Math.min(8192, maxReplyTokens) : 1200;
     }
 
     /** The caller filters the state marker on both the blocking and streaming paths. */
     public ModelReply generateReply(CompanionPromptBuilder.Context ctx, List<CompanionMessage> history,
                                     CompanionModelBinding binding, ModelCredential credential) {
         return call(binding, credential, CompanionPromptBuilder.messages(ctx, history),
-                temperatureOf(binding), maxReplyTokens, timeoutSec, null);
+                temperatureOf(binding), binding == null ? null : binding.getMaxOutputTokens(), timeoutSec, null);
     }
 
     public ModelReply streamReply(CompanionPromptBuilder.Context ctx, List<CompanionMessage> history,
                                   CompanionModelBinding binding, ModelCredential credential, Consumer<String> onDelta) {
         return call(binding, credential, CompanionPromptBuilder.messages(ctx, history),
-                temperatureOf(binding), maxReplyTokens, timeoutSec, Objects.requireNonNull(onDelta));
+                temperatureOf(binding), binding == null ? null : binding.getMaxOutputTokens(), timeoutSec, Objects.requireNonNull(onDelta));
     }
 
     /** Thrown by a stream consumer to unwind the gateway read when the reader disconnects. */
@@ -170,7 +168,8 @@ public class CompanionModelService {
         String traits = fields.get("性格");
         String tone = fields.get("语气");
         if (name == null || traits == null || tone == null) return null;
-        if (name.length() > 50) name = name.substring(0, 50);
+        if (name.codePoints().anyMatch(Character::isISOControl)) return null;
+        if (name.codePointCount(0, name.length()) > 24) name = name.substring(0, name.offsetByCodePoints(0, 24));
         return new GeneratedRole(name, traits, tone, fields.get("此刻"), fields.get("来历"), fields.get("开场"));
     }
 
@@ -186,7 +185,7 @@ public class CompanionModelService {
                                 String presence, String background, String greeting) {}
 
     private ModelReply call(CompanionModelBinding binding, ModelCredential credential,
-                            List<Map<String, String>> messages, double temperature, int maxTokens,
+                            List<Map<String, String>> messages, double temperature, Integer maxTokens,
                             int timeout, Consumer<String> onDelta) {
         if (binding == null || !Boolean.TRUE.equals(binding.getEnabled()) || credential == null
                 || credential.getUserId() == null || !credential.getUserId().equals(binding.getUserId())
@@ -213,10 +212,19 @@ public class CompanionModelService {
         if (!hasKey && !ModelChannels.keyOptional(credential)) return ModelReply.configuration("no_api_key");
         ResolvedProvider channel = new ResolvedProvider(credential.getId(), ModelChannels.adapterName(credential, hasKey),
                 credential.getDisplayName(), base, model, key);
+        List<Map<String, String>> context = new ArrayList<>(messages);
+        int available = (binding.getContextHorizon() == null ? 128_000 : binding.getContextHorizon()) - (maxTokens == null ? 0 : maxTokens);
+        int estimated = context.stream().mapToInt(m -> CompanionService.estimateTokens(m.get("content")) + 8).sum();
+        while (estimated > available && context.size() > 2) {
+            do {
+                estimated -= CompanionService.estimateTokens(context.remove(1).get("content")) + 8;
+            } while (context.size() > 2 && !context.get(1).get("role").equals("user"));
+        }
+        if (estimated > available) return ModelReply.failure("CONTEXT_LENGTH", "Current input and output reserve exceed the requested context budget");
         // Do not catch exceptions from onDelta: unwinding is how a reader releases the stream.
         long owner = credential.getUserId();
-        JsonNode result = onDelta == null ? gateway.complete(owner, channel, messages, temperature, maxTokens, timeout)
-                : gateway.stream(owner, channel, messages, temperature, maxTokens, timeout, onDelta);
+        JsonNode result = onDelta == null ? gateway.complete(owner, channel, context, temperature, maxTokens, timeout)
+                : gateway.stream(owner, channel, context, temperature, maxTokens, timeout, onDelta);
         return ModelReply.from(result);
     }
 

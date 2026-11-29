@@ -104,12 +104,21 @@
               <p class="ms-field-note">{{ $t('companion.modelSettings.contextNote') }}</p>
             </div>
             <select v-model.number="draft.contextHorizon" class="ms-select nx-field nx-field-sm" :aria-label="$t('companion.modelSettings.contextHorizon')" :disabled="busy">
-              <option v-if="![128000, 64000, 32000].includes(draft.contextHorizon)" :value="draft.contextHorizon">{{ draft.contextHorizon }}</option>
+              <option v-if="![1000000, 128000, 64000, 32000].includes(draft.contextHorizon)" :value="draft.contextHorizon">{{ draft.contextHorizon }}</option>
+              <option :value="1000000">1,000,000 tokens</option>
               <option :value="128000">{{ $t('companion.modelSettings.horizon128') }}</option>
               <option :value="64000">{{ $t('companion.modelSettings.horizon64') }}</option>
               <option :value="32000">{{ $t('companion.modelSettings.horizon32') }}</option>
             </select>
           </div>
+          <el-form label-position="top" @submit.prevent>
+            <el-form-item :label="$t('companion.modelSettings.outputTokens')">
+              <el-checkbox :model-value="draft.maxOutputTokens === null" :disabled="busy" @change="draft.maxOutputTokens = $event ? null : 8192">{{ $t('companion.modelSettings.outputAuto') }}</el-checkbox>
+              <el-input-number v-if="draft.maxOutputTokens !== null" v-model="draft.maxOutputTokens" :min="1" :precision="0" :disabled="busy" :aria-label="$t('companion.modelSettings.outputTokens')" />
+            </el-form-item>
+          </el-form>
+          <p class="ms-field-note">{{ $t('companion.modelSettings.outputNote') }}</p>
+          <p class="ms-field-note">{{ $t('companion.modelSettings.providerLimits', { input: selectedModel?.maxInputTokens ?? $t('companion.modelSettings.limitUnknown'), output: selectedModel?.maxOutputTokens ?? $t('companion.modelSettings.limitUnknown') }) }}</p>
         </section>
 
         <!-- Status: what the channel actually is right now. -->
@@ -168,7 +177,8 @@ function bindingFrom(s = {}) {
     modelName: Object.hasOwn(s, 'explicitModelName') ? (s.explicitModelName || '') : (s.borrowed ? '' : s.modelName ?? ''), enabled: s.enabled ?? true,
     temperature: s.temperature ?? samplingDefaults.temperature,
     personaLock: s.personaLock ?? samplingDefaults.personaLock,
-    contextHorizon: s.contextHorizon ?? samplingDefaults.contextHorizon
+    contextHorizon: s.contextHorizon ?? samplingDefaults.contextHorizon,
+    maxOutputTokens: s.maxOutputTokens ?? null
   }
 }
 const draft = ref(bindingFrom())
@@ -186,6 +196,7 @@ const shownChannels = computed(() => {
 })
 const dirty = computed(() => !!original.value && Object.keys(original.value).some(k => draft.value[k] !== original.value[k]))
 const effectiveModel = computed(() => draft.value.modelName.trim() || channel.value?.defaultModel || '')
+const selectedModel = computed(() => providersStore.getModelsForProvider(channel.value?.id).find(m => m.id === effectiveModel.value))
 const incompatible = computed(() => providersStore.getModelsForProvider(channel.value?.id)
   .find(m => m.id === effectiveModel.value)?.chat === false)
 const canSave = computed(() => !!status.value && !busy.value && channel.value && effectiveModel.value && !incompatible.value)

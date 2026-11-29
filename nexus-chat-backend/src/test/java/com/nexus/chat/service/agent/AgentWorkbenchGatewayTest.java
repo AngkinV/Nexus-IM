@@ -71,14 +71,14 @@ class AgentWorkbenchGatewayTest {
         assertTrue(request.getResolvedAttachments() == null || request.getResolvedAttachments().isEmpty());
         try (var validators = Validation.buildDefaultValidatorFactory()) {
             var violations = validators.getValidator().validate(request);
-            assertEquals(Set.of("runId", "retryOfRunId", "attachmentIds", "options.maxIterations", "options.temperature", "options.maxOutputTokens"),
+            assertEquals(Set.of("runId", "retryOfRunId", "attachmentIds", "options.maxIterations", "options.temperature"),
                     violations.stream().map(v -> v.getPropertyPath().toString()).collect(Collectors.toSet()));
             request.setRunId("run_test_001");
             request.setRetryOfRunId(null);
             request.setAttachmentIds(List.of("att_test_1"));
             request.getOptions().setMaxIterations(12);
             request.getOptions().setTemperature(0.0);
-            request.getOptions().setMaxOutputTokens(8192);
+            request.getOptions().setMaxOutputTokens(131072);
             assertTrue(validators.getValidator().validate(request).isEmpty());
         }
     }

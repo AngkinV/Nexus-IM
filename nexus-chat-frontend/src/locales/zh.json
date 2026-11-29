@@ -965,7 +965,12 @@
       "lockMid": "高保真锚定性格",
       "lockHigh": "强力誓约",
       "contextHorizon": "长程上下文回忆窗口",
-      "contextNote": "对话历史按此 token 预算裁剪，超出部分从最早消息丢弃",
+      "contextNote": "历史按估算 token 预算裁剪，最多请求 1,000,000 tokens；模型实际容量、输出预留与传输配额仍适用。",
+      "outputTokens": "本角色输出预算",
+      "outputAuto": "自动（按服务商合同）",
+      "providerLimits": "服务商目录：输入上限 {input}，输出上限 {output} tokens。",
+      "limitUnknown": "未报告",
+      "outputNote": "OpenAI / Gemini 自动时省略输出参数；Anthropic 必须传值，会读取模型目录的最大值，未提供时明确报错。自动不代表无限生成，模型限额、超时、取消、安全与配额仍适用。",
       "horizon128": "128k (全景回忆)",
       "horizon64": "64k (平衡模式)",
       "horizon32": "32k (高速响应)",
@@ -1025,6 +1030,9 @@
       "invitedSlow": "模型响应慢，但客人已经来了"
     },
     "session": {
+      "protocolUpgrade": "酒馆会话协议不兼容，请更新前后端并由你重启服务后再发言。当前历史仍可读取。",
+      "changed": "场次已改变，已尝试刷新。请核对当前角色与场次，再自行发送；不会自动重发。",
+      "endedRetry": "原场次已结束，历史消息不能在另一场次重试。",
       "close": "散场",
       "closing": "散场中…",
       "closeHint": "结束这一晚，留下一句收尾",

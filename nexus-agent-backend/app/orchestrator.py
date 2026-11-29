@@ -559,7 +559,7 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
                 tools=offered,
                 tool_choice="required" if (iteration == 1 and forced) else "auto",
                 temperature=request.options.temperature,
-                max_tokens=min(request.options.maxOutputTokens, settings.max_output_tokens),
+                max_tokens=request.options.maxOutputTokens,
                 timeout_sec=settings.model_timeout_sec,
             )
             # Closing the stream promptly is what releases the provider connection

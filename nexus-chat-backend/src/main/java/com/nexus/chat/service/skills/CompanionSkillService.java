@@ -106,9 +106,12 @@ public class CompanionSkillService {
     }
 
     public List<BindingView> listBindings(Long owner, Long roleId) {
-        requireRole(owner, roleId);
-        return bindings.findByUserIdAndRoleIdOrderByIdAsc(owner, roleId).stream().map(b -> {
-            var v = requireVersion(owner, b.getSkillId(), b.getRevision());
+        return listBindings(requireRole(owner, roleId));
+    }
+
+    public List<BindingView> listBindings(CompanionRole role) {
+        return bindings.findByUserIdAndRoleIdOrderByIdAsc(role.getUserId(), role.getId()).stream().map(b -> {
+            var v = requireVersion(role.getUserId(), b.getSkillId(), b.getRevision());
             return new BindingView(b.getId(), b.getSkillId(), b.getRevision(), v.getName(), v.getType(),
                     b.isEnabled(), b.isReplaceIdentity(), b.getVersion(), v.getHash());
         }).toList();
@@ -117,7 +120,14 @@ public class CompanionSkillService {
     @Transactional
     public List<BindingView> bind(Long owner, Long roleId, Long id, int revision, boolean enabled,
                                   boolean replaceIdentity, Long expectedVersion) {
-        requireRole(owner, roleId); requireSkill(owner, id, false);
+        return bind(requireRole(owner, roleId), id, revision, enabled, replaceIdentity, expectedVersion);
+    }
+
+    @Transactional
+    public List<BindingView> bind(CompanionRole role, Long id, int revision, boolean enabled,
+                                  boolean replaceIdentity, Long expectedVersion) {
+        Long owner = role.getUserId(), roleId = role.getId();
+        requireSkill(owner, id, false);
         CompanionSkillVersion target = requireVersion(owner, id, revision);
         if (target.getStatus() != CompanionSkillVersion.Status.PUBLISHED) throw bad("Publish the skill before binding it");
         var existing = bindings.findByUserIdAndRoleIdAndSkillId(owner, roleId, id);
@@ -130,23 +140,32 @@ public class CompanionSkillService {
         all.removeIf(b -> Objects.equals(b.getSkillId(), id)); all.add(binding);
         validateConflicts(owner, all);
         bindings.saveAndFlush(binding);
-        return listBindings(owner, roleId);
+        return listBindings(role);
     }
 
     @Transactional
     public List<BindingView> unbind(Long owner, Long roleId, Long id, Long expectedVersion) {
-        requireRole(owner, roleId);
+        return unbind(requireRole(owner, roleId), id, expectedVersion);
+    }
+
+    @Transactional
+    public List<BindingView> unbind(CompanionRole role, Long id, Long expectedVersion) {
+        Long owner = role.getUserId(), roleId = role.getId();
         var found = bindings.findByUserIdAndRoleIdAndSkillId(owner, roleId, id);
         if (found.isPresent()) {
             if (!Objects.equals(found.get().getVersion(), expectedVersion)) throw conflict("Skill binding changed; reload it");
             bindings.delete(found.get()); bindings.flush();
         }
-        return listBindings(owner, roleId);
+        return listBindings(role);
     }
 
     /** Called only at a scene boundary; the caller persists the returned package snapshot. */
     public List<BoundSkill> runtimeBindings(Long owner, Long roleId) {
-        requireRole(owner, roleId);
+        return runtimeBindings(requireRole(owner, roleId));
+    }
+
+    public List<BoundSkill> runtimeBindings(CompanionRole role) {
+        Long owner = role.getUserId(), roleId = role.getId();
         List<BoundSkill> result = new ArrayList<>();
         for (var b : bindings.findByUserIdAndRoleIdOrderByIdAsc(owner, roleId)) {
             if (!b.isEnabled()) continue;

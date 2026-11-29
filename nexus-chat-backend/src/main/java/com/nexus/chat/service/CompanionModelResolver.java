@@ -57,6 +57,7 @@ public class CompanionModelResolver {
             effective.setTemperature(stored.getTemperature());
             effective.setPersonaLock(stored.getPersonaLock());
             effective.setContextHorizon(stored.getContextHorizon());
+            effective.setMaxOutputTokens(stored.getMaxOutputTokens());
             effective.setReasoningBudget(stored.getReasoningBudget());
             effective.setStreamEnabled(stored.getStreamEnabled());
         }

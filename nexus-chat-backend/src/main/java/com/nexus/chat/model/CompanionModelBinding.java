@@ -50,9 +50,12 @@ public class CompanionModelBinding {
     @Column(name = "reasoning_budget")
     private Integer reasoningBudget;
 
-    /** Context window in tokens: 32000 / 64000 / 128000. */
+    /** Requested context budget; actual capacity belongs to the provider/model. */
     @Column(name = "context_horizon")
     private Integer contextHorizon;
+
+    @Column(name = "max_output_tokens")
+    private Integer maxOutputTokens;
 
     @Column(name = "stream_enabled")
     private Boolean streamEnabled;

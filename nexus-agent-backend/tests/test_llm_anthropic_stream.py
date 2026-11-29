@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+import json
 
 from app.llm import ProviderConfig
 from app.llm.anthropic_client import AnthropicClient
@@ -45,6 +46,7 @@ def _client(server: FakeProvider) -> AnthropicClient:
 
 async def _collect(client, messages=None, **kwargs):
     kwargs.setdefault("timeout_sec", 5)
+    kwargs.setdefault("max_tokens", 1024)
     return [c async for c in client.complete(messages or [{"role": "user", "content": "hi"}], **kwargs)]
 
 
@@ -62,10 +64,29 @@ async def test_text_is_streamed_and_usage_reported():
     assert "tools" not in request["json"]
 
 
+async def test_auto_uses_the_model_directory_limit_instead_of_omitting_required_max_tokens():
+    metadata = {"id": "claude-test", "type": "model", "display_name": "Fixture", "created_at": "2026-01-01T00:00:00Z", "max_tokens": 131072}
+    async with FakeProvider([{"headers": {"content-type": "application/json"}, "body": [json.dumps(metadata).encode()]},
+                             {"body": sse(*TEXT_TURN, named=True)}]) as server:
+        chunks = await _collect(_client(server), tools=None, max_tokens=None)
+    assert chunks[-1].finish_reason == "stop"
+    assert server.requests[0]["method"] == "GET"
+    assert server.requests[0]["target"] == "/v1/models/claude-test"
+    assert server.requests[1]["json"]["max_tokens"] == 131072
+
+
+async def test_auto_without_reported_limit_is_an_explicit_configuration_failure():
+    metadata = {"id": "claude-test", "type": "model", "display_name": "Fixture", "created_at": "2026-01-01T00:00:00Z", "max_tokens": None}
+    async with FakeProvider([{"headers": {"content-type": "application/json"}, "body": [json.dumps(metadata).encode()]}]) as server:
+        chunks = await _collect(_client(server), tools=None, max_tokens=None)
+    assert next(c.error.code for c in chunks if c.kind == "error") == "CONFIG"
+    assert len(server.requests) == 1
+
+
 async def test_first_delta_arrives_before_the_stream_ends():
     body = sse(*TEXT_TURN[:3], named=True) + [0.3] + sse(*TEXT_TURN[3:], named=True)
     async with FakeProvider([{"body": body}]) as server:
-        stream = _client(server).complete([{"role": "user", "content": "hi"}], tools=None, timeout_sec=5)
+        stream = _client(server).complete([{"role": "user", "content": "hi"}], tools=None, max_tokens=1024, timeout_sec=5)
         first = await stream.__anext__()
         # The server is still paused before the second delta.
         assert first.kind == "text" and first.text == "你好"

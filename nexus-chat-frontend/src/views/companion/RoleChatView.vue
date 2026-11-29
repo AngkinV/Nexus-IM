@@ -47,6 +47,8 @@
       </button>
 
       <div class="role-chat-actions">
+        <el-button :disabled="!activeRoleId || sending || closing" @click="skillsRoleId = activeRoleId">{{ roleText('skills') }}</el-button>
+        <el-button :disabled="!activeRoleId || sending || closing" @click="renameRole">{{ roleText('rename') }}</el-button>
         <!-- The model capsule from the design export: which engine is behind
              this character, one click from its settings. -->
         <button
@@ -80,9 +82,14 @@
         </button>
       </div>
     </header>
+    <p v-if="companionStore.sessionProtocolError" role="alert">{{ companionStore.sessionProtocolError }}</p>
+    <p v-if="companionStore.sessionNotice" role="status">{{ companionStore.sessionNotice }}</p>
     <CompanionContextNote :receipt="contextReceipt" style="padding-inline:16px" />
 
     <ModelSettingsPanel v-model:open="modelPanelOpen" @saved="refreshModelChannel" />
+    <el-dialog :model-value="skillsRoleId !== null" :title="`${activeRole?.name || ''} · ${roleText('skills')}`" width="min(640px, calc(100vw - 32px))" append-to-body @close="skillsRoleId = null">
+      <RoleSkillsPanel v-if="skillsRoleId !== null" :key="skillsRoleId" :role-id="skillsRoleId" :role-name="activeRole?.name || ''" :role-version="activeRole?.version" conversation-scoped :tavern-session-id="activeSession?.id ?? null" :disabled="sending || closing" @applied="skillsApplied" />
+    </el-dialog>
 
     <div
       v-if="stageVisible"
@@ -246,7 +253,7 @@
                   </span>
                 </template>
                 <button
-                  v-if="item.retry"
+                  v-if="item.retry && !item.ended"
                   class="role-retry"
                   type="button"
                   :disabled="sending || waitSeconds(item.msg.retryAt) > 0"
@@ -256,6 +263,7 @@
                   <span v-if="waitSeconds(item.msg.retryAt) > 0">{{ $t('companion.session.retryAfter', { seconds: waitSeconds(item.msg.retryAt) }) }}</span>
                   <span v-else>{{ $t(item.msg.modelError ? 'common.retry' : item.msg.failed ? 'companion.session.sendFailed' : 'companion.session.noReply') }}</span>
                 </button>
+                <span v-if="item.ended">{{ $t('companion.session.endedRetry') }}</span>
               </div>
             </div>
           </template>
@@ -383,7 +391,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
 import { useCompanionStore } from '@/stores/companion'
 import { describeModelError } from '@/stores/agentProviders'
@@ -393,6 +401,7 @@ import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import { assetRequest } from '@/utils/assetRequest'
 import RoleDossier from '@/components/companion/RoleDossier.vue'
 import CompanionContextNote from '@/components/companion/CompanionContextNote.vue'
+import RoleSkillsPanel from '@/components/companion/RoleSkillsPanel.vue'
 import MindOrbit from '@/components/companion/MindOrbit.vue'
 import ModelSettingsPanel from '@/components/companion/ModelSettingsPanel.vue'
 import TavernBusy from '@/components/companion/TavernBusy.vue'
@@ -405,7 +414,7 @@ import { segmentsOf } from '@/components/companion/roleText'
 
 const emit = defineEmits(['back', 'goAi', 'mood'])
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const userStore = useUserStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
@@ -421,6 +430,52 @@ const draft = ref('')
 const dossierOpen = ref(false)
 // The model settings popover, opened from the header capsule.
 const modelPanelOpen = ref(false)
+const skillsRoleId = ref(null)
+const roleText = key => ({ zh: { skills: 'Skills 与人格', rename: '改名', name: '角色姓名', invalid: '姓名须为 1–50 个字符，不能只有空白或包含控制字符。', failed: '更新失败，请刷新后重试。' }, en: { skills: 'Skills & persona', rename: 'Rename', name: 'Role name', invalid: 'Use 1–50 characters without blank-only names or control characters.', failed: 'Update failed. Refresh and retry.' } }[locale.value.startsWith('en') ? 'en' : 'zh'][key])
+watch(() => [activeRoleId.value, companionStore.ownerEpoch], () => { skillsRoleId.value = null }, { flush: 'sync' })
+async function skillsApplied(receipt) {
+  const account = userId(), role = skillsRoleId.value, epoch = companionStore.ownerEpoch
+  if (receipt.roleId !== role || role !== activeRoleId.value) return
+  companionStore.applySkillReceipt(account, receipt)
+  try {
+    const rolesLoaded = await companionStore.fetchRoles(account)
+    if (account !== userId() || epoch !== companionStore.ownerEpoch || role !== activeRoleId.value) return
+    const refreshed = await companionStore.fetchActiveSession(account, role)
+    if (!rolesLoaded || refreshed === false || receipt.sessionId != null && refreshed?.id !== receipt.sessionId) {
+      ElMessage.warning(locale.value.startsWith('en') ? 'Saved, but the current view could not be refreshed. The application receipt is retained.' : '已保存，但当前界面刷新失败。应用回执已保留，请刷新后核对。')
+    }
+  } catch {
+    if (account === userId() && epoch === companionStore.ownerEpoch && role === activeRoleId.value) ElMessage.warning(locale.value.startsWith('en') ? 'Saved, but refresh failed. The application receipt is retained.' : '已保存，但刷新失败。应用回执已保留。')
+  }
+}
+async function renameRole() {
+  const account = userId(), role = activeRoleId.value, epoch = companionStore.ownerEpoch
+  const expectedSession = companionStore.sessionToken()
+  const selection = companionStore.selectionEpoch
+  const roleVersion = activeRole.value.version
+  if (!expectedSession) return
+  try {
+    const result = await ElMessageBox.prompt(roleText('name'), roleText('rename'), {
+      inputValue: activeRole.value.name,
+      inputValidator: value => value.trim().length > 0 && Array.from(value.trim()).length <= 50 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value) || roleText('invalid')
+    })
+    if (account !== userId() || epoch !== companionStore.ownerEpoch || role !== activeRoleId.value) return
+    if (selection !== companionStore.selectionEpoch || roleVersion !== activeRole.value.version || JSON.stringify(expectedSession) !== JSON.stringify(companionStore.sessionToken())) {
+      ElMessage.warning(locale.value.startsWith('en') ? 'The scene changed. Open Rename again.' : '场次已改变，请重新打开改名。'); return
+    }
+    await companionStore.updateRole(account, role, { name: result.value.trim(), expectedSession, version: roleVersion })
+    if (account === userId() && epoch === companionStore.ownerEpoch && role === activeRoleId.value && selection === companionStore.selectionEpoch) {
+      if (await companionStore.fetchActiveSession(account, role) === false || companionStore.sessionProtocolError) ElMessage.warning(locale.value.startsWith('en') ? 'Name saved, but refresh failed. Refresh before sending again.' : '姓名已保存，但刷新失败，请刷新后再发言。')
+    }
+  } catch (error) {
+    if (error?.response?.status === 409 && account === userId() && epoch === companionStore.ownerEpoch && role === activeRoleId.value && selection === companionStore.selectionEpoch) {
+      companionStore.activeSessionGeneration = null
+      await companionStore.fetchRoles(account)
+      if (role === activeRoleId.value && selection === companionStore.selectionEpoch) await companionStore.fetchActiveSession(account, role)
+    }
+    if (error !== 'cancel' && error !== 'close' && account === userId() && epoch === companionStore.ownerEpoch && role === activeRoleId.value) ElMessage.error(roleText('failed'))
+  }
+}
 // What the tavern is actually wired to. Read from the server so the capsule can
 // never claim a model the backend is not using.
 const modelChannel = ref(null)
@@ -478,7 +533,7 @@ async function closeEvening() {
       // A timeout may still have closed the evening server-side. Re-read before
       // claiming failure, otherwise the button stays on a session that is gone.
       const refreshed = await companionStore.fetchActiveSession(userId(), activeRoleId.value)
-      if (!refreshed || refreshed.status !== 'active') {
+      if (refreshed !== false && (!refreshed || refreshed.status !== 'active')) {
         ElMessage.success(t('companion.session.closed'))
         return
       }
@@ -725,6 +780,7 @@ const streamItems = computed(() => {
   }
   for (const item of items) {
     if (item.type !== 'msg' || item.msg.senderType !== 'user' || !item.msg.clientMsgId) continue
+    item.ended = item.msg.sessionId != null && item.msg.sessionId !== activeSession.value?.id
     item.retry = !!item.msg.failed || item.msg.partialId != null || (item === last && !sending.value)
   }
   return items

@@ -174,7 +174,9 @@ function normalizeModels(models) {
     const unique = new Map()
     for (const m of Array.isArray(models) ? models : []) {
         const id = typeof m?.id === 'string' && m.id.trim()
-        if (id && !unique.has(id)) unique.set(id, { id, chat: capability(m.chat), embedding: capability(m.embedding) })
+        if (id && !unique.has(id)) unique.set(id, { id, chat: capability(m.chat), embedding: capability(m.embedding),
+            maxInputTokens: Number.isSafeInteger(m.maxInputTokens) && m.maxInputTokens > 0 ? m.maxInputTokens : null,
+            maxOutputTokens: Number.isSafeInteger(m.maxOutputTokens) && m.maxOutputTokens > 0 ? m.maxOutputTokens : null })
     }
     return [...unique.values()]
 }

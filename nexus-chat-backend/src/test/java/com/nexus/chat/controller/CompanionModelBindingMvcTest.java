@@ -105,7 +105,7 @@ class CompanionModelBindingMvcTest {
         when(bindings.save(any())).thenAnswer(inv -> { saved.set(inv.getArgument(0)); return saved.get(); });
         mvc.perform(bind("""
                 {"credentialId":41,"modelName":"   new-role-model   ","temperature":99,
-                 "personaLock":-1,"contextHorizon":9999999}
+                 "personaLock":-1,"contextHorizon":1000000,"maxOutputTokens":131072}
                 """)).andExpect(status().isOk());
         assertNull(saved.get().getEndpoint());
         assertEquals("custom", saved.get().getProvider());
@@ -118,7 +118,7 @@ class CompanionModelBindingMvcTest {
                 .andExpect(jsonPath("$.explicitModelName").value("new-role-model"))
                 .andExpect(jsonPath("$.defaultModel").value("saved-model"))
                 .andExpect(jsonPath("$.temperature").value(1.5)).andExpect(jsonPath("$.personaLock").value(50))
-                .andExpect(jsonPath("$.contextHorizon").value(128000)).andExpect(jsonPath("$.hasApiKey").value(true))
+                .andExpect(jsonPath("$.contextHorizon").value(1000000)).andExpect(jsonPath("$.maxOutputTokens").value(131072)).andExpect(jsonPath("$.hasApiKey").value(true))
                 .andExpect(content().string(not(containsString("test-ciphertext"))));
         mvc.perform(bind("{\"credentialId\":41,\"modelName\":\"  \"}")).andExpect(status().isOk());
         mvc.perform(get(URL + "status/" + ROLE)).andExpect(status().isOk())
@@ -126,6 +126,16 @@ class CompanionModelBindingMvcTest {
                 .andExpect(jsonPath("$.explicitModelName").doesNotExist())
                 .andExpect(jsonPath("$.borrowed").value(false)).andExpect(jsonPath("$.temperature").value(1.5));
         verifyNoInteractions(crypto, model);
+    }
+
+    @Test void outOfRangeContextIsRejectedAndAutomaticOutputIsSavedAsNull() throws Exception {
+        ownedRole();
+        var chat = channel(); when(credentials.findByIdAndUserId(CREDENTIAL, USER)).thenReturn(Optional.of(chat));
+        mvc.perform(bind("{\"credentialId\":41,\"contextHorizon\":1000001}")).andExpect(status().isBadRequest());
+        verify(bindings, never()).save(any());
+        mvc.perform(bind("{\"credentialId\":41,\"contextHorizon\":1000000,\"maxOutputTokens\":\"auto\"}")).andExpect(status().isOk());
+        var saved = org.mockito.ArgumentCaptor.forClass(CompanionModelBinding.class); verify(bindings).save(saved.capture());
+        assertNull(saved.getValue().getMaxOutputTokens()); assertEquals(1000000, saved.getValue().getContextHorizon());
     }
 
     @Test void aRoleWithNoBindingCanInspectButDoesNotExplicitlyOwnItsDefaultModel() throws Exception {

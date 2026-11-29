@@ -35,7 +35,7 @@ public class CompanionSkillTrialService {
         var result=models.probe(context,List.of(source),cfg.binding(),cfg.credential());
         Map<String,Object> response=new LinkedHashMap<>(); response.put("ok",result.success());
         response.put("reply",result.success()?result.content():""); response.put("error",result.error());
-        response.put("contextReceipt",Map.of("trial",true,"skills",frame.skills(),"memoryStatus","isolated","modelRequestAttempted",true));
+        response.put("contextReceipt",Map.of("trial",true,"roleId",roleId,"skills",frame.skills(),"identity",frame.identity(),"memoryStatus","isolated","modelRequestAttempted",true));
         return response;
     }
     public CompanionSkillService.SkillView fromArtifact(Long owner,String sessionId,String artifactId) {

@@ -87,9 +87,11 @@ public final class AgentSessionAndChatDtos {
     @Data
     public static class Options {
         private AgentEnums.Visibility visibility = AgentEnums.Visibility.PRIVATE_ONLY;
-        @Min(value = 1, message = "must be at least 1")
-        @Max(value = 8192, message = "must be at most 8192")
-        private Integer maxOutputTokens = 1024;
+        private Integer maxOutputTokens;
+        @com.fasterxml.jackson.annotation.JsonSetter("maxOutputTokens")
+        public void readMaxOutputTokens(com.fasterxml.jackson.databind.JsonNode value) {
+            maxOutputTokens = com.nexus.chat.dto.ModelOutputTokens.parse(value);
+        }
         @DecimalMin(value = "0.0", message = "must be between 0 and 2")
         @DecimalMax(value = "2.0", message = "must be between 0 and 2")
         private Double temperature = 0.2;

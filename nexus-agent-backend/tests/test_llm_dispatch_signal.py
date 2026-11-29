@@ -43,7 +43,7 @@ async def test_the_request_leaves_only_after_the_adapter_says_so(name):
 
         client = _client(name, server)
         assert client.signals_dispatch is True
-        chunks = [c async for c in client.complete(MESSAGES, None, on_dispatch=on_dispatch, timeout_sec=5)]
+        chunks = [c async for c in client.complete(MESSAGES, None, max_tokens=1024, on_dispatch=on_dispatch, timeout_sec=5)]
         assert sent_before == [0] and len(server.requests) == 1
     assert chunks[-1].kind == "finish" and chunks[-1].finish_reason == "stop"
 
@@ -55,5 +55,5 @@ async def test_a_refused_dispatch_sends_nothing_and_is_not_reported_as_a_provide
             raise PermissionError("no budget left for another model call")
 
         with pytest.raises(PermissionError):
-            [c async for c in _client(name, server).complete(MESSAGES, None, on_dispatch=refuse, timeout_sec=5)]
+            [c async for c in _client(name, server).complete(MESSAGES, None, max_tokens=1024, on_dispatch=refuse, timeout_sec=5)]
         assert server.requests == []

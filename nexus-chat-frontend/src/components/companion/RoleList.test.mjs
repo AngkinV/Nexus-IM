@@ -105,6 +105,7 @@ async function mount({ roles = seats(), locale = 'en' } = {}) {
   const root = h(View), app = renderer.createApp({ render: () => root }), host = new Host('main')
   app.provide('toggleList', () => calls.push(['list']))
   app.use(createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false }))
+  for (const [name,tag] of [['ElInput','input'],['ElForm','form'],['ElFormItem','label']]) app.component(name,{inheritAttrs:false,setup:(_, {slots,attrs})=>()=>h(tag,attrs,slots.default?.())})
   app.mount(host); apps.push(app); await paint()
 
   function walk(node, result = []) {

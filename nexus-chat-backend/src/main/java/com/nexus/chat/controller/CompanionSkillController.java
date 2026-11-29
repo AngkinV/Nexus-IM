@@ -1,6 +1,7 @@
 package com.nexus.chat.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.nexus.chat.dto.CompanionSessionToken;
 import com.nexus.chat.security.CurrentUser;
 import com.nexus.chat.service.CompanionConversationGuard;
 import com.nexus.chat.service.skills.CompanionSkillService;
@@ -20,12 +21,28 @@ import java.util.Map;
 public class CompanionSkillController {
     private final CompanionSkillService skills;
     private final CompanionConversationGuard guard;
+    private final com.nexus.chat.service.skills.CompanionSkillRuntime runtime;
     @org.springframework.beans.factory.annotation.Autowired
     private com.nexus.chat.service.skills.CompanionSkillTrialService trials;
     public record TrialRequest(Long roleId,String input,Boolean replaceIdentity) {}
     public record ArtifactRequest(String sessionId,String artifactId) {}
     public record PublishRequest(String expectedHash) {}
     public record BindingRequest(Long skillId, int revision, Boolean enabled, Boolean replaceIdentity, Long expectedVersion) {}
+    public record ApplyRequest(@jakarta.validation.constraints.NotNull CompanionSessionToken expectedSession,
+                               @jakarta.validation.constraints.NotNull Long expectedRoleVersion, Long skillId, int revision,
+                               Boolean enabled, Boolean replaceIdentity, Long expectedVersion, boolean remove) {}
+
+    @PostMapping("/roles/{roleId}/apply")
+    public com.nexus.chat.service.skills.CompanionSkillRuntime.Application apply(@PathVariable Long roleId, @jakarta.validation.Valid @RequestBody ApplyRequest body) {
+        Long user = CurrentUser.require(null);
+        if (roleId <= 0 || body.skillId() == null || body.skillId() <= 0 || !body.remove() && body.revision() < 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Role and skill version are required");
+        }
+        try (var ignored = guard.acquire(user, roleId)) {
+            return runtime.apply(user, roleId, body.expectedSession(), body.expectedRoleVersion(), body.skillId(), body.revision(),
+                    !Boolean.FALSE.equals(body.enabled()), Boolean.TRUE.equals(body.replaceIdentity()), body.expectedVersion(), body.remove());
+        }
+    }
 
     @GetMapping
     public List<CompanionSkillService.SkillView> list() { return skills.list(CurrentUser.require(null)); }

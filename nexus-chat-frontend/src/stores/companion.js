@@ -4,6 +4,7 @@ import { companionAPI } from '@/services/api'
 import { useUserStore } from '@/stores/user'
 import { API_BASE_URL } from '@/services/runtimeConfig'
 import { retryAtOf } from '@/stores/agentProviders'
+import i18n from '@/locales/i18n'
 
 // Only a positive routing diagnostic for *our* endpoint permits a second POST.
 // In particular a model/alias 404, an SSE error, or an ambiguous proxy 405 does not.
@@ -24,7 +25,8 @@ function missingStreamRoute(response, body) {
 
 function modelFailure(data, headers, status) {
     const error = data?.modelError || (data?.code && data?.summary ? data : null) ||
-        (status === 429 ? { code: 'RATE_LIMITED', httpStatus: 429 } : null)
+        (status === 429 ? { code: 'RATE_LIMITED', httpStatus: 429 } : null) ||
+        (status === 409 && /SESSION_CHANGED|CLOSED_SESSION_RETRY/.test(data?.message || '') ? { code: data.message.includes('CLOSED_SESSION_RETRY') ? 'CLOSED_SESSION_RETRY' : 'SESSION_CHANGED', summary: data.message, httpStatus: 409 } : null)
     if (!error) return null
     const header = headers?.get?.('Retry-After') ?? headers?.['retry-after']
     let seconds = error.retryAfterSeconds
@@ -56,6 +58,11 @@ export const useCompanionStore = defineStore('companion', () => {
     const memories = ref([])
     const growth = ref(null)
     const activeSession = ref(null)
+    const activeSessionGeneration = ref(null)
+    const sessionProtocolError = ref(null)
+    const sessionNotice = ref('')
+    const selectionRevision = ref(0)
+    let sessionEpoch = 0
     const sessionHistory = ref([])
     const status = ref(null)
     const modelStatus = ref(null)
@@ -149,6 +156,9 @@ export const useCompanionStore = defineStore('companion', () => {
         status.value = null
         modelStatus.value = null
         activeSession.value = null
+        activeSessionGeneration.value = null
+        sessionProtocolError.value = null
+        sessionNotice.value = ''
         sessionHistory.value = []
         liveState.value = null
         lastContext.value = null
@@ -164,7 +174,8 @@ export const useCompanionStore = defineStore('companion', () => {
     }
 
     watch(() => userStore.currentUser?.id, resetOwner, { immediate: true, flush: 'sync' })
-    watch(activeRoleId, () => { selectionEpoch += 1 }, { flush: 'sync' })
+    watch(activeRoleId, () => { selectionEpoch += 1; selectionRevision.value += 1 }, { flush: 'sync' })
+    watch(() => [activeRoleId.value, activeSession.value?.id, activeSession.value?.version, activeSessionGeneration.value], () => { sessionEpoch += 1 }, { flush: 'sync' })
 
     const isUserCurrent = (userId) => accountKey(userId) != null &&
         accountKey(userId) === ownerUserId.value &&
@@ -181,14 +192,55 @@ export const useCompanionStore = defineStore('companion', () => {
         const key = `${kind}:${roleId ?? ''}`
         const sequence = (readSequences.get(key) || 0) + 1
         readSequences.set(key, sequence)
-        return { ...owner, key, sequence, roleId, revision: historyRevision(roleId), selection: selectionEpoch }
+        return { ...owner, key, sequence, roleId, revision: historyRevision(roleId), selection: selectionEpoch, session: sessionEpoch }
     }
 
     function ownsRead(request, view = true) {
         return owns(request) && readSequences.get(request.key) === request.sequence &&
+            (!request.key.startsWith('activeSession:') || request.session === sessionEpoch) &&
             historyRevision(request.roleId) === request.revision &&
             !clearingRoleIds.value.includes(request.roleId) &&
             (!view || (isCurrent(request.roleId) && request.selection === selectionEpoch))
+    }
+
+    const sessionToken = () => {
+        if (activeSessionGeneration.value == null || activeSession.value && activeSession.value.version == null) {
+            sessionProtocolError.value = i18n.global.t('companion.session.protocolUpgrade')
+            return null
+        }
+        return { sessionId: activeSession.value?.id ?? null, version: activeSession.value?.version ?? null,
+            generation: activeSessionGeneration.value }
+    }
+    const applySkillReceipt = (userId, receipt) => {
+        if (!isUserCurrent(userId) || receipt.roleId !== activeRoleId.value) return false
+        if (receipt.roleVersion >= activeRole.value.version) {
+            activeRole.value.name = receipt.roleName; activeRole.value.version = receipt.roleVersion
+            rolesReadSequence += 1; isLoading.value = false
+        }
+        if (activeSession.value?.id === receipt.sessionId && receipt.sessionVersion >= activeSession.value.version) activeSession.value.version = receipt.sessionVersion
+        return true
+    }
+    const ownsTurn = turn => owns(turn.owner) && pendingTurns.get(turn.row.roleId) === turn &&
+        isCurrent(turn.row.roleId) && turn.selection === selectionEpoch && turn.sessionEpoch === sessionEpoch
+    function acceptTurnSession(turn, data) {
+        if (!ownsTurn(turn)) return false
+        if (data?.sessionId == null) return true
+        if (turn.targetId != null && data.sessionId !== turn.targetId) return false
+        if (data.sessionGeneration == null || data.sessionVersion == null) {
+            sessionProtocolError.value = i18n.global.t('companion.session.protocolUpgrade')
+            activeSessionGeneration.value = null
+            turn.sessionEpoch = sessionEpoch
+            return true
+        }
+        if (turn.targetId == null && (data.sessionId <= turn.expectedSession.generation || data.sessionGeneration !== data.sessionId)) return false
+        turn.targetId = data.sessionId
+        turn.row.sessionId = data.sessionId
+        activeSession.value = { ...activeSession.value, id: data.sessionId, roleId: turn.row.roleId,
+            version: data.sessionVersion, sceneKey: data.sceneKey || activeSession.value?.sceneKey || null, status: 'active' }
+        activeSessionGeneration.value = data.sessionGeneration
+        sessionProtocolError.value = null
+        turn.sessionEpoch = sessionEpoch
+        return true
     }
 
     const persistedId = (message) => {
@@ -313,6 +365,9 @@ export const useCompanionStore = defineStore('companion', () => {
             growth.value = null
             status.value = null
             activeSession.value = null
+            activeSessionGeneration.value = null
+            sessionProtocolError.value = null
+            sessionNotice.value = ''
             sessionHistory.value = []
             liveState.value = null
             speaking.value = false
@@ -335,11 +390,14 @@ export const useCompanionStore = defineStore('companion', () => {
         readSequences.set(`update:${roleId}`, sequence)
         const response = await companionAPI.updateRole(roleId, userId, data)
         if (!owns(owner)) throw staleError()
+        if (data.expectedSession && isCurrent(roleId)) activeSessionGeneration.value = null
         const updated = response.data
         if (!updated || updated.id !== roleId) throw new Error('Invalid role update response')
         const idx = roles.value.findIndex(r => r.id === roleId)
         if (idx >= 0 && sequence === readSequences.get(`update:${roleId}`)) {
             const current = roles.value[idx]
+            if (updated.version != null && current.version != null && updated.version < current.version) return updated
+            rolesReadSequence += 1; isLoading.value = false
             // The server's answer takes the row's place whole, so its preview is
             // never mixed with the one it replaces.
             const next = withKnownPreview(current, updated)
@@ -504,6 +562,7 @@ export const useCompanionStore = defineStore('companion', () => {
             fallback: false,
             createdAt: new Date().toISOString(),
             clientMsgId,
+            sessionId: activeSession.value?.id ?? null,
             pending: true,
             failed: false
         }
@@ -520,6 +579,7 @@ export const useCompanionStore = defineStore('companion', () => {
         const existing = isCurrent(roleId)
             ? messages.value.find(m => m.senderType === 'user' && m.clientMsgId === clientMsgId)
             : null
+        if (existing?.sessionId != null && existing.sessionId !== activeSession.value?.id) return null
         if (!existing) return pushUserRow(roleId, content, clientMsgId)
         existing.failed = false
         delete existing.modelError
@@ -535,7 +595,9 @@ export const useCompanionStore = defineStore('companion', () => {
     }
 
     /** Put the server's version of an exchange in place of the optimistic rows. */
-    const settleExchange = (roleId, data, ...optimisticIds) => {
+    const settleExchange = (turn, data, ...optimisticIds) => {
+        if (!acceptTurnSession(turn, data)) return false
+        const roleId = turn.row.roleId
         invalidateHistory(roleId)
         // The seat list sorts by last exchange and previews its last line, and
         // the dossier shows what she is doing; all of it just changed, whichever
@@ -558,18 +620,10 @@ export const useCompanionStore = defineStore('companion', () => {
         messages.value = orderedMessages(merged)
         isFallback.value = !!data.fallback
         if (data.status) status.value = data.status
-        if (data.sessionId && activeSession.value?.id !== data.sessionId) {
-            activeSession.value = {
-                id: data.sessionId,
-                roleId,
-                sceneKey: data.sceneKey || null,
-                status: 'active',
-                startedAt: data.openingMessage?.createdAt || data.userMessage?.createdAt || new Date().toISOString()
-            }
-        }
         if (Array.isArray(data.memoryIds)) {
             lastContext.value = { ...(lastContext.value || {}), sessionId: data.sessionId, memoryIds: data.memoryIds, contextReceipt: data.contextReceipt || data.roleMessage?.contextReceipt || null }
         }
+        return true
     }
 
     /** A send that did not complete: keep the user's line, marked, so it can be retried. */
@@ -583,7 +637,8 @@ export const useCompanionStore = defineStore('companion', () => {
     // A model failure is part of the exchange, not a new chat message or a
     // successful reply. Prefer the persisted partial, retaining delivered deltas
     // if the terminal frame has no roleMessage.
-    const settleModelFailure = (roleId, row, live, data, modelError) => {
+    const settleModelFailure = (turn, row, live, data, modelError) => {
+        const roleId = turn.row.roleId
         const clientMsgId = row.clientMsgId
         const text = data?.roleMessage?.content || live?.content
         const partial = !!data?.partial || !!text
@@ -595,7 +650,7 @@ export const useCompanionStore = defineStore('companion', () => {
             partialId: roleMessage?.id, retryAt: retryAtOf(modelError)
         }
         const result = { ...data, userMessage, roleMessage, fallback: false, modelError, partial, clientMsgId }
-        settleExchange(roleId, result, row.id, live?.id)
+        if (!settleExchange(turn, result, row.id, live?.id)) return null
         // What a failed exchange ended on may not be filed: a half reply that
         // only reached the screen, or a line the server never acknowledged. The
         // row still shows it — the half reply as hers, the unanswered line as
@@ -619,41 +674,52 @@ export const useCompanionStore = defineStore('companion', () => {
     const sendMessage = async (userId, roleId, content, sceneKey = null, clientMsgId = null) => {
         const owner = captureOwner(userId)
         if (!owner || !content || !roleId || isRoleBusy(roleId)) return null
+        const expectedSession = sessionToken()
+        if (!expectedSession) return null
         const clientId = clientMsgId || newClientId()
         const row = userRowFor(roleId, content, clientId)
-        const turn = { owner, row }
+        if (!row) return null
+        const turn = { owner, row, expectedSession, targetId: activeSession.value?.id ?? null, selection: selectionEpoch, sessionEpoch }
         pendingTurns.set(roleId, turn)
         let needsReconcile = false
+        let conflict = false
         beginSending(roleId)
         try {
-            const response = await companionAPI.sendMessage(roleId, userId, content, sceneKey, clientId)
-            if (!owns(owner)) return null
+            const response = await companionAPI.sendMessage(roleId, userId, content, sceneKey, clientId, turn.expectedSession)
+            if (!ownsTurn(turn)) return null
             const data = response.data
             const failure = modelFailure(data, response.headers, response.status)
             if (failure) {
+                conflict = ['SESSION_CHANGED','CLOSED_SESSION_RETRY'].includes(failure.code)
                 needsReconcile = true
-                return settleModelFailure(roleId, row, null, data, failure)
+                return settleModelFailure(turn, row, null, data, failure)
             }
             if (!data?.roleMessage) {
                 needsReconcile = true
                 markFailed(roleId, row)
                 return null
             }
-            settleExchange(roleId, data, row.id)
+            if (!settleExchange(turn, data, row.id)) return null
             return data
         } catch (error) {
-            if (!owns(owner)) return null
+            if (!ownsTurn(turn)) return null
             needsReconcile = true
             const response = error.response
             const failure = modelFailure(response?.data, response?.headers, response?.status)
-            if (failure) return settleModelFailure(roleId, row, null, response?.data, failure)
+            if (failure) { conflict = ['SESSION_CHANGED','CLOSED_SESSION_RETRY'].includes(failure.code); return settleModelFailure(turn, row, null, response?.data, failure) }
             markFailed(roleId, row)
             return null
         } finally {
+            const currentTurn = ownsTurn(turn)
             if (pendingTurns.get(roleId) === turn) pendingTurns.delete(roleId)
             if (owns(owner)) {
                 endSending(roleId)
-                if (needsReconcile) await reconcilePreview(userId, roleId, owner)
+                if (conflict && currentTurn) {
+                    activeSessionGeneration.value = null
+                    sessionNotice.value = i18n.global.t('companion.session.changed')
+                    await fetchActiveSession(userId, roleId)
+                }
+                if (needsReconcile || !currentTurn) await reconcilePreview(userId, roleId, owner)
             }
         }
     }
@@ -680,8 +746,11 @@ export const useCompanionStore = defineStore('companion', () => {
         if (!owner || !content || !roleId || isRoleBusy(roleId)) return null
         // One reply at a time per character.
         if (streamAborts.has(roleId)) return null
+        const expectedSession = sessionToken()
+        if (!expectedSession) return null
         const clientId = clientMsgId || newClientId()
         const row = userRowFor(roleId, content, clientId)
+        if (!row) return null
 
         // The placeholder the deltas grow into. It has to be the reactive object
         // inside the array — mutating a copy would not repaint.
@@ -702,7 +771,7 @@ export const useCompanionStore = defineStore('companion', () => {
         }
 
         const abort = new AbortController()
-        const turn = { owner, row, live }
+        const turn = { owner, row, live, expectedSession, targetId: activeSession.value?.id ?? null, selection: selectionEpoch, sessionEpoch }
         pendingTurns.set(roleId, turn)
         let needsReconcile = false
         streamAborts.set(roleId, abort)
@@ -714,12 +783,12 @@ export const useCompanionStore = defineStore('companion', () => {
         let responseHeaders
 
         const handle = (frame) => {
-            if (!owns(owner)) return
+            if (!ownsTurn(turn)) return
             const event = parseStreamFrame(frame)
             if (!event) return
             // Words for a character who is no longer on screen go nowhere. The
             // server still files the exchange; it shows up when they are opened.
-            const here = isCurrent(roleId)
+            const here = ownsTurn(turn)
             if (event.name === 'delta') {
                 if (typeof event.data === 'string') {
                     live.content += event.data
@@ -729,18 +798,7 @@ export const useCompanionStore = defineStore('companion', () => {
                 live.state = event.data
                 if (here) liveState.value = event.data
             } else if (event.name === 'context') {
-                if (here) {
-                    lastContext.value = event.data
-                    if (event.data?.sessionId && activeSession.value?.id !== event.data.sessionId) {
-                        activeSession.value = {
-                            id: event.data.sessionId,
-                            roleId,
-                            sceneKey: event.data.sceneKey || null,
-                            status: 'active',
-                            startedAt: new Date().toISOString()
-                        }
-                    }
-                }
+                if (acceptTurnSession(turn,event.data)) lastContext.value = event.data
             } else if (event.name === 'opening') {
                 // Her first line of a new evening goes in above the user's.
                 if (here && event.data?.id && !messages.value.some(m => m.id === event.data.id)) {
@@ -760,24 +818,24 @@ export const useCompanionStore = defineStore('companion', () => {
                 {
                     method: 'POST',
                     headers: buildStreamHeaders(),
-                    body: JSON.stringify({ roleId, content, sceneKey, clientMsgId: clientId }),
+                    body: JSON.stringify({ roleId, content, sceneKey, clientMsgId: clientId, expectedSession: turn.expectedSession }),
                     signal: abort.signal
                 }
             )
 
-            if (!owns(owner)) return null
+            if (!ownsTurn(turn)) return null
             responseHeaders = response.headers
             if (!response.ok || response.headers.get('content-type')?.includes('json')) {
                 const body = await response.json().catch(() => null)
                 abort.signal.throwIfAborted()
-                if (!owns(owner)) return null
+                if (!ownsTurn(turn)) return null
                 const error = modelFailure(body, response.headers, response.status)
                 if (error) {
                     needsReconcile = true
-                    return settleModelFailure(roleId, row, live, body, error)
+                    return settleModelFailure(turn, row, live, body, error)
                 }
                 if (missingStreamRoute(response, body)) {
-                    if (isCurrent(roleId)) dropRows(live.id)
+                    if (ownsTurn(turn)) dropRows(live.id)
                     return { unsupported: true, clientMsgId: clientId }
                 }
                 needsReconcile = true
@@ -805,26 +863,26 @@ export const useCompanionStore = defineStore('companion', () => {
                 await reader.cancel().catch(() => {})
                 reader.releaseLock()
             }
-            if (!owns(owner)) return null
+            if (!ownsTurn(turn)) return null
             if (failure) {
                 needsReconcile = true
-                return settleModelFailure(roleId, row, live, settled, failure)
+                return settleModelFailure(turn, row, live, settled, failure)
             }
             if (serverError || !settled?.roleMessage) {
                 needsReconcile = true
                 markFailed(roleId, row, live.id)
                 return null
             }
-            settleExchange(roleId, settled, row.id, live.id)
+            if (!settleExchange(turn, settled, row.id, live.id)) return null
             return settled
         } catch (error) {
-            if (!owns(owner)) return null
+            if (!ownsTurn(turn)) return null
             needsReconcile = true
             if (abort.signal.aborted) {
                 // Stopped by the user. Keep what she had said so far on screen.
                 // The server keeps what it had sent when it noticed, which can
                 // run a few words past this; the next load shows its version.
-                if (isCurrent(roleId)) {
+                if (ownsTurn(turn)) {
                     if (live.content.trim()) {
                         live.live = false
                         live.pending = false
@@ -842,14 +900,20 @@ export const useCompanionStore = defineStore('companion', () => {
             return null
         } finally {
             if (streamAborts.get(roleId) === abort) streamAborts.delete(roleId)
+            const currentTurn = ownsTurn(turn)
             if (pendingTurns.get(roleId) === turn) pendingTurns.delete(roleId)
             if (owns(owner)) {
                 endSending(roleId)
-                if (isCurrent(roleId)) {
+                if (currentTurn) {
                     speaking.value = false
                     liveState.value = null
                 }
-                if (needsReconcile) await reconcilePreview(userId, roleId, owner)
+                if (currentTurn && ['SESSION_CHANGED','CLOSED_SESSION_RETRY'].includes(failure?.code)) {
+                    activeSessionGeneration.value = null
+                    sessionNotice.value = i18n.global.t('companion.session.changed')
+                    await fetchActiveSession(userId, roleId)
+                }
+                if (needsReconcile || !currentTurn) await reconcilePreview(userId, roleId, owner)
             }
         }
     }
@@ -891,6 +955,8 @@ export const useCompanionStore = defineStore('companion', () => {
             const response = await companionAPI.openSession(userId, roleId, sceneKey)
             if (!ownsRead(request)) return null
             activeSession.value = response.data || null
+            activeSessionGeneration.value = null
+            await fetchActiveSession(userId, roleId)
             return activeSession.value
         } catch (error) {
             console.error('Open tavern session failed:', error)
@@ -903,15 +969,19 @@ export const useCompanionStore = defineStore('companion', () => {
     /** Re-read the evening in progress. Used to recover from a timed-out close. */
     const fetchActiveSession = async (userId, roleId) => {
         const request = captureRead(userId, 'activeSession', roleId)
-        if (!request) return null
+        if (!request) return false
         try {
             const response = await companionAPI.activeSession(userId, roleId)
             const found = response.status === 204 ? null : (response.data || null)
-            if (!ownsRead(request)) return null
+            if (!ownsRead(request)) return false
+            if (found?.id === activeSession.value?.id && found?.version != null && activeSession.value?.version != null && found.version < activeSession.value.version) return false
             activeSession.value = found
+            const reported = response.headers?.['x-tavern-generation']
+            activeSessionGeneration.value = reported != null && /^\d+$/.test(String(reported)) && Number.isSafeInteger(Number(reported)) ? Number(reported) : null
+            sessionProtocolError.value = activeSessionGeneration.value == null ? i18n.global.t('companion.session.protocolUpgrade') : null
             return found
         } catch (error) {
-            return null
+            return false
         }
     }
 
@@ -924,7 +994,7 @@ export const useCompanionStore = defineStore('companion', () => {
         try {
             const response = await companionAPI.closeSession(sessionId, userId)
             if (!owns(request)) return null
-            if (ownsRead(request) && activeSession.value?.id === sessionId) activeSession.value = null
+            if (ownsRead(request) && activeSession.value?.id === sessionId) { activeSession.value = null; activeSessionGeneration.value = sessionId }
             return response.data || null
         } catch (error) {
             console.error('Close tavern session failed:', error)
@@ -953,7 +1023,7 @@ export const useCompanionStore = defineStore('companion', () => {
      * Pass a modelUrl to choose the 3D model; omit it and the tavern picks one
      * no other character is wearing.
      */
-    const inviteGuest = async (userId, sceneKey, modelUrl = null) => {
+    const inviteGuest = async (userId, sceneKey, modelUrl = null, name = null) => {
         const owner = captureOwner(userId)
         if (!owner) throw staleError()
         if (isInviting.value) {
@@ -963,7 +1033,7 @@ export const useCompanionStore = defineStore('companion', () => {
         }
         isInviting.value = true
         try {
-            const response = await companionAPI.inviteGuest(userId, sceneKey, modelUrl)
+            const response = await companionAPI.inviteGuest(userId, sceneKey, modelUrl, name)
             if (!owns(owner)) throw staleError()
             const role = response.data
             if (!role || !/^[1-9]\d*$/.test(String(role.id)) || role.kind !== 'guest') {
@@ -1115,6 +1185,12 @@ export const useCompanionStore = defineStore('companion', () => {
         memories,
         growth,
         activeSession,
+        activeSessionGeneration,
+        sessionToken,
+        sessionProtocolError,
+        sessionNotice,
+        applySkillReceipt,
+        selectionEpoch: computed(() => selectionRevision.value),
         sessionHistory,
         status,
         modelStatus,

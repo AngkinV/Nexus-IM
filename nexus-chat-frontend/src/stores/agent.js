@@ -13,18 +13,21 @@ const MAX_CACHED_MESSAGES = 200
 const uid = prefix => `${prefix}_${globalThis.crypto.randomUUID()}`
 const now = () => new Date().toISOString()
 const changed = () => new Error('The active agent session has changed')
-const defaultOptions = { visibility: 'PRIVATE_ONLY', temperature: 0.2, maxIterations: 6, maxOutputTokens: 1024,
+const defaultOptions = { visibility: 'PRIVATE_ONLY', temperature: 0.2, maxIterations: 6, maxOutputTokens: null,
     collaborationEnabled: false, webSearchEnabled: false }
 
 function turnSettings(input) {
     const options = { ...defaultOptions }
-    for (const [key, min, max] of [['temperature', 0, 2], ['maxIterations', 1, 32], ['maxOutputTokens', 1, 32768]]) {
+    for (const [key, min, max] of [['temperature', 0, 2], ['maxIterations', 1, 32]]) {
         const value = input[key] ?? options[key]
         if (!Number.isFinite(value) || (key !== 'temperature' && !Number.isInteger(value)) || value < min || value > max) {
             throw new RangeError(`Invalid ${key}: expected ${min}–${max}`)
         }
         options[key] = value
     }
+    const output = input.maxOutputTokens
+    if (output != null && output !== 'auto' && (!Number.isSafeInteger(output) || output < 1 || output > 2147483647)) throw new RangeError('Invalid maxOutputTokens: expected auto or a positive integer')
+    options.maxOutputTokens = output == null || output === 'auto' ? null : output
     for (const key of ['collaborationEnabled', 'webSearchEnabled']) {
         if (input[key] == null) continue
         if (typeof input[key] !== 'boolean') throw new TypeError(`Invalid ${key}`)

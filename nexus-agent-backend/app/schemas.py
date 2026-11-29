@@ -5,7 +5,7 @@ See `agent开发文档/Java 网关与 Python Agent 接口契约.md` §6.
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from .scope import AuthorizedScope
 
 
@@ -69,7 +69,12 @@ class InputPayload(BaseModel):
 
 class Options(BaseModel):
     maxIterations: int = Field(default=6, ge=1)
-    maxOutputTokens: int = 1024
+    maxOutputTokens: int | None = Field(default=None, ge=1, strict=True)
+
+    @field_validator('maxOutputTokens', mode='before')
+    @classmethod
+    def automatic_output(cls, value):
+        return None if value == 'auto' else value
     temperature: float = 0.2
     # Both are opt-in: an ordinary turn runs one assistant and no search.
     collaborationEnabled: bool = False

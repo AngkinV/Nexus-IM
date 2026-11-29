@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .llm import model_service
 from .security import verify_internal_signature
@@ -26,20 +26,25 @@ class ModelOperation(BaseModel):
 class Message(BaseModel):
     model_config = ConfigDict(extra='forbid')
     role: Literal['system','user','assistant']
-    content: str = Field(max_length=128_000)
+    content: str = Field(max_length=16_777_216)
 
 
 class Completion(ModelOperation):
-    messages: list[Message] = Field(default_factory=list,max_length=256)
+    messages: list[Message] = Field(default_factory=list,max_length=16_384)
     temperature: float = Field(default=0.2,ge=0,le=2)
-    maxOutputTokens: int = Field(default=1024,ge=1,le=8192)
+    maxOutputTokens: int | None = Field(default=None,ge=1,strict=True)
     timeoutSec: int = Field(default=120,ge=1,le=300)
 
     @model_validator(mode='after')
     def bound_context(self):
-        if sum(len(m.content.encode('utf-8')) for m in self.messages)>1_048_576:
-            raise ValueError('Model input exceeds 1 MiB')
+        if sum(len(m.content.encode('utf-8')) for m in self.messages)>16_777_216:
+            raise ValueError('Model input exceeds the 16 MiB transport quota')
         return self
+
+    @field_validator('maxOutputTokens', mode='before')
+    @classmethod
+    def automatic_output(cls, value):
+        return None if value == 'auto' else value
 
 
 def channel(request: ModelOperation, ctx: dict, operation: str):

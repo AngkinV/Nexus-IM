@@ -1,0 +1,1 @@
+ALTER TABLE companion_roles ADD COLUMN version BIGINT NOT NULL DEFAULT 0;

@@ -55,12 +55,12 @@ public class PythonModelGateway {
     }
 
     public JsonNode complete(long actor, AgentProviderService.ResolvedProvider cfg, List<Map<String, String>> messages,
-                             double temperature, int maxTokens, int timeoutSec) {
+                             double temperature, Integer maxTokens, int timeoutSec) {
         return send(actor, cfg, completion(actor, "complete", "chat", messages, temperature, maxTokens, timeoutSec), timeoutSec, null);
     }
 
     public JsonNode stream(long actor, AgentProviderService.ResolvedProvider cfg, List<Map<String, String>> messages,
-                           double temperature, int maxTokens, int timeoutSec, Consumer<String> onDelta) {
+                           double temperature, Integer maxTokens, int timeoutSec, Consumer<String> onDelta) {
         return send(actor, cfg, completion(actor, "complete_stream", "chat", messages, temperature, maxTokens, timeoutSec), timeoutSec, onDelta);
     }
 
@@ -83,9 +83,10 @@ public class PythonModelGateway {
     }
 
     private ObjectNode completion(long actor, String op, String purpose, List<Map<String, String>> messages,
-                                  double temperature, int maxTokens, int timeoutSec) {
-        ObjectNode body = request(actor, op, purpose).put("temperature", temperature).put("maxOutputTokens", maxTokens)
+                                  double temperature, Integer maxTokens, int timeoutSec) {
+        ObjectNode body = request(actor, op, purpose).put("temperature", temperature)
                 .put("timeoutSec", timeoutSec);
+        if (maxTokens != null) body.put("maxOutputTokens", maxTokens);
         if (!messages.isEmpty()) body.set("messages", mapper.valueToTree(messages));
         return body;
     }

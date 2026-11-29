@@ -25,6 +25,8 @@ public class CompanionChatResponse {
     /** Safe structured gateway error, separate from the role's words. */
     private JsonNode modelError;
     private JsonNode contextReceipt;
+    private Long sessionVersion;
+    private Long sessionGeneration;
 
     public CompanionChatResponse(CompanionMessageDTO userMessage, CompanionMessageDTO roleMessage,
                                  Boolean fallback, CompanionStatusDTO status) {

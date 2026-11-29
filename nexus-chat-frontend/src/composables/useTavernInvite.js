@@ -8,6 +8,9 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
   const loading = ref(false)
   const error = ref(null)
   const selectedUrl = ref(null)
+  const name = ref('')
+  const nameValid = computed(() => !name.value || (name.value.trim().length > 0 &&
+    Array.from(name.value.trim()).length <= 50 && !/[\u0000-\u001f\u007f-\u009f]/u.test(name.value)))
   let pickerVersion = 0, inviteVersion = 0, disposed = false
 
   const context = () => ({ userId: getUserId(), epoch: store.ownerEpoch })
@@ -22,6 +25,7 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
     loading.value = false
     models.value = []
     selectedUrl.value = null
+    name.value = ''
     error.value = null
   }, { flush: 'sync' })
   const stopVisibleWatch = watch(visible, value => {
@@ -31,7 +35,7 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
     }
   }, { flush: 'sync' })
 
-  const canConfirm = computed(() => visible.value && !loading.value && !error.value &&
+  const canConfirm = computed(() => visible.value && !loading.value && !error.value && nameValid.value &&
     !store.isInviting && owned(context()) &&
     (selectedUrl.value === null || models.value.some(model => model.fileUrl === selectedUrl.value)))
 
@@ -40,6 +44,7 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
     if (!owned(request) || store.isInviting) return
     visible.value = true
     selectedUrl.value = null
+    name.value = ''
     error.value = null
     // Keep old rows while refreshing, but never submit a stale selection.
     loading.value = true
@@ -58,12 +63,12 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
 
   async function confirm() {
     if (!canConfirm.value) return null
-    const request = context(), modelUrl = selectedUrl.value, sceneKey = getSceneKey()
+    const request = context(), modelUrl = selectedUrl.value, sceneKey = getSceneKey(), roleName = name.value.trim() || null
     const version = ++inviteVersion
     const current = () => owned(request) && version === inviteVersion
     visible.value = false
     try {
-      const role = await store.inviteGuest(request.userId, sceneKey, modelUrl)
+      const role = await store.inviteGuest(request.userId, sceneKey, modelUrl, roleName)
       if (!current()) return null
       if (!role?.id || role.kind !== 'guest') {
         throw Object.assign(new Error('Unconfirmed invitation'), { code: 'INVITE_RESULT_UNKNOWN' })
@@ -91,5 +96,5 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
     stopVisibleWatch()
   }
 
-  return { models, visible, loading, error, selectedUrl, canConfirm, open, confirm, dispose }
+  return { models, visible, loading, error, selectedUrl, name, nameValid, canConfirm, open, confirm, dispose }
 }

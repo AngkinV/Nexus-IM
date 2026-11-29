@@ -30,7 +30,7 @@ class CompanionModelServiceTest {
     private final PythonModelGateway gateway = mock(PythonModelGateway.class);
     private final CompanionCryptoService crypto = mock(CompanionCryptoService.class);
     private final ObjectMapper mapper = new ObjectMapper();
-    private final CompanionModelService service = new CompanionModelService(crypto, gateway, 23, 1777);
+    private final CompanionModelService service = new CompanionModelService(crypto, gateway, 23);
     private final ModelCredential credential = new ModelCredential();
     private final CompanionModelBinding binding = new CompanionModelBinding();
     private final CompanionRole role = new CompanionRole();
@@ -42,6 +42,7 @@ class CompanionModelServiceTest {
         binding.setProvider("gemini");
         binding.setModelName("role-model");
         binding.setTemperature(.65);
+        binding.setMaxOutputTokens(1777);
         credential.setId(42L);
         credential.setUserId(OWNER);
         credential.setProvider("gemini");
@@ -64,6 +65,16 @@ class CompanionModelServiceTest {
         assertTrue(result.success());
         assertEquals(STATE + "坐吧。", result.content());
         assertNull(result.error());
+    }
+
+    @Test void automaticOutputIsPassedAsAbsentAndLargeExplicitBudgetsAreNotClamped() {
+        binding.setContextHorizon(1000000);
+        binding.setMaxOutputTokens(null);
+        when(gateway.complete(eq(OWNER), any(), anyList(), eq(.65), isNull(), eq(23))).thenReturn(envelope("Automatic reply"));
+        assertTrue(service.generateReply(context(), List.of(user), binding, credential).success());
+        binding.setMaxOutputTokens(131072);
+        when(gateway.complete(eq(OWNER), any(), anyList(), eq(.65), eq(131072), eq(23))).thenReturn(envelope("Large reply"));
+        assertTrue(service.generateReply(context(), List.of(user), binding, credential).success());
     }
 
     @ParameterizedTest @ValueSource(strings = {"", "   ", "<state>{\"mood\":\"warm\"}</state>\n"})

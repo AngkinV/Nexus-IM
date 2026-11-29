@@ -13,11 +13,11 @@ const deferred = () => {
 const model = name => ({ fileName: `${name}.vrm`, fileUrl: `/models/${name}.vrm`, size: 30, type: 'vrm' })
 
 before(async () => {
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false,
     root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
   })
   ;({ useTavernInvite } = await server.ssrLoadModule('/src/composables/useTavernInvite.js'))
   ;({ modelAssetType } = await server.ssrLoadModule('/src/components/companion/modelAssetType.js'))
@@ -126,7 +126,7 @@ test('only the response role is selected, never another freshly listed guest', a
   await flow.open()
   flow.selectedUrl.value = '/models/a.vrm'
   await flow.confirm()
-  assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm'])
+  assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm', null])
   assert.deepEqual(selected, [[7, 99]])
   assert.equal(notices.success.length, 1)
 })
@@ -140,6 +140,21 @@ test('timeout leaves selection unchanged and never retries a POST', async () => 
   assert.deepEqual(selected, [])
   assert.equal(notices.unknown.length, 1)
   assert.equal(notices.success.length, 0)
+})
+
+test('invitation passes a trimmed custom name and rejects invalid names without posting', async () => {
+  const posted = []
+  store.inviteGuest = async (...args) => { posted.push(args); return { id: 99, kind: 'guest' } }
+  await flow.open()
+  for (const invalid of ['   ', 'x'.repeat(51), 'name\n', 'name\u0085']) {
+    flow.name.value = invalid
+    assert.equal(flow.canConfirm.value, false)
+    assert.equal(await flow.confirm(), null)
+  }
+  flow.name.value = '  Sample  '
+  assert.equal(flow.canConfirm.value, true)
+  await flow.confirm()
+  assert.deepEqual(posted, [[7, 'rain-fireplace', null, 'Sample']])
 })
 
 test('unconfirmed or wrong-kind response does not claim a successful invitation', async () => {
