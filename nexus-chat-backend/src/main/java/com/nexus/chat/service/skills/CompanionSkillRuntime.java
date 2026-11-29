@@ -4,13 +4,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexus.chat.model.CompanionRole;
 import com.nexus.chat.model.TavernSession;
+import com.nexus.chat.dto.CompanionSessionToken;
 import com.nexus.chat.repository.TavernSessionRepository;
+import com.nexus.chat.repository.CompanionRoleRepository;
 import com.nexus.chat.service.CompanionPromptBuilder;
 import com.nexus.chat.util.JsonUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.*;
@@ -23,42 +26,86 @@ public class CompanionSkillRuntime {
     private final CompanionSkillService skills;
     private final SkillPackageValidator validator;
     private final TavernSessionRepository sessions;
+    private final CompanionRoleRepository roles;
     public record Frozen(Long skillId, int revision, boolean replaceIdentity, String packageJson) {}
     public record Snapshot(Long owner, Long roleId, Map<String,String> base, List<Frozen> skills) {}
     public record Receipt(Long skillId, int revision, String name, String type, String hash, String status,
                           List<String> files, List<String> omittedReferences) {}
-    public record Frame(CompanionRole role, String prompt, List<Receipt> skills, String summary) {
+    public record IdentityReceipt(String name, String status) {}
+    public record Application(Long roleId, String roleName, Long roleVersion, Long sessionId, Long sessionVersion, long generation,
+                              List<CompanionSkillService.BindingView> bindings, List<Receipt> skills, IdentityReceipt identity) {}
+    public record Frame(CompanionRole role, String prompt, List<Receipt> skills, String summary, IdentityReceipt identity) {
         public CompanionPromptBuilder.Context decorate(CompanionPromptBuilder.Context original) {
             return new CompanionPromptBuilder.Context(role, original.sceneKey(), original.personaLock(),
                     original.intimacy(), original.trust(), original.memories(), original.withState(), prompt, summary);
         }
     }
 
-    /** New scenes take the current explicit bindings. Existing scenes keep their immutable snapshot. */
+    /** New scenes take explicit bindings; an active snapshot changes only through explicit application. */
     public void freeze(TavernSession session, CompanionRole role) {
-        session.setSkillSnapshot(encode(snapshot(role, skills.runtimeBindings(session.getUserId(), session.getRoleId()))));
+        session.setSkillSnapshot(encode(snapshot(role, skills.runtimeBindings(role))));
+    }
+
+    @Transactional
+    public Application apply(Long owner, Long roleId, CompanionSessionToken expected, Long expectedRoleVersion, Long skillId,
+                             int revision, boolean enabled, boolean replaceIdentity, Long expectedVersion, boolean remove) {
+        CompanionRole role = roles.findByIdAndUserId(roleId, owner)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Role not found"));
+        var active = sessions.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(owner, roleId, TavernSession.Status.active);
+        long generation = sessions.findFirstByUserIdAndRoleIdOrderByIdDesc(owner, roleId).map(TavernSession::getId).orElse(0L);
+        if (!expected.matches(active.map(TavernSession::getId).orElse(null), active.map(TavernSession::getVersion).orElse(null), generation)
+                || !Objects.equals(expectedRoleVersion, role.getVersion())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Current scene changed; reload it before applying");
+        }
+        var bindings = remove ? skills.unbind(role, skillId, expectedVersion)
+                : skills.bind(role, skillId, revision, enabled, replaceIdentity, expectedVersion);
+        var currentBindings = skills.runtimeBindings(role);
+        var loaded = assemble(role, snapshot(role, currentBindings), "", "");
+        String identityName = !remove && enabled && replaceIdentity
+                ? currentBindings.stream().filter(b -> b.skillId().equals(skillId)).findFirst().orElseThrow().parsed().patch().get("name") : null;
+        if (identityName != null) {
+            role.setName(identityName); roles.save(role); roles.flush();
+        }
+        Snapshot snapshot = snapshot(role, currentBindings);
+        active.ifPresent(session -> {
+            session.setSkillSnapshot(encode(snapshot));
+            sessions.saveAndFlush(session);
+        });
+        return new Application(roleId, role.getName(), role.getVersion(), active.map(TavernSession::getId).orElse(null),
+                active.map(TavernSession::getVersion).orElse(null), generation, bindings, loaded.skills(),
+                new IdentityReceipt(role.getName(), identityName == null ? "retained" : "applied"));
+    }
+
+    public void refreshBase(TavernSession session, CompanionRole role) {
+        Snapshot previous = session.getSkillSnapshot() == null ? snapshot(role, List.of())
+                : decode(session.getSkillSnapshot(), role.getUserId(), role.getId());
+        session.setSkillSnapshot(encode(new Snapshot(previous.owner(), previous.roleId(), base(role), previous.skills())));
     }
     public Frame frame(Long owner, CompanionRole role, TavernSession session, String query) {
         Snapshot snapshot;
         if (session == null) {
-            snapshot = snapshot(role, skills.runtimeBindings(owner, role.getId()));
+            snapshot = snapshot(role, skills.runtimeBindings(role));
         } else {
             if (!Objects.equals(owner, session.getUserId()) || !Objects.equals(role.getId(), session.getRoleId())) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Scene not found");
             }
-            if (session.getSkillSnapshot() == null) {
+            snapshot = session.getSkillSnapshot() == null ? snapshot(role, List.of())
+                    : decode(session.getSkillSnapshot(), owner, role.getId());
+            if (session.getSkillSnapshot() == null && session.getStatus() == TavernSession.Status.active) {
                 // Pre-feature active scenes did not load any skills. Do not apply a new binding mid-scene.
-                session.setSkillSnapshot(encode(snapshot(role, List.of())));
+                session.setSkillSnapshot(encode(snapshot));
                 sessions.save(session);
             }
-            snapshot = decode(session.getSkillSnapshot(), owner, role.getId());
         }
         return assemble(role, snapshot, query, session == null ? "" : session.getRollingSummary());
     }
     public Frame trial(Long owner, CompanionRole role, Long skillId, int revision, String raw, String query, boolean replaceIdentity) {
         if (!Objects.equals(owner, role.getUserId())) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Role not found");
         var p = validator.parse(raw);
-        return assemble(role, new Snapshot(owner,role.getId(),base(role),List.of(new Frozen(skillId,revision,replaceIdentity,p.canonicalJson()))),query,"");
+        var frame = assemble(role, new Snapshot(owner,role.getId(),base(role),List.of(new Frozen(skillId,revision,replaceIdentity,p.canonicalJson()))),query,"");
+        if (replaceIdentity && p.patch().containsKey("name")) frame.role().setName(p.patch().get("name"));
+        return new Frame(frame.role(), frame.prompt(), frame.skills(), frame.summary(),
+                new IdentityReceipt(frame.role().getName(), replaceIdentity && p.patch().containsKey("name") ? "previewed" : "retained"));
     }
     private Frame assemble(CompanionRole original, Snapshot snapshot, String query, String summary) {
         CompanionRole role = new CompanionRole(); BeanUtils.copyProperties(original, role);
@@ -88,7 +135,8 @@ public class CompanionSkillRuntime {
             } else if (selected) state = "budget_exceeded";
             receipts.add(new Receipt(frozen.skillId(),frozen.revision(),p.name(),p.type(),p.hash(),state,List.copyOf(loaded),List.copyOf(omitted)));
         }
-        return new Frame(role,prompt.toString(),List.copyOf(receipts),summary == null ? "" : summary);
+        role.setName(base.get("name"));
+        return new Frame(role,prompt.toString(),List.copyOf(receipts),summary == null ? "" : summary, new IdentityReceipt(role.getName(), "retained"));
     }
     private static void applyPatch(CompanionRole role, Map<String,String> patch, boolean replaceIdentity) {
         patch.forEach((field,value) -> {

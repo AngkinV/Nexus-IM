@@ -349,8 +349,8 @@ export const companionAPI = {
         apiClient.post(`/companion/conversations/${roleId}`, null, { params: { userId } }),
 
     // clientMsgId makes the send idempotent: the server files a given id once.
-    sendMessage: (roleId, userId, content, sceneKey = null, clientMsgId = null) =>
-        apiClient.post('/companion/messages', { roleId, content, sceneKey, clientMsgId }, { params: { userId } }),
+    sendMessage: (roleId, userId, content, sceneKey = null, clientMsgId = null, expectedSession) =>
+        apiClient.post('/companion/messages', { roleId, content, sceneKey, clientMsgId, expectedSession }, { params: { userId } }),
 
     // Her inner monologue. Generated on demand — one model call per open.
     innerVoice: (roleId, userId) =>
@@ -381,8 +381,8 @@ export const companionAPI = {
     // Inviting and closing both end in a model call. Cap the wait on the client
     // too, so a hung provider can never leave the UI spinning forever.
     // modelUrl is optional: omit it and the tavern picks a model nobody wears.
-    inviteGuest: (userId, sceneKey, modelUrl = null) =>
-        apiClient.post('/tavern/roles/invite', { sceneKey, modelUrl }, { params: { userId }, timeout: 12000 }),
+    inviteGuest: (userId, sceneKey, modelUrl = null, name = null) =>
+        apiClient.post('/tavern/roles/invite', { sceneKey, modelUrl, name }, { params: { userId }, timeout: 12000 }),
 
     // The models a guest can wear — the same catalogue the settings panel lists.
     inviteModels: (userId) =>

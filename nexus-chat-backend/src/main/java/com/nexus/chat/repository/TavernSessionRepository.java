@@ -9,6 +9,7 @@ import java.util.Optional;
 public interface TavernSessionRepository extends JpaRepository<TavernSession, Long> {
 
     Optional<TavernSession> findByIdAndUserId(Long id, Long userId);
+    Optional<TavernSession> findFirstByUserIdAndRoleIdOrderByIdDesc(Long userId, Long roleId);
 
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.data.jpa.repository.Query("delete from TavernSession s where s.userId = :userId and s.roleId = :roleId")

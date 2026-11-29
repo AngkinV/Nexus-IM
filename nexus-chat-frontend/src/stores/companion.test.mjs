@@ -15,11 +15,11 @@ const deferred = () => {
 
 before(async () => {
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false,
     root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null },
     logLevel: 'error'
   })
   ;({ useCompanionStore } = await server.ssrLoadModule('/src/stores/companion.js'))
@@ -40,7 +40,8 @@ beforeEach(() => {
   store.roles = [{ id: 1, lastMessageAt: '2026-11-20', lastMessage: 'old preview', presence: 'old state' }, { id: 2 }]
   store.activeRoleId = 1
   store.messages = [{ id: 11, roleId: 1, content: 'stored message' }]
-  store.activeSession = { id: 21, roleId: 1 }
+  store.activeSession = { id: 21, roleId: 1, version: 0 }
+  store.activeSessionGeneration = 21
   store.sessionHistory = [{ id: 20 }]
   store.memories = [{ id: 31, content: 'independent memory' }]
   store.growth = { intimacy: 42 }
@@ -50,7 +51,7 @@ beforeEach(() => {
   api.getMemories = async () => ({ data: [{ id: 31, content: 'independent memory' }] })
   api.getGrowth = async () => ({ data: { intimacy: 42 } })
   api.getStatus = async () => ({ data: { summary: 'old state' } })
-  api.activeSession = async () => ({ data: { id: 21, roleId: 1 } })
+  api.activeSession = async () => ({ data: { id: 21, roleId: 1, version: 0 }, headers: { 'x-tavern-generation': '21' } })
   api.sessionHistory = async () => ({ data: [{ id: 20 }] })
   api.getCredentialStatus = async () => ({ data: null })
   api.getRoles = async () => ({ data: store.roles.map(role => ({ ...role })) })
@@ -217,6 +218,66 @@ test('failed reopening keeps the conversation removed', async () => {
 const limited = { code: 'RATE_LIMITED', summary: 'Channel quota exhausted', retryAfterSeconds: 35 }
 const frame = (name, data) => `event: ${name}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`
 
+test('a late plain response cannot restore an old active session after a newer GET',async()=>{
+  const pending=deferred();let token
+  api.sendMessage=async(...args)=>{token=args[5];return pending.promise}
+  const sending=store.sendMessage(7,1,'old line',null,'late')
+  api.activeSession=async()=>({data:{id:22,roleId:1,version:1},headers:{'x-tavern-generation':'22'}})
+  await store.fetchActiveSession(7,1)
+  pending.resolve({data:{sessionId:21,sessionVersion:0,sessionGeneration:21,userMessage:{id:100,senderType:'user',content:'old line'},roleMessage:{id:101,senderType:'role',content:'old reply'}}})
+  assert.equal(await sending,null);assert.deepEqual(token,{sessionId:21,version:0,generation:21})
+  assert.equal(store.activeSession.id,22);assert.equal(store.messages.some(m=>m.id===101),false)
+})
+
+test('all late SSE events are ignored after role A to B to A',async t=>{
+  let output;const entered=deferred()
+  t.mock.method(globalThis,'fetch',async()=>new Response(new ReadableStream({start(controller){output=controller;entered.resolve()}})))
+  const sending=store.sendMessageStream(7,1,'old',null,'late-stream');await entered.promise
+  store.activeRoleId=2;store.activeRoleId=1;store.activeSession={id:22,roleId:1,version:1}
+  output.enqueue(new TextEncoder().encode(frame('context',{sessionId:21,sessionVersion:0,sessionGeneration:21})+frame('state',{mood:'old'})+frame('delta','old text')+frame('done',{sessionId:21,sessionVersion:0,sessionGeneration:21,roleMessage:{id:100,content:'old reply'}})));output.close()
+  assert.equal(await sending,null);assert.equal(store.activeSession.id,22);assert.equal(store.liveState,null);assert.equal(store.lastContext,null)
+  assert.equal(store.messages.some(m=>m.content==='old text'||m.id===100),false)
+})
+
+test('archived retry preserves the old partial and never posts',async()=>{
+  store.messages=[{id:11,roleId:1,senderType:'user',content:'archived',sessionId:20,clientMsgId:'closed',partialId:12},{id:12,roleId:1,senderType:'role',content:'old partial',sessionId:20}]
+  api.sendMessage=()=>assert.fail('closed retry must not post')
+  assert.equal(await store.sendMessage(7,1,'archived',null,'closed'),null)
+  assert.equal(await store.sendMessageStream(7,1,'archived',null,'closed'),null)
+  assert.deepEqual(store.messages.map(m=>m.id),[11,12]);assert.equal(store.messages[0].sessionId,20)
+})
+
+test('missing generation retains legacy read semantics but prevents a fabricated first token',async()=>{
+  api.activeSession=async()=>({status:204})
+  assert.equal(await store.fetchActiveSession(7,1),null);assert.equal(store.activeSessionGeneration,null)
+  api.sendMessage=()=>assert.fail('incompatible protocol must not post')
+  assert.equal(await store.sendMessage(7,1,'hello'),null);assert.ok(store.sessionProtocolError)
+  assert.equal(store.messages.length,1)
+})
+
+test('same-id delayed version reads cannot rewind a newer scene token',async()=>{
+  const old=deferred();api.activeSession=()=>old.promise
+  const reading=store.fetchActiveSession(7,1)
+  store.activeSession.version=2
+  old.resolve({data:{id:21,roleId:1,version:1},headers:{'x-tavern-generation':'21'}})
+  assert.equal(await reading,false);assert.equal(store.activeSession.version,2)
+})
+
+test('a scene conflict refreshes the token and never automatically reposts',async()=>{
+  let posted=0
+  api.sendMessage=async()=>{posted++;throw {response:{status:409,data:{message:'SESSION_CHANGED: refresh'}}}}
+  api.activeSession=async()=>({data:{id:22,roleId:1,version:2},headers:{'x-tavern-generation':'22'}})
+  await store.sendMessage(7,1,'hello',null,'conflict')
+  assert.equal(posted,1);assert.equal(store.activeSession.id,22);assert.deepEqual(store.sessionToken(),{sessionId:22,version:2,generation:22});assert.ok(store.sessionNotice)
+})
+
+test('a first response missing generation keeps filed text without inventing an active scene',async()=>{
+  store.activeSession=null;store.activeSessionGeneration=0
+  api.sendMessage=async()=>({data:{sessionId:23,userMessage:{id:40,roleId:1,senderType:'user',content:'hello',sessionId:23},roleMessage:{id:41,roleId:1,senderType:'role',content:'filed',sessionId:23}}})
+  await store.sendMessage(7,1,'hello')
+  assert.ok(store.messages.some(m=>m.id===41&&m.content==='filed'));assert.equal(store.activeSession,null);assert.equal(store.activeSessionGeneration,null);assert.ok(store.sessionProtocolError)
+})
+
 test('typed terminal error retains streamed text and client id without accepting a fallback or resending', async t => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (_, options) => {
@@ -323,7 +384,7 @@ test('opening and closing sessions block clear and release their busy state', as
 })
 
 test('a stored half reply is shown as partial and its user line can be sent again', async t => {
-  const asked = { id: 42, senderType: 'user', content: 'hello', clientMsgId: 'msg-1' }
+  const asked = { id: 42, roleId: 1, sessionId: 21, senderType: 'user', content: 'hello', clientMsgId: 'msg-1' }
   api.getConversation = async () => ({ data: [asked, { id: 43, senderType: 'role', content: 'half a', partial: true }] })
   await store.fetchConversation(7, 1)
   assert.equal(store.messages[0].partialId, 43)
@@ -603,6 +664,7 @@ test('the old send finally cannot unlock a new-account send for the same role ID
   user.currentUser = { id: 8 }
   store.roles = [{ id: 1 }]
   store.activeRoleId = 1
+  store.activeSessionGeneration = 0
   const second = store.sendMessage(8, 1, 'new account')
   old.resolve({ data: reply(30, 'old reply') })
   assert.equal(await first, null)
@@ -651,11 +713,13 @@ test('delete and reopen clear both preview fields without restoring old history'
 
 test('stream completion updates only the originating role after switching away', async t => {
   const response = deferred()
+  const completed = reply(30, 'role one answer')
+  api.getConversation = async () => ({ data: [completed.userMessage, completed.roleMessage] })
   t.mock.method(globalThis, 'fetch', () => response.promise)
   const pending = store.sendMessageStream(7, 1, 'question')
   store.activeRoleId = 2
   store.messages = [{ id: 90, roleId: 2, content: 'other role' }]
-  response.resolve(new Response(frame('done', reply(30, 'role one answer'))))
+  response.resolve(new Response(frame('done', completed)))
   await pending
   assert.equal(store.roles[0].lastMessage, 'role one answer')
   assert.equal(store.messages[0].content, 'other role')

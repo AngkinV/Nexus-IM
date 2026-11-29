@@ -270,6 +270,12 @@
       :show-close="!inviting"
     >
       <p class="mb-3 text-on-surface-variant text-[13px]">{{ localT('inviteHint') }}</p>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item :label="localT('roleName')">
+          <el-input v-model="inviteName" :placeholder="localT('roleNameHint')" :disabled="inviting" :aria-label="localT('roleName')" />
+        </el-form-item>
+        <p v-if="!inviteNameValid" role="alert">{{ localT('roleNameInvalid') }}</p>
+      </el-form>
 
       <div class="flex flex-col gap-2 max-h-[50vh] overflow-y-auto" :aria-busy="pickerLoading">
         <div v-if="pickerLoading" class="px-3 py-6 flex items-center justify-center gap-2 text-on-surface-variant/70">
@@ -423,6 +429,9 @@ const { t: localT } = useI18n({
       clearSearch: '清除搜索',
       noMatch: '没有匹配“{q}”的会话',
       inviteTitle: '邀请一个人入座',
+      roleName: '角色姓名（选填）',
+      roleNameHint: '留空自动生成可区分的名字',
+      roleNameInvalid: '姓名须为 1–50 个字符，不能只有空白或包含控制字符。',
       inviteHint: '选择已有的 VRM 建模，或自动选择。在「设置 → 角色与模型」导入的建模也会列在这里。',
       ownModel: '我的',
       letTavernChoose: '自动选择建模',
@@ -455,6 +464,9 @@ const { t: localT } = useI18n({
       clearSearch: 'Clear search',
       noMatch: 'No conversations match “{q}”',
       inviteTitle: 'Invite someone to sit down',
+      roleName: 'Role name (optional)',
+      roleNameHint: 'Leave empty for a distinct generated name',
+      roleNameInvalid: 'Use 1–50 characters, with no blank-only name or control characters.',
       inviteHint: 'Choose an existing VRM model or select automatically. Models imported in Settings → Roles & Models are listed here too.',
       ownModel: 'Mine',
       letTavernChoose: 'Choose automatically',
@@ -613,6 +625,7 @@ const inviteFlow = useTavernInvite({
   }
 })
 const { models: inviteModels, visible: pickerVisible, loading: pickerLoading, error: pickerError,
+  name: inviteName, nameValid: inviteNameValid,
   selectedUrl: chosenModelUrl, canConfirm: canConfirmInvite,
   open: openInvitePicker, confirm: confirmInvite } = inviteFlow
 onBeforeUnmount(() => inviteFlow.dispose())

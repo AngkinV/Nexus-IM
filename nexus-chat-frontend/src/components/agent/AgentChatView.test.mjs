@@ -129,6 +129,9 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
   app.provide('setActiveView', view => calls.push(['view', view]))
   const i18n = createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false })
   app.use(i18n)
+  app.component('ElFormItem', { inheritAttrs: false, setup: (_, { slots }) => () => h('label', slots.default?.()) })
+  app.component('ElCheckbox', { inheritAttrs: false, setup: (_, { attrs }) => () => h('input', { ...attrs, type: 'checkbox', name: 'automaticOutput' }) })
+  app.component('ElInputNumber', { inheritAttrs: false, setup: (_, { attrs }) => () => h('input', { ...attrs, type: 'number', name: 'maxOutputTokens' }) })
   for (const name of ['ElDropdown', 'ElDropdownMenu', 'ElDropdownItem', 'ElDialog']) {
     app.component(name, { name, inheritAttrs: false, setup: (_, { slots, attrs }) => () => name !== 'ElDialog' || attrs.modelValue ? h('div', [slots.default?.(), slots.dropdown?.(), slots.footer?.()]) : null })
   }
@@ -176,11 +179,12 @@ test('IME candidate confirmation (including keyCode 229) and Shift+Enter do not 
 test('ordinary sends carry the KB and explicit off-by-default workbench options', async () => {
   const v = await mount(); await v.type('  请总结  '); await v.enter()
   assert.deepEqual(v.calls.find(c => c[0] === 'send'), ['send', '请总结', { attachmentIds: [], linkedKbId: 'kb-42',
-    webSearchEnabled: false, collaborationEnabled: false, maxIterations: 6, maxOutputTokens: 1024, temperature: 0.2 }])
+    webSearchEnabled: false, collaborationEnabled: false, maxIterations: 6, maxOutputTokens: null, temperature: 0.2 }])
 })
 
 test('tuning and opt-ins change the next request; Unicode input is limited without cutting a character', async () => {
   const v = await mount(); await v.click(/web search/i); await v.click(/collaboration/i); await v.click(/tune request/i)
+  v.nodes('input').find(n => n.props?.name === 'automaticOutput').props.onChange(false); await v.paint()
   for (const [name, val] of [['temperature', '0.7'], ['maxOutputTokens', '512'], ['maxIterations', '3']]) {
     const n = v.nodes('input').find(n => n.props?.name === name)
     assert.ok(n, name); n.props['onUpdate:modelValue'](Number(val))

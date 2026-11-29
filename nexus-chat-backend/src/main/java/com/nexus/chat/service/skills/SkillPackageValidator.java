@@ -116,6 +116,11 @@ public class SkillPackageValidator {
             for (var entry : map.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 if (!PATCH_FIELDS.contains(key)) throw invalid("Unsupported persona patch field");
+                if (key.equals("name")) {
+                    if (!(entry.getValue() instanceof String value)) throw invalid("Invalid skill name patch");
+                    patch.put(key, new com.nexus.chat.dto.CompanionRoleName(value).value());
+                    continue;
+                }
                 patch.put(key, requiredText(entry.getValue(), 2000, "patch"));
             }
         }

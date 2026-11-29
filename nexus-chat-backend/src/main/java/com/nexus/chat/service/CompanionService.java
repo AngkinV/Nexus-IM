@@ -136,9 +136,14 @@ public class CompanionService {
      * presence, kind and conversationHidden in the request are ignored: they are
      * derived from history and state, and the response reports the real ones.
      */
+    @org.springframework.transaction.annotation.Transactional
     public CompanionRoleDTO updateRole(Long userId, Long roleId, CompanionRoleDTO update) {
         CompanionRole role = roleRepository.findByIdAndUserId(roleId, userId)
                 .orElseThrow(() -> new RuntimeException("role not found"));
+        if (update.getExpectedSession() != null) expectedSession(userId, roleId, update.getExpectedSession());
+        if (update.getVersion() != null && !java.util.Objects.equals(update.getVersion(), role.getVersion())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "ROLE_CHANGED: refresh the role before renaming");
+        }
 
         String shapeUrl = role.getModelUrl(), shapeType = role.getModelType();
         boolean shapeChanged = update.getModelUrl() != null || update.getModelType() != null;
@@ -192,7 +197,7 @@ public class CompanionService {
             }
         }
 
-        if (update.getName() != null) role.setName(update.getName());
+        if (update.getName() != null) role.setName(new CompanionRoleName(update.getName()).value());
         if (update.getTraits() != null) role.setTraits(JsonUtil.toJson(update.getTraits()));
         if (update.getTone() != null) role.setTone(update.getTone());
         if (update.getBaselineMood() != null) role.setBaselineMood(update.getBaselineMood());
@@ -207,6 +212,12 @@ public class CompanionService {
         if (update.getActive() != null) role.setActive(update.getActive());
 
         roleRepository.save(role);
+        roleRepository.flush();
+        if (skillRuntime != null && (update.getName() != null || update.getTraits() != null || update.getTone() != null
+                || update.getBaselineMood() != null || update.getBackground() != null || update.getGreeting() != null)) {
+            sessionRepository.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(userId, roleId, TavernSession.Status.active)
+                    .ifPresent(session -> { skillRuntime.refreshBase(session, role); sessionRepository.save(session); });
+        }
         return toRoleDTO(role);
     }
 
@@ -225,16 +236,25 @@ public class CompanionService {
     }
 
     public CompanionChatResponse sendMessage(Long userId, Long roleId, String content) {
-        return exchange(userId, roleId, content, null, null, null, null);
+        return exchange(userId, roleId, content, null, null, null, null, null);
     }
 
     public CompanionChatResponse sendMessage(Long userId, Long roleId, String content, String sceneKey) {
-        return exchange(userId, roleId, content, sceneKey, null, null, null);
+        return exchange(userId, roleId, content, sceneKey, null, null, null, null);
     }
 
     public CompanionChatResponse sendMessage(Long userId, Long roleId, String content,
                                              String sceneKey, String clientMsgId) {
-        return exchange(userId, roleId, content, sceneKey, clientMsgId, null, null);
+        return exchange(userId, roleId, content, sceneKey, clientMsgId, null, null, null);
+    }
+
+    public CompanionChatResponse sendMessage(Long userId, CompanionTurnRequest request) {
+        return exchange(userId, request.roleId(), request.content(), request.sceneKey(), request.clientMsgId(), null, null, request.expectedSession());
+    }
+
+    public CompanionChatResponse sendMessageStreaming(Long userId, CompanionTurnRequest request,
+                                                     Consumer<String> onDelta, BiConsumer<String, Object> onEvent) {
+        return exchange(userId, request.roleId(), request.content(), request.sceneKey(), request.clientMsgId(), onDelta, onEvent, request.expectedSession());
     }
 
     /**
@@ -255,7 +275,7 @@ public class CompanionService {
                                                       String clientMsgId,
                                                       Consumer<String> onDelta,
                                                       BiConsumer<String, Object> onEvent) {
-        return exchange(userId, roleId, content, sceneKey, clientMsgId, onDelta, onEvent);
+        return exchange(userId, roleId, content, sceneKey, clientMsgId, onDelta, onEvent, null);
     }
 
     /**
@@ -269,10 +289,11 @@ public class CompanionService {
                                            String sceneKey,
                                            String clientMsgId,
                                            Consumer<String> onDelta,
-                                           BiConsumer<String, Object> onEvent) {
+                                           BiConsumer<String, Object> onEvent,
+                                           CompanionSessionToken expectedSession) {
         CompanionRole role = roleRepository.findByIdAndUserId(roleId, userId)
                 .orElseThrow(() -> new RuntimeException("role not found"));
-        CompanionConversation conversation = getOrCreateConversation(userId, roleId);
+        TavernSession session = expectedSession(userId, roleId, expectedSession);
         String clientId = normalizeClientId(clientMsgId);
 
         // ── A retry of something already sent? ─────────────────────────────
@@ -280,10 +301,13 @@ public class CompanionService {
                 .findFirstByUserIdAndRoleIdAndClientMsgIdOrderByIdAsc(userId, roleId, clientId)
                 .orElse(null);
         if (userMessage != null) {
+            if (session == null || !session.getId().equals(userMessage.getSessionId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "CLOSED_SESSION_RETRY: archived messages cannot be retried in another scene");
+            }
             CompanionMessage next = messageRepository
-                    .findFirstByConversationIdAndIdGreaterThanOrderByIdAsc(conversation.getId(), userMessage.getId())
+                    .findFirstByConversationIdAndIdGreaterThanOrderByIdAsc(userMessage.getConversationId(), userMessage.getId())
                     .orElse(null);
-            if (next != null && next.getSenderType() == CompanionMessage.SenderType.role) {
+            if (next != null && next.getSenderType() == CompanionMessage.SenderType.role && session.getId().equals(next.getSessionId())) {
                 if (!CompanionStateTag.isPartial(next.getStateJson())) {
                     // Already answered: hand back what was stored. No second model
                     // call, no second copy of the line, no second growth tick.
@@ -298,6 +322,8 @@ public class CompanionService {
                             toMessageDTO(userMessage), toMessageDTO(next),
                             Boolean.TRUE.equals(next.getFallback()), currentStatus(userId, roleId));
                     replay.setSessionId(next.getSessionId());
+                    replay.setSessionVersion(session.getVersion());
+                    replay.setSessionGeneration(session.getId());
                     replay.setContextReceipt(com.nexus.chat.service.skills.CompanionSkillRuntime.receiptNode(next.getContextReceipt()));
                     return replay;
                 }
@@ -310,9 +336,7 @@ public class CompanionService {
         // ── The evening ────────────────────────────────────────────────────
         // An evening opens when the first line is said, not when the room is
         // looked at — browsing characters must not leave empty sessions behind.
-        TavernSession session = sessionRepository
-                .findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(userId, roleId, TavernSession.Status.active)
-                .orElse(null);
+        CompanionConversation conversation = getOrCreateConversation(userId, roleId);
         CompanionMessage opening = null;
         if (session == null) {
             session = new TavernSession();
@@ -353,10 +377,6 @@ public class CompanionService {
             userMessage.setClientMsgId(clientId);
             userMessage.setSessionId(session.getId());
             messageRepository.save(userMessage);
-        } else if (!session.getId().equals(userMessage.getSessionId())) {
-            // A retry after its evening was closed: the line moves to tonight.
-            userMessage.setSessionId(session.getId());
-            messageRepository.save(userMessage);
         }
 
         if (role.isConversationHidden()) {
@@ -389,6 +409,8 @@ public class CompanionService {
         if (onEvent != null) {
             Map<String, Object> context = new java.util.LinkedHashMap<>();
             context.put("sessionId", session.getId());
+            context.put("sessionVersion", session.getVersion());
+            context.put("sessionGeneration", session.getId());
             context.put("sceneKey", scene);
             context.put("memoryIds", resolved.usable() ? memories.ids() : List.of());
             context.put("contextReceipt", com.nexus.chat.service.skills.CompanionSkillRuntime.receiptNode(receiptJson));
@@ -484,12 +506,25 @@ public class CompanionService {
                 roleMessage == null ? null : toMessageDTO(roleMessage), fallback, status);
         response.setOpeningMessage(opening == null ? null : toMessageDTO(opening));
         response.setSessionId(session.getId());
+        response.setSessionVersion(expectedSession == null ? session.getVersion()
+                : sessionRepository.findByIdAndUserId(session.getId(), userId).orElseThrow().getVersion());
+        response.setSessionGeneration(session.getId());
         response.setSceneKey(scene);
         response.setMemoryIds(resolved.usable() ? memories.ids() : List.of());
         response.setContextReceipt(com.nexus.chat.service.skills.CompanionSkillRuntime.receiptNode(receiptJson));
         response.setPartial(partial);
         response.setModelError(modelError);
         return response;
+    }
+
+    private TavernSession expectedSession(Long userId, Long roleId, CompanionSessionToken expected) {
+        var session = sessionRepository.findFirstByUserIdAndRoleIdAndStatusOrderByStartedAtDesc(userId, roleId, TavernSession.Status.active).orElse(null);
+        if (expected == null) return session;
+        long generation = sessionRepository.findFirstByUserIdAndRoleIdOrderByIdDesc(userId, roleId).map(TavernSession::getId).orElse(0L);
+        if (!expected.matches(session == null ? null : session.getId(), session == null ? null : session.getVersion(), generation)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SESSION_CHANGED: refresh the current scene before writing");
+        }
+        return session;
     }
 
     private static String normalizeClientId(String raw) {
@@ -783,6 +818,10 @@ public class CompanionService {
         if (request.temperature() != null && !Double.isFinite(request.temperature())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid temperature");
         }
+        if (request.contextHorizon() != null && (request.contextHorizon() < 32_000 || request.contextHorizon() > 1_000_000)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Context budget must be between 32000 and 1000000");
+        }
+        var output = request.maxOutputTokens() == null ? null : ModelOutputTokens.parse(request.maxOutputTokens());
         CompanionModelBinding binding = modelBindingRepository.findByUserIdAndRoleId(userId, roleId)
                 .orElseGet(CompanionModelBinding::new);
         binding.setUserId(userId);
@@ -793,7 +832,8 @@ public class CompanionService {
         if (request.enabled() != null) binding.setEnabled(request.enabled());
         if (request.temperature() != null) binding.setTemperature(Math.max(0.1, Math.min(1.5, request.temperature())));
         if (request.personaLock() != null) binding.setPersonaLock(Math.max(50, Math.min(100, request.personaLock())));
-        if (request.contextHorizon() != null) binding.setContextHorizon(Math.max(32_000, Math.min(128_000, request.contextHorizon())));
+        if (request.contextHorizon() != null) binding.setContextHorizon(request.contextHorizon());
+        if (request.maxOutputTokens() != null) binding.setMaxOutputTokens(output);
         modelBindingRepository.save(binding);
         return modelStatus(modelResolver.resolve(userId, roleId));
     }
@@ -808,7 +848,7 @@ public class CompanionService {
      * one reaches her through the sentence it left in memory, not as raw turns —
      * that is what makes closing an evening mean something.
      *
-     * Honors the binding's contextHorizon token budget: takes the newest 100
+     * Honors the binding's contextHorizon token estimate within the transport turn quota
      * messages and drops the oldest until the estimate fits; the newest survives.
      */
     private List<CompanionMessage> sessionHistory(Long sessionId, CompanionModelBinding binding) {
@@ -819,7 +859,7 @@ public class CompanionService {
         int horizon = binding != null && binding.getContextHorizon() != null && binding.getContextHorizon() > 0
                 ? binding.getContextHorizon() : 128_000;
         List<CompanionMessage> history = new ArrayList<>(messageRepository
-                .findBySessionIdOrderByIdDesc(sessionId, PageRequest.of(0, 100)));
+                .findBySessionIdOrderByIdDesc(sessionId, PageRequest.of(0, 16_000)));
         Collections.reverse(history);
         int total = 0;
         for (CompanionMessage m : history) total += estimateTokens(m.getContent());
@@ -832,7 +872,7 @@ public class CompanionService {
     }
 
     /** Rough token estimate: 1 per CJK char, ~4 chars per token otherwise. No tokenizer dependency. */
-    private static int estimateTokens(String text) {
+    static int estimateTokens(String text) {
         if (text == null || text.isEmpty()) return 0;
         int cjk = 0, other = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -902,6 +942,7 @@ public class CompanionService {
         out.put("temperature", CompanionModelService.temperatureOf(b));
         out.put("personaLock", b == null || b.getPersonaLock() == null ? 92 : b.getPersonaLock());
         out.put("contextHorizon", b == null || b.getContextHorizon() == null ? 128000 : b.getContextHorizon());
+        out.put("maxOutputTokens", b == null ? null : b.getMaxOutputTokens());
         out.put("provider", b != null ? b.getProvider() : null);
         out.put("modelName", b != null ? b.getModelName() : null);
         out.put("endpoint", b != null ? b.getEndpoint() : null);
@@ -1038,7 +1079,9 @@ public class CompanionService {
                         ? null : lastMessage.getSenderType().name(),
                 role.getBackground(),
                 role.getGreeting(),
-                role.isConversationHidden()
+                role.isConversationHidden(),
+                null,
+                role.getVersion()
         );
     }
 

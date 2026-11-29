@@ -13,10 +13,10 @@ before(async () => {
     requests.push(config)
     return { config, status: 200, statusText: 'OK', headers: {}, data: { code: 'OK', data: { ok: true } } }
   }
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
   })
   ;({ agentAPI: api } = await server.ssrLoadModule('/src/services/agentApi.js'))
 })

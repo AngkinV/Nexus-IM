@@ -15,5 +15,6 @@ export const companionSkills = {
   remove: (skill, ctx) => api.delete(`${base}/${id(skill)}`, config(ctx)).then(data),
   bindings: (role, ctx) => api.get(`${base}/roles/${id(role)}/bindings`, config(ctx)).then(data),
   bind: (role, body, ctx) => api.post(`${base}/roles/${id(role)}/bindings`, body, config(ctx)).then(data),
+  apply: (role, body, ctx) => api.post(`${base}/roles/${id(role)}/apply`, body, config(ctx)).then(data),
   unbind: (role, skill, expectedVersion, ctx) => api.delete(`${base}/roles/${id(role)}/bindings/${id(skill)}`, { ...config(ctx), params: { expectedVersion } }).then(data)
 }

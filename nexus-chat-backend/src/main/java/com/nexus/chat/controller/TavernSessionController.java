@@ -27,6 +27,7 @@ import java.util.Map;
 @RequestMapping("/api/tavern")
 @RequiredArgsConstructor
 public class TavernSessionController {
+    public record InviteRequest(String sceneKey, com.fasterxml.jackson.databind.JsonNode modelUrl, String name) {}
 
     private final TavernSessionService sessionService;
     private final CompanionService companionService;
@@ -57,9 +58,10 @@ public class TavernSessionController {
             @RequestParam(name = "userId", required = false) Long claimedUserId,
             @RequestParam Long roleId) {
         Long userId = CurrentUser.require(claimedUserId);
-        return sessionService.findActive(userId, roleId)
-                .map(session -> ResponseEntity.ok(sessionService.describe(userId, session.getId())))
-                .orElseGet(() -> ResponseEntity.noContent().build());
+        var current = sessionService.current(userId, roleId);
+        var response = ResponseEntity.status(current.session() == null ? 204 : 200)
+                .header("X-Tavern-Generation", Long.toString(current.generation()));
+        return response.body(current.session());
     }
 
     /** Close the evening. Safe to call twice. */
@@ -105,15 +107,16 @@ public class TavernSessionController {
     @PostMapping("/roles/invite")
     public ResponseEntity<CompanionRoleDTO> invite(
             @RequestParam(name = "userId", required = false) Long claimedUserId,
-            @RequestBody(required = false) Map<String, Object> request) {
+            @RequestBody(required = false) InviteRequest request) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            String sceneKey = request == null || request.get("sceneKey") == null
-                    ? null : request.get("sceneKey").toString();
-            String modelUrl = request == null || request.get("modelUrl") == null
-                    ? null : request.get("modelUrl").toString();
+            if (request != null && request.modelUrl() != null && !request.modelUrl().isNull() && !request.modelUrl().isTextual()) {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, CompanionModelAssetCatalog.MODEL_URL_INVALID);
+            }
             return ResponseEntity.ok(companionService.toRoleDTO(
-                    sessionService.inviteRole(userId, sceneKey, modelUrl)));
+                    sessionService.inviteRole(userId, request == null ? null : request.sceneKey(),
+                            request == null || request.modelUrl() == null ? null : request.modelUrl().textValue(),
+                            request == null || request.name() == null ? null : new com.nexus.chat.dto.CompanionRoleName(request.name()))));
         } catch (ResponseStatusException e) {
             // The status and code are the contract; the catch-all below would
             // flatten them into an empty 400.

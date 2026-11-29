@@ -91,6 +91,43 @@ async def test_test_and_completion_share_the_provider_request_without_graph_side
         assert bodies[0]['model']=='chosen' and 'tools' not in bodies[0] and bodies[0]['max_tokens']==121
 
 
+@pytest.mark.parametrize('output', [None, 'auto', 131072])
+async def test_output_contract_accepts_auto_omission_and_large_explicit_values(output):
+    async with FakeProvider([completion('complete', 'stop')]) as server:
+        result = await post('complete', server.base_url, channel='openai', **({} if output is None else {'maxOutputTokens': output}))
+    assert result.status_code == 200 and result.json()['error'] is None
+    body = server.requests[0]['json']
+    assert 'max_tokens' not in body
+    if isinstance(output, int):
+        assert body['max_completion_tokens'] == output
+    else:
+        assert 'max_completion_tokens' not in body
+
+
+def test_completion_and_agent_options_validate_output_once_and_accept_large_context():
+    from app.model_routes import Completion
+    from app.schemas import Options
+    from pydantic import ValidationError
+    base = {'operation': 'complete', 'actorUserId': 7, 'traceId': 'fixture', 'purpose': 'chat'}
+    request = Completion(**base, messages=[{'role': 'user', 'content': 'word ' * 1_000_000}], maxOutputTokens='auto')
+    assert len(request.messages[0].content) == 5_000_000
+    assert request.maxOutputTokens is None
+    assert Options(maxOutputTokens='auto').maxOutputTokens is None
+    assert Options(maxOutputTokens=131072).maxOutputTokens == 131072
+    for output in [0, -1, True, 1.5, 'unlimited']:
+        with pytest.raises(ValidationError):
+            Completion(**base, maxOutputTokens=output)
+        with pytest.raises(ValidationError):
+            Options(maxOutputTokens=output)
+
+
+async def test_catalog_keeps_reported_limits_and_does_not_invent_missing_values():
+    async with FakeProvider([response({'models': [{'name': 'models/a', 'inputTokenLimit': 1000000, 'outputTokenLimit': 65536}]})]) as server:
+        result = (await post('catalog', server.base_url, channel='gemini')).json()
+    assert result['models'][0]['maxInputTokens'] == 1000000
+    assert result['models'][0]['maxOutputTokens'] == 65536
+
+
 async def test_429_and_retry_after_are_not_lost_or_retried():
     async with FakeProvider([response({'error':{'code':'RateLimitExceeded.EndpointTPMExceeded','message':'quota exceeded'}},429, **{'retry-after':'9'})]) as server:
         result = (await post('complete',server.base_url)).json()

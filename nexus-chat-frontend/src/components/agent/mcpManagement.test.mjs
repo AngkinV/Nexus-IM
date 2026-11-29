@@ -31,10 +31,10 @@ before(async () => {
     assert.ok(replies.length, `unexpected ${config.method} ${config.url}`)
     return replies.shift()()
   }
-  vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+  vite = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR, configFile: false, optimizeDeps: { noDiscovery: true },
     root: fileURLToPath(new URL('../../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
   ;({ agentAPI: api } = await vite.ssrLoadModule('/src/services/agentApi.js'))
   ;({ useAgentWorkspaceStore: useStore } = await vite.ssrLoadModule('/src/stores/agentWorkspace.js'))
   helpers = await vite.ssrLoadModule('/src/components/agent/mcpManagement.js')

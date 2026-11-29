@@ -140,6 +140,14 @@ public class TavernSessionService {
                 userId, roleId, TavernSession.Status.active);
     }
 
+    public record CurrentSession(TavernSessionDTO session, long generation) {}
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public CurrentSession current(Long userId, Long roleId) {
+        return new CurrentSession(findActive(userId, roleId).map(this::toDTO).orElse(null),
+                sessionRepository.findFirstByUserIdAndRoleIdOrderByIdDesc(userId, roleId).map(TavernSession::getId).orElse(0L));
+    }
+
     /**
      * Close the evening: ask her for a last line and one sentence worth keeping,
      * file the line as the evening's final message and the sentence as an
@@ -311,6 +319,11 @@ public class TavernSessionService {
      *         the models directory cannot be read
      */
     public CompanionRole inviteRole(Long userId, String sceneKey, String requestedModelUrl) {
+        return inviteRole(userId, sceneKey, requestedModelUrl, null);
+    }
+
+    public CompanionRole inviteRole(Long userId, String sceneKey, String requestedModelUrl,
+                                    com.nexus.chat.dto.CompanionRoleName name) {
         // One invite per account at a time: two tabs inviting together would read
         // the same "in use" set and seat the same face twice. In-process only,
         // like the conversation guard — it does not span several backend nodes.
@@ -318,13 +331,14 @@ public class TavernSessionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, INVITE_IN_PROGRESS);
         }
         try {
-            return inviteRoleLocked(userId, sceneKey, requestedModelUrl);
+            return inviteRoleLocked(userId, sceneKey, requestedModelUrl, name);
         } finally {
             inviting.remove(userId);
         }
     }
 
-    private CompanionRole inviteRoleLocked(Long userId, String sceneKey, String requestedModelUrl) {
+    private CompanionRole inviteRoleLocked(Long userId, String sceneKey, String requestedModelUrl,
+                                          com.nexus.chat.dto.CompanionRoleName name) {
         // The disk first: a model that cannot be worn must fail the request
         // before a model call is paid for, not after.
         CompanionModelAssetCatalog.ModelAsset asset = resolveGuestModel(userId, requestedModelUrl);
@@ -352,11 +366,16 @@ public class TavernSessionService {
                 role.setBackground(generated.background());
                 role.setGreeting(generated.greeting());
             } else {
-                role.setName("无名的旅人");
+                role.setName("新朋友");
                 role.setTraits(JsonUtil.toJson(List.of("沉默", "谨慎", "不轻易开口")));
                 role.setTone("简短、慢、留白多");
             }
+            if (name != null) role.setName(name.value());
             CompanionRole saved = roleRepository.save(role);
+            if (name == null) {
+                saved.setName(saved.getName() + " · " + saved.getId());
+                roleRepository.save(saved);
+            }
 
             // What the model said she is doing when you first see her. It used to
             // be generated and then thrown away.
@@ -465,6 +484,7 @@ public class TavernSessionService {
         dto.setClosingLine(session.getClosingLine());
         dto.setSummary(session.getSummary());
         dto.setMessageCount(messageRepository.countBySessionId(session.getId()));
+        dto.setVersion(session.getVersion());
         return dto;
     }
 }

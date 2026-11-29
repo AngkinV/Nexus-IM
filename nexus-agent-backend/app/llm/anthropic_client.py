@@ -64,7 +64,7 @@ class AnthropicClient(LLMClient):
         *,
         tool_choice: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
     ) -> AsyncIterator[LLMChunk]:
@@ -103,6 +103,19 @@ class AnthropicClient(LLMClient):
         stop_reason: str | None = None
         error: LLMError | None = None
         try:
+            if max_tokens is None:
+                try:
+                    info = await asyncio.wait_for(client.models.retrieve(self.cfg.model), timeout=timeout_sec)
+                    limit = info.max_tokens
+                    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                        for chunk in error_chunks(LLMError("CONFIG", "Anthropic requires max_tokens; this endpoint does not report a model output limit. Set an explicit output value.")):
+                            yield chunk
+                        return
+                    kwargs["max_tokens"] = limit
+                except Exception as exc:
+                    for chunk in error_chunks(classify_error(exc, self.cfg)):
+                        yield chunk
+                    return
             if on_dispatch is not None:
                 # Outside the provider error handling: a refusal is the caller's, not the provider's.
                 await on_dispatch()

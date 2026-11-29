@@ -1,6 +1,8 @@
 package com.nexus.chat.controller;
 
 import com.nexus.chat.dto.CompanionChatResponse;
+import com.nexus.chat.dto.CompanionTurnRequest;
+import com.nexus.chat.dto.CompanionSessionToken;
 import com.nexus.chat.exception.GlobalExceptionHandler;
 import com.nexus.chat.model.CompanionRole;
 import com.nexus.chat.repository.*;
@@ -160,17 +162,17 @@ class CompanionConversationMvcTest {
         login();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var turn = new CompanionTurnRequest(ROLE, "hello", null, null, new CompanionSessionToken(null, null, 0L));
         Answer<CompanionChatResponse> blocking = invocation -> {
-            if (streaming) invocation.<Consumer<String>>getArgument(5).accept("partial reply");
+            if (streaming) invocation.<Consumer<String>>getArgument(2).accept("partial reply");
             entered.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS), "generation was not released");
             return new CompanionChatResponse();
         };
         if (streaming) {
-            when(companionService.sendMessageStreaming(eq(USER), eq(ROLE), eq("hello"),
-                    isNull(), isNull(), any(), any())).thenAnswer(blocking);
+            when(companionService.sendMessageStreaming(eq(USER), eq(turn), any(), any())).thenAnswer(blocking);
         } else {
-            when(companionService.sendMessage(USER, ROLE, "hello", null, null)).thenAnswer(blocking);
+            when(companionService.sendMessage(USER, turn)).thenAnswer(blocking);
         }
         var executor = Executors.newSingleThreadExecutor();
         try {
@@ -179,7 +181,7 @@ class CompanionConversationMvcTest {
                 try {
                     return mvc.perform(post(streaming ? "/api/companion/messages/stream" : "/api/companion/messages")
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"roleId\":" + ROLE + ",\"content\":\"hello\"}"))
+                                    .content("{\"roleId\":" + ROLE + ",\"content\":\"hello\",\"expectedSession\":{\"sessionId\":null,\"version\":null,\"generation\":0}}"))
                             .andExpect(status().isOk()).andReturn();
                 } finally {
                     SecurityContextHolder.clearContext();
@@ -213,10 +215,9 @@ class CompanionConversationMvcTest {
             verify(history, times(2)).clear(USER, ROLE);
             verifySuccessfulClear();
             if (streaming) {
-                verify(companionService).sendMessageStreaming(eq(USER), eq(ROLE), eq("hello"),
-                        isNull(), isNull(), any(), any());
+                verify(companionService).sendMessageStreaming(eq(USER), eq(turn), any(), any());
             } else {
-                verify(companionService).sendMessage(USER, ROLE, "hello", null, null);
+                verify(companionService).sendMessage(USER, turn);
             }
             verifyNoMoreInteractions(history, companionService);
         } finally {

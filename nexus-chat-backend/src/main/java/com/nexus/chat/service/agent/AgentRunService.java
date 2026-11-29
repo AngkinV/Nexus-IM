@@ -628,7 +628,7 @@ public class AgentRunService {
         Map<String, Object> options = new LinkedHashMap<>();
         AgentSessionAndChatDtos.Options given = request == null ? null : request.getOptions();
         options.put("maxIterations", given == null || given.getMaxIterations() == null ? 6 : given.getMaxIterations());
-        options.put("maxOutputTokens", given == null || given.getMaxOutputTokens() == null ? 1024 : given.getMaxOutputTokens());
+        options.put("maxOutputTokens", given == null ? null : given.getMaxOutputTokens());
         options.put("temperature", given == null || given.getTemperature() == null ? 0.2 : given.getTemperature());
         options.put("collaborationEnabled", given != null && Boolean.TRUE.equals(given.getCollaborationEnabled()));
         options.put("webSearchEnabled", given != null && Boolean.TRUE.equals(given.getWebSearchEnabled()));

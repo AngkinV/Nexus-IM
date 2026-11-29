@@ -59,7 +59,7 @@ public class TavernSession {
     @Column(columnDefinition = "TEXT")
     private String summary;
 
-    /** Immutable persona/skill package snapshot for this visit. */
+    /** Persona/skills for this visit; closed snapshots stay immutable. */
     @Column(name = "skill_snapshot", columnDefinition = "MEDIUMTEXT")
     private String skillSnapshot;
 

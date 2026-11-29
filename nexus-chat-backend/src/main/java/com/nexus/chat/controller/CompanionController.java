@@ -52,7 +52,9 @@ public class CompanionController {
             @RequestBody CompanionRoleDTO update) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            return ResponseEntity.ok(companionService.updateRole(userId, roleId, update));
+            try (var ignored = conversationGuard.acquire(userId, roleId)) {
+                return ResponseEntity.ok(companionService.updateRole(userId, roleId, update));
+            }
         } catch (org.springframework.web.server.ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
@@ -77,15 +79,11 @@ public class CompanionController {
     @PostMapping("/messages")
     public ResponseEntity<CompanionChatResponse> sendMessage(
             @RequestParam(name = "userId", required = false) Long claimedUserId,
-            @RequestBody Map<String, Object> request) {
+            @jakarta.validation.Valid @RequestBody CompanionTurnRequest request) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            Long roleId = Long.valueOf(request.get("roleId").toString());
-            String content = request.get("content") == null ? "" : request.get("content").toString();
-            String sceneKey = request.get("sceneKey") == null ? null : request.get("sceneKey").toString();
-            String clientMsgId = request.get("clientMsgId") == null ? null : request.get("clientMsgId").toString();
-            try (var ignored = conversationGuard.acquire(userId, roleId)) {
-                return ResponseEntity.ok(companionService.sendMessage(userId, roleId, content, sceneKey, clientMsgId));
+            try (var ignored = conversationGuard.acquire(userId, request.roleId())) {
+                return ResponseEntity.ok(companionService.sendMessage(userId, request));
             }
         } catch (org.springframework.web.server.ResponseStatusException e) {
             throw e;
@@ -102,22 +100,10 @@ public class CompanionController {
      */
     @PostMapping(value = "/messages/stream", produces = "text/event-stream")
     public void sendMessageStream(
-            @RequestBody Map<String, Object> request,
+            @jakarta.validation.Valid @RequestBody CompanionTurnRequest request,
             @RequestParam(name = "userId", required = false) Long claimedUserId,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
         Long userId = CurrentUser.require(claimedUserId);
-        Object roleIdRaw = request.get("roleId");
-        Object contentRaw = request.get("content");
-        if (roleIdRaw == null || contentRaw == null) {
-            response.setStatus(400);
-            return;
-        }
-        Long roleId = Long.valueOf(roleIdRaw.toString());
-        String content = contentRaw.toString();
-        Object sceneRaw = request.get("sceneKey");
-        String sceneKey = sceneRaw == null ? null : sceneRaw.toString();
-        Object clientRaw = request.get("clientMsgId");
-        String clientMsgId = clientRaw == null ? null : clientRaw.toString();
 
         response.setStatus(200);
         response.setContentType("text/event-stream;charset=UTF-8");
@@ -127,9 +113,9 @@ public class CompanionController {
 
         java.io.PrintWriter writer = response.getWriter();
         java.util.concurrent.atomic.AtomicBoolean open = new java.util.concurrent.atomic.AtomicBoolean(true);
-        try (var ignored = conversationGuard.acquire(userId, roleId)) {
+        try (var ignored = conversationGuard.acquire(userId, request.roleId())) {
             CompanionChatResponse result = companionService.sendMessageStreaming(
-                    userId, roleId, content, sceneKey, clientMsgId,
+                    userId, request,
                     piece -> {
                         // Throwing here is the signal: the service stops the model
                         // and keeps what was already written. PrintWriter swallows
@@ -153,6 +139,12 @@ public class CompanionController {
                     });
             if (open.get()) {
                 writer.write("event: done\ndata: " + objectMapper.writeValueAsString(result) + "\n\n");
+                writer.flush();
+            }
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            if (open.get()) {
+                writer.write("event: error\ndata: " + objectMapper.writeValueAsString(Map.of("modelError", Map.of(
+                        "code", "SESSION_CHANGED", "summary", e.getReason(), "httpStatus", e.getStatusCode().value()))) + "\n\n");
                 writer.flush();
             }
         } catch (Exception e) {

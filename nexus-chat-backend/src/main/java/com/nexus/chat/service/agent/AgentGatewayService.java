@@ -369,7 +369,7 @@ public class AgentGatewayService {
         body.put("input", input);
         Map<String, Object> options = new LinkedHashMap<>();
         options.put("maxIterations", request.getOptions() != null && request.getOptions().getMaxIterations() != null ? request.getOptions().getMaxIterations() : 6);
-        options.put("maxOutputTokens", request.getOptions() != null && request.getOptions().getMaxOutputTokens() != null ? request.getOptions().getMaxOutputTokens() : 1024);
+        options.put("maxOutputTokens", request.getOptions() == null ? null : request.getOptions().getMaxOutputTokens());
         options.put("temperature", request.getOptions() != null && request.getOptions().getTemperature() != null ? request.getOptions().getTemperature() : 0.2);
         options.put("collaborationEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getCollaborationEnabled()));
         options.put("webSearchEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()));

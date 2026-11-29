@@ -15,7 +15,7 @@ import zh from '../../locales/zh.json' with { type: 'json' }
 let server
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 before(async () => {
-  server = await createServer({ configFile: false, root, plugins: [vue()], resolve: { alias: { '@': `${root}src` } }, server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR, configFile: false, root, plugins: [vue()], resolve: { alias: { '@': `${root}src` } }, server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
 })
 after(() => server?.close())
 

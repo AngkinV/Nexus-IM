@@ -19,7 +19,7 @@ before(async () => {
   axios.defaults.adapter = () => { throw new Error('Unexpected transport: tests must not access a server') }
   // Evaluate the SFC with Vite SSR, compiling a client render function so we can operate
   // the actual controls. No HTTP listener, optimized dependency cache, or browser profile.
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     root: fileURLToPath(new URL('../../../', import.meta.url)), configFile: false, appType: 'custom',
     resolve: { alias: { '@': fileURLToPath(new URL('../../', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null, ws: false },

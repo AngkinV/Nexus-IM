@@ -10,15 +10,15 @@ let server, describeModelError, retryAtOf, modelCatalogNote, api, user, store, u
 let channels, installProviderTestFeedback, providerTestNotification
 const originalStorage = globalThis.localStorage
 const wrap = data => ({ data: { code: 'OK', data } })
-const model = { id: 'catalog-model', chat: null, embedding: false }
+const model = { id: 'catalog-model', chat: null, embedding: false, maxInputTokens: null, maxOutputTokens: null }
 const catalog = (fields = {}) => wrap({ providerId: 4, purpose: 'chat', revision: 'r1', status: 'ready', models: [model], fetchedAt: '2026-06-01T12:00:00Z', truncated: false, ...fields })
 
 before(async () => {
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
   })
   ;({ agentAPI: api } = await server.ssrLoadModule('/src/services/agentApi.js'))
   ;({ useUserStore } = await server.ssrLoadModule('/src/stores/user.js'))

@@ -965,7 +965,12 @@
       "lockMid": "Faithful to the character",
       "lockHigh": "Strong oath",
       "contextHorizon": "Context horizon",
-      "contextNote": "Chat history is trimmed to fit this token budget",
+      "contextNote": "History is trimmed by an estimated token budget, up to 1,000,000 requested tokens. Model capacity, output reserve and transport quotas still apply.",
+      "outputTokens": "Output budget for this role",
+      "outputAuto": "Auto (provider contract)",
+      "providerLimits": "Provider directory: input limit {input}, output limit {output} tokens.",
+      "limitUnknown": "not reported",
+      "outputNote": "OpenAI / Gemini omit the output parameter in auto mode. Anthropic requires a value: its model directory supplies the maximum, or a clear error is returned. Model limits, timeouts, cancellation, safety and quotas still apply.",
       "horizon128": "128k (full recall)",
       "horizon64": "64k (balanced)",
       "horizon32": "32k (fast)",
@@ -1025,6 +1030,9 @@
       "invitedSlow": "Slow reply — but the guest has arrived"
     },
     "session": {
+      "protocolUpgrade": "The tavern session protocol is incompatible. Update the client and backend, then restart your services before sending. History remains readable.",
+      "changed": "The scene changed; a refresh was attempted. Check the current role and scene before sending again. Requests are never resent automatically.",
+      "endedRetry": "The original scene has ended. Archived messages cannot be retried in another scene.",
       "close": "Close the evening",
       "closing": "Closing…",
       "closeHint": "End this evening and leave a last line",

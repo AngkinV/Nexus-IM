@@ -17,12 +17,12 @@ before(async () => {
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key)
   }
-  server = await createServer({
+  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false,
     optimizeDeps: { noDiscovery: true }, // SSR-only: never write to the shared node_modules cache.
     root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null },
     logLevel: 'error'
   })
   ;({ useAgentStore } = await server.ssrLoadModule('/src/stores/agent.js'))

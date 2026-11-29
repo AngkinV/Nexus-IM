@@ -69,7 +69,7 @@ class GeminiClient(LLMClient):
         *,
         tool_choice: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
     ) -> AsyncIterator[LLMChunk]:
@@ -82,7 +82,9 @@ class GeminiClient(LLMClient):
             return
 
         system, contents = _to_gemini(messages, types)
-        config: dict[str, Any] = {"temperature": temperature, "max_output_tokens": max_tokens}
+        config: dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None:
+            config["max_output_tokens"] = max_tokens
         if system:
             config["system_instruction"] = system
         if tools:

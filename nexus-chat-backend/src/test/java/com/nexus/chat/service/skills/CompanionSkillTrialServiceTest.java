@@ -19,7 +19,7 @@ class CompanionSkillTrialServiceTest {
     final CompanionModelResolver resolver=mock(CompanionModelResolver.class);
     final CompanionModelService models=mock(CompanionModelService.class);
     final AgentRunService runs=mock(AgentRunService.class);
-    final CompanionSkillRuntime runtime=new CompanionSkillRuntime(skills,validator,mock(TavernSessionRepository.class));
+    final CompanionSkillRuntime runtime=new CompanionSkillRuntime(skills,validator,mock(TavernSessionRepository.class),roles);
     final CompanionSkillTrialService trial=new CompanionSkillTrialService(skills,runtime,roles,growth,resolver,models,runs);
     final String md=SkillPackageValidatorTest.document("nexus:\n  type: personality\n  patch:\n    tone: compact\n","Listen closely.");
     @Test void actualTrialAssemblerIsSharedAndDoesNotPersistOrPublish() throws Exception {

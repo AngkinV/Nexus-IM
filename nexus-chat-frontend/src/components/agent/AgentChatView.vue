@@ -32,7 +32,7 @@
     <AgentArtifactDrawer v-model:visible="drawerOpen" :session-id="agent.sessionId || ''" :artifact="selectedFile" :run="fileRun" :artifacts="files" @select="openArtifact" />
     <AgentProviderSettings v-model:visible="providersOpen" /><KnowledgeBaseManager v-model:visible="kbOpen" />
     <el-dialog v-model="memoryOpen" :title="t('memories')" width="min(600px,94vw)" append-to-body destroy-on-close><AgentMemoryPanel v-if="memoryOpen" :session-id="agent.sessionId || ''" /></el-dialog>
-    <el-dialog v-model="tuneOpen" :title="t('tune')" width="min(460px, 92vw)" append-to-body><form class="params" @submit.prevent="saveTuning"><label>{{ t('temperature') }}<input v-model.number="tuning.temperature" name="temperature" type="number" step="0.1" min="0" max="2" required></label><label>{{ t('tokens') }}<input v-model.number="tuning.maxOutputTokens" name="maxOutputTokens" type="number" min="1" max="8192" required></label><label>{{ t('iterations') }}<input v-model.number="tuning.maxIterations" name="maxIterations" type="number" min="1" max="12" required></label><button type="submit" class="action-primary">{{ g('common.confirm') }}</button></form></el-dialog>
+    <el-dialog v-model="tuneOpen" :title="t('tune')" width="min(460px, 92vw)" append-to-body><form class="params" @submit.prevent="saveTuning"><label>{{ t('temperature') }}<input v-model.number="tuning.temperature" name="temperature" type="number" step="0.1" min="0" max="2" required></label><el-form-item :label="t('tokens')"><el-checkbox :model-value="tuning.maxOutputTokens === null" @change="tuning.maxOutputTokens = $event ? null : 8192">{{ t('autoOutput') }}</el-checkbox><el-input-number v-if="tuning.maxOutputTokens !== null" v-model="tuning.maxOutputTokens" :min="1" :precision="0" :aria-label="t('tokens')" /></el-form-item><p>{{ g('companion.modelSettings.outputNote') }}</p><label>{{ t('iterations') }}<input v-model.number="tuning.maxIterations" name="maxIterations" type="number" min="1" max="12" required></label><button type="submit" class="action-primary">{{ g('common.confirm') }}</button></form></el-dialog>
     <el-dialog v-model="sourceOpen" :title="t('sources')" width="min(560px, 92vw)" append-to-body><div class="source-list"><p v-if="!sourceItems.length">{{ t('noSources') }}</p><section v-for="s in sourceItems" :key="s.id"><strong>[{{ s.id }}] {{ s.title }}</strong><small>{{ s.kind }}</small><p v-if="s.excerpt">{{ s.excerpt }}</p><a v-if="webUrl(s.url)" :href="webUrl(s.url)" target="_blank" rel="noopener noreferrer">{{ s.url }}</a></section></div></el-dialog>
   </section>
 </template>
@@ -62,8 +62,8 @@ import { processMessages } from './processMessages.js'
 
 const { t: g } = useI18n({ useScope:'global' })
 const { t } = useI18n({ useScope:'local', messages: {
-  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',iterations:'Maximum model rounds',memories:'Session memory'},
-  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',iterations:'最大调用轮数',memories:'会话记忆'}
+  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory'},
+  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆'}
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), activeView = inject('activeView', ref('ai'))
@@ -72,7 +72,7 @@ const memoryOpen = ref(false)
 const drawerOpen = ref(false), sourceOpen = ref(false), kbOpen = ref(false), providersOpen = ref(false), tuneOpen = ref(false), refreshing = ref(false)
 const sourceItems = ref([]), selectedFile = ref(null), fileRun = ref(null)
 const examples = ['summarize','weeklyReport','quickReply']
-const options = reactive({ temperature:0.2, maxOutputTokens:1024, maxIterations:6 }), tuning = reactive({ ...options })
+const options = reactive({ temperature:0.2, maxOutputTokens:null, maxIterations:6 }), tuning = reactive({ ...options })
 const lastReply = computed(() => agent.messages.findLast(m => m.role === 'assistant') || null)
 const files = computed(() => agent.messages.flatMap(m => m.artifacts || []))
 const activeChannel = computed(() => providers.chatProviders.find(x => x.id === agent.activeProviderId) || providers.defaultProvider || null)

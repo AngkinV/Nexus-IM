@@ -16,9 +16,9 @@ let vite, Main, i18n, agentAPI, useAgentStore, useChatStore, useKnowledgeStore, 
 const load = path => vite.ssrLoadModule(path)
 before(async () => {
   globalThis.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }
-  vite = await createServer({
+  vite = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     root, configFile: false, logLevel: 'error', optimizeDeps: { noDiscovery: true }, ssr: { noExternal: ['element-plus'] },
-    server: { middlewareMode: true, hmr: false, watch: null }, resolve: { alias: { '@': `${root}src` } },
+    server: { ws: false, middlewareMode: true, hmr: false, watch: null }, resolve: { alias: { '@': `${root}src` } },
     plugins: [{
       name: 'session-navigation-test', enforce: 'pre',
       resolveId(id) { if (id === 'element-plus') return '\0navigation-dialogs' },

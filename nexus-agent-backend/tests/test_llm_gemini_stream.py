@@ -52,6 +52,13 @@ async def test_text_is_streamed_and_usage_reported():
     assert request["headers"]["x-goog-api-key"] == "g-test"
     assert request["json"]["systemInstruction"]["parts"][0]["text"] == "be brief"
     assert request["json"]["contents"] == [{"role": "user", "parts": [{"text": "hi"}]}]
+    assert "maxOutputTokens" not in request["json"].get("generationConfig", {})
+
+
+async def test_large_explicit_output_is_passed_without_an_application_clamp():
+    async with FakeProvider([{"body": sse(*TEXT_TURN)}]) as server:
+        await _collect(_client(server), tools=None, max_tokens=131072)
+    assert server.requests[0]["json"]["generationConfig"]["maxOutputTokens"] == 131072
 
 
 async def test_first_delta_arrives_before_the_stream_ends():

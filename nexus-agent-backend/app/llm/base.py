@@ -228,7 +228,7 @@ class LLMClient(abc.ABC):
         *,
         tool_choice: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int | None = None,
         timeout_sec: int = 30,
         on_dispatch: Callable[[], Awaitable[None]] | None = None,
     ) -> AsyncIterator[LLMChunk]:

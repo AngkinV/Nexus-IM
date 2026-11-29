@@ -29,7 +29,7 @@ class OpenAILikeClient(LLMClient):
         *,
         tool_choice: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
     ) -> AsyncIterator[LLMChunk]:
@@ -42,10 +42,11 @@ class OpenAILikeClient(LLMClient):
             "model": self.cfg.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if max_tokens is not None:
+            kwargs["max_completion_tokens" if self.cfg.name == "openai" else "max_tokens"] = max_tokens
         if tools:
             kwargs["tools"] = tools
             if tool_choice:

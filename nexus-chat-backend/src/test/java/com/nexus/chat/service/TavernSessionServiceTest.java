@@ -341,12 +341,12 @@ class TavernSessionServiceTest {
 
         assertEquals(USER, invited.getUserId());
         assertEquals(CompanionRole.Kind.guest, invited.getKind());
-        assertEquals(generated.name(), invited.getName());
+        assertEquals(generated.name() + " · " + ROLE, invited.getName());
         var presence = ArgumentCaptor.forClass(CompanionStatus.class);
         var order = inOrder(model, transactionManager, roles, statuses);
         order.verify(model).generateRole(resolved.binding(), resolved.credential(), SCENE);
         order.verify(transactionManager).getTransaction(any(TransactionDefinition.class));
-        order.verify(roles).save(invited);
+        order.verify(roles, times(2)).save(invited);
         order.verify(statuses).save(presence.capture());
         order.verify(transactionManager).commit(transaction);
         verifyNoMoreInteractions(transactionManager);
@@ -365,9 +365,9 @@ class TavernSessionServiceTest {
 
         assertNull(invited.getModelUrl());
         assertNull(invited.getModelType());
-        assertEquals("无名的旅人", invited.getName());
+        assertEquals("新朋友 · " + ROLE, invited.getName());
         verify(modelAssets, never()).requireStageAsset(any());
-        verify(roles).save(invited);
+        verify(roles, times(2)).save(invited);
         verifyNoInteractions(model, statuses);
     }
 
@@ -493,7 +493,7 @@ class TavernSessionServiceTest {
             assertEquals(OTHER_USER, service.inviteRole(OTHER_USER, SCENE, null).getUserId());
 
             finishModel.countDown();
-            assertEquals(generated.name(), first.get(5, TimeUnit.SECONDS).getName());
+            assertEquals(generated.name() + " · " + ROLE, first.get(5, TimeUnit.SECONDS).getName());
             assertInviteGuardReleased();
         } finally {
             finishModel.countDown();

@@ -343,7 +343,7 @@ class TavernInviteMvcTest {
             verify(roles, never()).save(any());
 
             finishModel.countDown();
-            assertEquals("旅人", first.get(5, TimeUnit.SECONDS).getName());
+            assertEquals("旅人 · " + ROLE, first.get(5, TimeUnit.SECONDS).getName());
             mvc.perform(invite(Map.of("sceneKey", "rain-fireplace"))).andExpect(status().isOk());
         } finally {
             finishModel.countDown();
@@ -506,6 +506,30 @@ class TavernInviteMvcTest {
 
     private MockHttpServletRequestBuilder invite(Map<String, Object> body) throws Exception {
         return post(INVITE).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "\nName", "Name\t", "Name\u007f", "Name\u0085"})
+    void invalidInvitationNameIsRejectedBeforeModelOrPersistence(String name) throws Exception {
+        mvc.perform(invite(Map.of("name", name))).andExpect(status().isBadRequest());
+        verifyNoInteractions(resolver, model, roles, transactionManager);
+    }
+
+    @Test void sharedVrmCanCreateDistinctInstancesWithCustomAndDefaultNames() throws Exception {
+        vrm("a.vrm");
+        var sequence = new java.util.concurrent.atomic.AtomicLong(100);
+        when(roles.save(any(CompanionRole.class))).thenAnswer(invocation -> {
+            CompanionRole role = invocation.getArgument(0);
+            if (role.getId() == null) role.setId(sequence.incrementAndGet());
+            return role;
+        });
+        var first = read(mvc.perform(invite(Map.of("modelUrl", "/models/a.vrm", "name", "  Sample  "))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        var second = read(mvc.perform(invite(Map.of("modelUrl", "/models/a.vrm"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        var third = read(mvc.perform(invite(Map.of("modelUrl", "/models/a.vrm"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertEquals("Sample", first.getName()); assertNotEquals(first.getId(), second.getId());
+        assertNotEquals(second.getName(), third.getName()); assertEquals(first.getModelUrl(), second.getModelUrl());
+        mvc.perform(invite(Map.of("name", "名".repeat(51)))).andExpect(status().isBadRequest());
+        mvc.perform(invite(Map.of("modelUrl", "/models/a.vrm", "name", "名".repeat(50)))).andExpect(status().isOk());
     }
 
     /**

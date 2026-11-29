@@ -50,4 +50,6 @@ public class CompanionRoleDTO {
     /** Her opening line for a new evening. */
     private String greeting;
     private boolean conversationHidden;
+    private CompanionSessionToken expectedSession;
+    private Long version;
 }

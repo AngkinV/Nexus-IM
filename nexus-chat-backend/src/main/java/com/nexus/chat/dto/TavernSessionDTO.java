@@ -23,4 +23,5 @@ public class TavernSessionDTO {
     private String summary;
     /** Messages exchanged in this session — the archive list needs a count. */
     private Integer messageCount;
+    private Long version;
 }
