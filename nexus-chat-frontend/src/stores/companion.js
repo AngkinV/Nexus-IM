@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import { companionAPI } from '@/services/api'
+import { companionAPI, userAPI } from '@/services/api'
 import { useUserStore } from '@/stores/user'
 import { API_BASE_URL } from '@/services/runtimeConfig'
 import { retryAtOf } from '@/stores/agentProviders'
@@ -1021,9 +1021,10 @@ export const useCompanionStore = defineStore('companion', () => {
     /**
      * Fill the empty seat with a new guest. One model call when configured.
      * Pass a modelUrl to choose the 3D model; omit it and the tavern picks one
-     * no other character is wearing.
+     * no other character is wearing; pass 'none' to seat the guest without any
+     * 3D model, wearing portraitUrl instead.
      */
-    const inviteGuest = async (userId, sceneKey, modelUrl = null, name = null) => {
+    const inviteGuest = async (userId, sceneKey, modelUrl = null, name = null, portraitUrl = null) => {
         const owner = captureOwner(userId)
         if (!owner) throw staleError()
         if (isInviting.value) {
@@ -1033,7 +1034,7 @@ export const useCompanionStore = defineStore('companion', () => {
         }
         isInviting.value = true
         try {
-            const response = await companionAPI.inviteGuest(userId, sceneKey, modelUrl, name)
+            const response = await companionAPI.inviteGuest(userId, sceneKey, modelUrl, name, portraitUrl)
             if (!owns(owner)) throw staleError()
             const role = response.data
             if (!role || !/^[1-9]\d*$/.test(String(role.id)) || role.kind !== 'guest') {
@@ -1060,6 +1061,19 @@ export const useCompanionStore = defineStore('companion', () => {
         if (!Array.isArray(response.data) || response.data.some(model =>
             !model || typeof model.fileName !== 'string' || typeof model.fileUrl !== 'string')) {
             throw new Error('Invalid model list response')
+        }
+        return response.data
+    }
+
+    /** The built-in portraits and this account's own, for a guest seated without a 3D model. */
+    const fetchInvitePortraits = async (userId) => {
+        const owner = captureOwner(userId)
+        if (!owner) throw staleError()
+        const response = await userAPI.getSettingPortraits({ owner: userId, session: userStore.token })
+        if (!owns(owner)) throw staleError()
+        if (!Array.isArray(response.data) || response.data.some(portrait =>
+            !portrait || typeof portrait.fileName !== 'string' || typeof portrait.fileUrl !== 'string')) {
+            throw new Error('Invalid portrait list response')
         }
         return response.data
     }
@@ -1227,6 +1241,7 @@ export const useCompanionStore = defineStore('companion', () => {
         fetchSessionHistory,
         inviteGuest,
         fetchInviteModels,
+        fetchInvitePortraits,
         adoptRole,
         fetchMemories,
         createMemory,

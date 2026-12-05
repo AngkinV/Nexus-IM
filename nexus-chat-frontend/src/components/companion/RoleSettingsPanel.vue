@@ -52,6 +52,9 @@
           <button class="role-btn" type="button" :disabled="savingModel" @click="modelFileInput?.click()">
             {{ $t('companion.importModel') }}
           </button>
+          <button class="role-btn" type="button" :disabled="savingModel || !activeRole.modelUrl" @click="clearRoleModel">
+            {{ $t('companion.clearLocalModel') }}
+          </button>
         </div>
         <p class="role-help">{{ $t('companion.modelHelp') }}</p>
         <input ref="modelFileInput" type="file" accept=".vrm" class="role-hidden-input" @change="onModelFile" />
@@ -81,6 +84,62 @@
             />
             <span v-else class="role-row-name" @dblclick.stop="startRenameModel(model)">{{ model.fileName }}</span>
             <span v-if="model.fileUrl === activeRole.modelUrl" class="role-chip">{{ $t('companion.modelInUse') }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="role-section">
+        <div class="role-section-head">
+          <span class="material-symbols-outlined">image</span>
+          <span>{{ $t('companion.portrait') }}</span>
+        </div>
+
+        <div class="role-actions">
+          <button class="role-btn" type="button" :disabled="savingPortrait" @click="portraitFileInput?.click()">
+            {{ $t('companion.portraitUpload') }}
+          </button>
+        </div>
+        <p class="role-help">{{ $t('companion.portraitHelp') }}</p>
+        <input ref="portraitFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="role-hidden-input" @change="onPortraitFile" />
+
+        <p v-if="portraitError" class="role-help">{{ $t('companion.portraitLoadFailed') }}</p>
+        <div class="role-list">
+          <div
+            class="role-row"
+            :class="{ 'is-active': !activeRole.portraitUrl }"
+            role="button"
+            :aria-disabled="savingPortrait"
+            :tabindex="savingPortrait ? -1 : 0"
+            @click="switchPortrait(null)"
+            @keydown.enter="switchPortrait(null)"
+          >
+            <span class="role-row-name">{{ $t('companion.portraitAuto') }}</span>
+            <span v-if="!activeRole.portraitUrl" class="role-chip">{{ $t('companion.portraitInUse') }}</span>
+          </div>
+          <div
+            v-for="portrait in portraitRows"
+            :key="portrait.fileUrl"
+            class="role-row"
+            :class="{ 'is-active': portrait.fileUrl === activeRole.portraitUrl }"
+            role="button"
+            :aria-disabled="savingPortrait"
+            :tabindex="savingPortrait ? -1 : 0"
+            @click="switchPortrait(portrait)"
+            @keydown.enter="switchPortrait(portrait)"
+          >
+            <img :key="portrait.image.url" class="role-row-thumb" :src="portrait.image.url" alt="" @error="portrait.image.onError" />
+            <span class="role-row-name">{{ portrait.fileName }}</span>
+            <span v-if="!portrait.owned" class="role-chip">{{ $t('companion.portraitBuiltIn') }}</span>
+            <span v-if="portrait.fileUrl === activeRole.portraitUrl" class="role-chip">{{ $t('companion.portraitInUse') }}</span>
+            <button
+              v-if="portrait.owned"
+              class="role-row-remove"
+              type="button"
+              :title="$t('companion.delete')"
+              @click.stop="removePortrait(portrait)"
+            >
+              <span class="material-symbols-outlined">delete</span>
+            </button>
           </div>
         </div>
       </section>
@@ -157,6 +216,8 @@ import { useCompanionStore } from '@/stores/companion'
 import { useUserStore } from '@/stores/user'
 import { useSettingsStore } from '@/stores/settings'
 import { userAPI, companionAPI } from '@/services/api'
+import { SERVER_BASE_URL } from '@/services/runtimeConfig'
+import { usePortraitImages } from '@/composables/usePortraitImages'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import { useRoleModelTarget } from '@/composables/useRoleModelTarget'
 
@@ -171,6 +232,7 @@ const roleModelType = ref('vrm')
 const modelPanelOpen = ref(false)
 const localMotions = ref([])
 const uploadedModels = ref([])
+const portraits = ref([])
 // The pet's motion is remembered in the user's settings ('' = its default walk).
 const activeMotionKey = computed(() => settings.petMotion || 'walk')
 const renamingModelUrl = ref(null)
@@ -178,12 +240,24 @@ const renamingMotionKey = ref(null)
 const renamingValue = ref('')
 const modelFileInput = ref(null)
 const motionFileInput = ref(null)
+const portraitFileInput = ref(null)
 
 const panelLoading = ref(true)
 const panelError = ref(false)
 const libraryError = ref(false)
+const portraitError = ref(false)
 let panelDisposed = false
 const savingModel = ref(false)
+const savingPortrait = ref(false)
+const visiblePortraits = computed(() => !panelLoading.value && !panelError.value && activeRole.value ? portraits.value : [])
+const portraitImages = usePortraitImages({
+  getSources: () => visiblePortraits.value.map(portrait => portrait.fileUrl),
+  getIdentity: () => [userStore.currentUser?.id, userStore.token, companionStore.ownerEpoch],
+  serverBase: SERVER_BASE_URL
+})
+const portraitRows = computed(() => visiblePortraits.value.map(portrait => ({
+  ...portrait, image: portraitImages.value.get(portrait.fileUrl)
+})))
 const userId = () => userStore.currentUser?.id
 // A bound request belongs to one selection of one role: leaving the role and
 // coming back to it does not make an older request current again.
@@ -199,6 +273,7 @@ async function loadPanel() {
   panelLoading.value = true
   panelError.value = false
   libraryError.value = false
+  portraitError.value = false
   try {
     await companionStore.ensureInitialized(owner)
     const response = await companionAPI.getRoles(owner)
@@ -206,7 +281,7 @@ async function loadPanel() {
     if (!Array.isArray(response.data)) throw new Error('Invalid role response')
     roles.value = response.data // server data, not stale local model overrides
     companionStore.rolesOwnerId = owner
-    await Promise.all([loadMotions(), loadModels()])
+    await Promise.all([loadMotions(), loadModels(), loadPortraits()])
     syncRoleModel()
   } catch {
     if (!panelDisposed && userId() === owner) panelError.value = true
@@ -220,7 +295,9 @@ watch(activeRole, syncRoleModel)
 watch(() => companionStore.ownerEpoch, () => {
   uploadedModels.value = []
   localMotions.value = []
+  portraits.value = []
   savingModel.value = false
+  savingPortrait.value = false
   modelPanelOpen.value = false
   renamingModelUrl.value = null
   renamingMotionKey.value = null
@@ -234,8 +311,7 @@ function syncRoleModel() {
     roleModelType.value = 'vrm'
     return
   }
-  // A guest invited without a model has none; the default belongs to regulars.
-  roleModelUrl.value = role.modelUrl || (role.kind === 'guest' ? '' : '/models/SpringSnow.vrm')
+  roleModelUrl.value = role.modelUrl || ''
   roleModelType.value = role.modelType || 'vrm'
 }
 
@@ -261,6 +337,19 @@ async function loadModels(ctx = context()) {
   }
 }
 
+async function loadPortraits(ctx = context()) {
+  try {
+    const response = await userAPI.getSettingPortraits(ctx)
+    if (!current(ctx)) return
+    if (!Array.isArray(response.data)) throw new Error('Invalid portrait library response')
+    portraits.value = response.data
+    portraitError.value = false
+  } catch (error) {
+    // A read failure is not an empty library: say so instead of showing none.
+    if (current(ctx)) portraitError.value = true
+  }
+}
+
 // applyRoleModel persists the role's model. The store puts the server's answer
 // in the list with its preview and owner guards, so the on-screen widget picks
 // the new model up without a reload; replacing the row again here would undo
@@ -268,6 +357,101 @@ async function loadModels(ctx = context()) {
 async function applyRoleModel(payload, ctx = context()) {
   if (!current(ctx, true)) throw new Error('Account or role changed')
   await companionStore.updateRole(ctx.owner, ctx.roleId, payload)
+}
+
+// An empty modelUrl clears the 3D model, so the character wears her portrait.
+async function clearRoleModel() {
+  const ctx = context()
+  if (savingModel.value || !current(ctx, true) || !activeRole.value?.modelUrl) return
+  savingModel.value = true
+  try {
+    await applyRoleModel({ modelUrl: '' }, ctx)
+    if (!current(ctx, true)) return
+    roleModelUrl.value = ''
+    ElMessage.success(t('companion.modelCleared'))
+  } catch {
+    if (current(ctx)) ElMessage.error(t('companion.modelSaveFailed'))
+  } finally {
+    if (ctx.target.epoch === companionStore.ownerEpoch) savingModel.value = false
+  }
+}
+
+// The portrait is stored on the role the same way the model is; an empty
+// string means "no choice", and a built-in one is picked by her id.
+async function applyRolePortrait(url, ctx = context()) {
+  if (!current(ctx, true)) throw new Error('Account or role changed')
+  await companionStore.updateRole(ctx.owner, ctx.roleId, { portraitUrl: url || '' })
+}
+
+async function switchPortrait(portrait) {
+  const ctx = context()
+  const url = portrait?.fileUrl || ''
+  if (savingPortrait.value || !current(ctx, true)) return
+  if (url === (activeRole.value?.portraitUrl || '')) return
+  savingPortrait.value = true
+  try {
+    await applyRolePortrait(url, ctx)
+    if (!current(ctx, true)) return
+    ElMessage.success(t('companion.portraitSwitched'))
+  } catch {
+    if (current(ctx)) ElMessage.error(t('companion.portraitSaveFailed'))
+  } finally {
+    if (ctx.target.epoch === companionStore.ownerEpoch) savingPortrait.value = false
+  }
+}
+
+async function onPortraitFile(event) {
+  const ctx = context()
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || savingPortrait.value || !current(ctx, true)) return
+  if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {
+    ElMessage.error(t('companion.portraitFileInvalid'))
+    return
+  }
+  savingPortrait.value = true
+  try {
+    const upload = await userAPI.uploadSettingAsset('portrait', file, ctx)
+    if (!current(ctx, true)) return
+    const fileUrl = upload.data?.fileUrl
+    if (!fileUrl) throw new Error('Missing fileUrl')
+    await applyRolePortrait(fileUrl, ctx)
+    if (!current(ctx, true)) return
+    await loadPortraits(ctx)
+    if (!current(ctx)) return
+    ElMessage.success(t('companion.portraitApplied'))
+  } catch (error) {
+    if (current(ctx)) ElMessage.error(t('companion.portraitSaveFailed'))
+  } finally {
+    if (ctx.target.epoch === companionStore.ownerEpoch) savingPortrait.value = false
+  }
+}
+
+async function removePortrait(portrait) {
+  const ctx = context()
+  if (!current(ctx) || !portrait?.owned) return
+  try {
+    await ElMessageBox.confirm(
+      t('companion.portraitDeleteConfirm', { name: portrait.fileName }),
+      t('common.delete'),
+      { confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel'), type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    if (!current(ctx)) return
+    await userAPI.deleteSettingPortrait(portrait.id, ctx)
+    if (!current(ctx)) return
+    // A deleted portrait cannot stay worn: fall back to a built-in one.
+    if (activeRole.value?.portraitUrl === portrait.fileUrl) await applyRolePortrait('', ctx)
+    if (!current(ctx)) return
+    await loadPortraits(ctx)
+    if (!current(ctx)) return
+    ElMessage.success(t('companion.portraitRemoved'))
+  } catch (error) {
+    if (current(ctx)) ElMessage.error(t('companion.portraitRemoveFailed'))
+  }
 }
 
 async function saveRoleModel() {
@@ -633,6 +817,16 @@ async function removeMotion(motion) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.role-row-thumb {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid rgba(68, 71, 72, 0.4);
+  object-fit: cover;
+  object-position: center 18%;
 }
 
 .role-rename {

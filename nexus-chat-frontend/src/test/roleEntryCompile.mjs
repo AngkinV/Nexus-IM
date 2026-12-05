@@ -11,10 +11,10 @@ export function roleEntryPlugin(realElementPlus = false) {
       return { path: args.path, namespace: 'entry-boundary' }
     })
     build.onLoad({ filter: /.*/, namespace: 'entry-boundary' }, ({ path }) => {
-      if (path === 'element-plus') return { contents: 'export const ElMessage={warning:v=>globalThis.roleEntryHost.message.warning(v),error:v=>globalThis.roleEntryHost.message.error(v)}, ElMessageBox={prompt:(...v)=>globalThis.roleEntryHost.messageBox.prompt(...v),confirm:(...v)=>globalThis.roleEntryHost.messageBox.confirm(...v)}' }
-      if (path.endsWith('tavernStage')) return { contents: 'export const mountTavernStage=()=>globalThis.roleEntryHost.stage, mountTavernMini=()=>globalThis.roleEntryHost.stage' }
+      if (path === 'element-plus') return { contents: 'export const ElMessage={success:v=>globalThis.roleEntryHost.message.success(v),warning:v=>globalThis.roleEntryHost.message.warning(v),error:v=>globalThis.roleEntryHost.message.error(v)}, ElMessageBox={prompt:(...v)=>globalThis.roleEntryHost.messageBox.prompt(...v),confirm:(...v)=>globalThis.roleEntryHost.messageBox.confirm(...v)}' }
+      if (path.endsWith('tavernStage')) return { contents: 'export const mountTavernStage=()=>globalThis.roleEntryHost.stage.create(), mountTavernMini=()=>globalThis.roleEntryHost.stage.create(), characterModelSource=c=>globalThis.roleEntryHost.characterModelSource(c)' }
       if (path.endsWith('/runtimeConfig')) return { contents: 'export const SERVER_BASE_URL="https://synthetic.invalid"' }
-      if (path.endsWith('/api')) return { contents: 'export const companionAPI={getRoles:(...v)=>globalThis.roleEntryHost.api.getRoles(...v)}, userAPI={getSettingModels:(...v)=>globalThis.roleEntryHost.api.getSettingModels(...v),getSettingMotions:(...v)=>globalThis.roleEntryHost.api.getSettingMotions(...v)}' }
+      if (path.endsWith('/api')) return { contents: 'export const companionAPI={getRoles:(...v)=>globalThis.roleEntryHost.api.getRoles(...v)}, userAPI={getSettingModels:(...v)=>globalThis.roleEntryHost.api.getSettingModels(...v),getSettingMotions:(...v)=>globalThis.roleEntryHost.api.getSettingMotions(...v),getSettingPortraits:(...v)=>globalThis.roleEntryHost.api.getSettingPortraits(...v)}' }
       if (path.endsWith('/agentProviders')) return { contents: 'export const describeModelError=e=>({key:null,fallback:e.summary||e.code,detail:"",settings:false})' }
       const name = path.split('/').at(-1)
       return { contents: `export const use${name[0].toUpperCase()+name.slice(1)}Store=()=>globalThis.roleEntryHost.${name}` }

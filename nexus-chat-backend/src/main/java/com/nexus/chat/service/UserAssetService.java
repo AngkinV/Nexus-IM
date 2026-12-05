@@ -31,9 +31,17 @@ public class UserAssetService {
     private String builtInModelNames;
     @Value("${companion.assets.motions-config:../nexus-chat-frontend/public/motions/motions.json}")
     private String builtInMotionsConfig;
+    @Value("${companion.assets.portraits-dir:../nexus-chat-frontend/public/portraits}")
+    private String builtInPortraitsDir;
 
     /** How a model of an account's own library is referenced, e.g. by a role that wears it. */
     public static final String MODEL_URL_PREFIX = "/api/companion/user-assets/file/model/";
+    /** The same, for a 2D portrait of this account's own library. */
+    public static final String PORTRAIT_URL_PREFIX = "/api/companion/user-assets/file/portrait/";
+    /** How a portrait shipped with the app is referenced, e.g. by a role that wears it. */
+    public static final String BUILT_IN_PORTRAIT_PREFIX = "/portraits/";
+    /** 400: the requested portrait is neither a deployed built-in nor one this account holds. */
+    public static final String PORTRAIT_NOT_FOUND = "portrait_not_found";
 
     /** The id inside a reference to a model of this library, or null when the reference is not one. */
     public static String ownModelId(String url) {
@@ -42,7 +50,30 @@ public class UserAssetService {
         return trimmed.startsWith(MODEL_URL_PREFIX) ? trimmed.substring(MODEL_URL_PREFIX.length()) : null;
     }
 
+    /** The id inside a reference to a portrait of this library, or null when the reference is not one. */
+    public static String ownPortraitId(String url) {
+        if (url == null) return null;
+        String trimmed = url.trim();
+        return trimmed.startsWith(PORTRAIT_URL_PREFIX) ? trimmed.substring(PORTRAIT_URL_PREFIX.length()) : null;
+    }
+
     private static final long MAX_BYTES = 64L * 1024 * 1024;
+    /** A portrait is a picture: far smaller than a model, so a runaway upload is refused early. */
+    private static final long MAX_PORTRAIT_BYTES = 8L * 1024 * 1024;
+    /**
+     * The portrait formats this library accepts. SVG is deliberately absent: an
+     * SVG is a scriptable document, and these files are served from the app's own
+     * origin to whoever is signed in.
+     */
+    private static final Map<String, String> PORTRAIT_TYPES = Map.of(
+            ".png", "image/png", ".jpg", "image/jpeg", ".jpeg", "image/jpeg", ".webp", "image/webp");
+    /** What the app itself may ship: the raster formats plus SVG, which only built-ins may use. */
+    private static final Set<String> BUILT_IN_PORTRAIT_EXTENSIONS = Set.of(".png", ".jpg", ".jpeg", ".webp", ".svg");
+    /** The extension of a file name, lower-cased and including the dot; empty when it has none. */
+    private static String portraitExtensionOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot).toLowerCase(Locale.ROOT);
+    }
     // A fixed stripe array avoids retaining one lock forever for every user id.
     private final Object[] locks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
     private Object lock(Long owner) { return locks[Math.floorMod(owner.hashCode(), locks.length)]; }
@@ -93,6 +124,115 @@ public class UserAssetService {
             out.put("label", entry.get("fileName"));
         }
         return out;
+    }
+
+    /**
+     * Only the portraits this account imported itself, and only those whose file
+     * is really there. For callers that already list the built-in ones themselves.
+     */
+    public List<Map<String, Object>> listOwnPortraits(Long owner) throws IOException {
+        synchronized (lock(owner)) {
+            Path dir = directory(owner);
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (var entry : read(owner)) {
+                if (!"portrait".equals(entry.get("kind")) || !(entry.get("storedName") instanceof String stored)) continue;
+                Path path = dir.resolve(stored).normalize();
+                if (!dir.equals(path.getParent()) || Files.isSymbolicLink(path) || !Files.isRegularFile(path)) continue;
+                result.add(view(entry));
+            }
+            return result;
+        }
+    }
+
+    /** One of this account's own portraits as the library shows it; 404 when this account does not hold it. */
+    public Map<String, Object> ownPortrait(Long owner, String id) throws IOException {
+        synchronized (lock(owner)) {
+            file(owner, "portrait", id);
+            return view(find(read(owner), id, "portrait"));
+        }
+    }
+
+    /**
+     * Every portrait this account may put on a character: the built-in ones
+     * shipped with the app, then the ones this account imported itself.
+     *
+     * The built-in directory is read from disk, so a portrait that is not
+     * deployed is simply not offered — the list never claims one that is missing.
+     * A directory that cannot be read is an error, never an empty list.
+     */
+    public List<Map<String, Object>> listPortraits(Long owner) throws IOException {
+        synchronized (lock(owner)) {
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (String name : builtInPortraitNames()) {
+                result.add(new LinkedHashMap<>(Map.of(
+                        "fileName", name, "fileUrl", BUILT_IN_PORTRAIT_PREFIX + name, "owned", false)));
+            }
+            for (var entry : read(owner)) if ("portrait".equals(entry.get("kind"))) result.add(view(entry));
+            return result;
+        }
+    }
+
+    /**
+     * The built-in portraits that are really deployed, by file name.
+     *
+     * Built-ins ship with the app, so they may be SVG: they are part of the
+     * frontend's own public directory, never anything an account uploaded. The
+     * upload path stays restricted to raster formats.
+     */
+    public List<String> builtInPortraitNames() throws IOException {
+        Path builtIn = Paths.get(builtInPortraitsDir).toAbsolutePath().normalize();
+        if (!Files.isDirectory(builtIn)) return List.of();
+        try (var files = Files.list(builtIn)) {
+            return files.filter(p -> Files.isRegularFile(p) && !Files.isSymbolicLink(p)
+                            && BUILT_IN_PORTRAIT_EXTENSIONS.contains(portraitExtensionOf(p.getFileName().toString())))
+                    .map(p -> p.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    /**
+     * Whether a reference names a built-in portrait that is really deployed, and
+     * returns it in the one form it is stored in. Null for anything else: an
+     * account's own portrait, a path that escapes the directory, or a file that
+     * is not there.
+     */
+    public String canonicalBuiltInPortrait(String url) throws IOException {
+        if (url == null) return null;
+        String trimmed = url.trim();
+        String name = trimmed.startsWith(BUILT_IN_PORTRAIT_PREFIX)
+                ? trimmed.substring(BUILT_IN_PORTRAIT_PREFIX.length()) : trimmed;
+        if (name.isEmpty() || name.contains("..")) return null;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || c == 0x7F || "/\\%:?#".indexOf(c) >= 0) return null;
+        }
+        if (!BUILT_IN_PORTRAIT_EXTENSIONS.contains(portraitExtensionOf(name))) return null;
+        return builtInPortraitNames().contains(name) ? BUILT_IN_PORTRAIT_PREFIX + name : null;
+    }
+
+    /**
+     * The one form a portrait reference is stored in, or null when the reference
+     * clears the choice.
+     *
+     * A portrait is bindable when it is a built-in that is really deployed, or one
+     * this account holds in its own library — never because it merely looks like a
+     * path. Anything else is a 400, and a library that cannot be read is a 500:
+     * "not there" and "could not look" are different answers.
+     */
+    public String resolvePortraitUrl(Long owner, String requested) throws IOException {
+        if (requested == null) return null;
+        String trimmed = requested.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.startsWith(PORTRAIT_URL_PREFIX)) {
+            try {
+                file(owner, "portrait", trimmed.substring(PORTRAIT_URL_PREFIX.length()));
+            } catch (ResponseStatusException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
+            }
+            return trimmed;
+        }
+        String canonical = canonicalBuiltInPortrait(trimmed);
+        if (canonical == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
+        return canonical;
     }
 
     public List<Map<String, Object>> listModels(Long owner) throws IOException {
@@ -175,6 +315,10 @@ public class UserAssetService {
                         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VRM resources must be embedded");
                     }
                 }
+            } else if ("portrait".equals(kind)) {
+                if (!looksLikePortrait(input.readNBytes(16))) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is not a supported portrait image");
+                }
             } else {
                 String prefix = new String(input.readNBytes(256), java.nio.charset.StandardCharsets.US_ASCII);
                 if (!prefix.startsWith("Kaydara FBX Binary") && !prefix.contains("FBXHeaderExtension") && !prefix.startsWith("; FBX")) {
@@ -184,13 +328,28 @@ public class UserAssetService {
         }
     }
 
+    /**
+     * Whether the bytes start like one of the accepted picture formats. The
+     * extension is only a label; this is what the file really is, so a renamed
+     * script or markup file is refused instead of being served as an image.
+     */
+    private static boolean looksLikePortrait(byte[] head) {
+        if (head.length >= 8 && (head[0] & 0xFF) == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47) return true;
+        if (head.length >= 3 && (head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xD8 && (head[2] & 0xFF) == 0xFF) return true;
+        return head.length >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
+                && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P';
+    }
+
     public Map<String, Object> upload(Long owner, String kind, MultipartFile file) throws IOException {
-        if (!Set.of("model", "motion").contains(kind) || file == null || file.isEmpty() || file.getSize() > MAX_BYTES) {
+        if (!Set.of("model", "motion", "portrait").contains(kind) || file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid asset file");
         }
+        long limit = "portrait".equals(kind) ? MAX_PORTRAIT_BYTES : MAX_BYTES;
+        if (file.getSize() > limit) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid asset file");
         String name = cleanName(file.getOriginalFilename());
-        String ext = "model".equals(kind) ? ".vrm" : ".fbx";
-        if (!name.toLowerCase(Locale.ROOT).endsWith(ext)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid asset extension");
+        String lower = name.toLowerCase(Locale.ROOT);
+        String ext = "model".equals(kind) ? ".vrm" : "motion".equals(kind) ? ".fbx" : portraitExtension(lower);
+        if (ext == null || !lower.endsWith(ext)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid asset extension");
         validateContent(kind, file);
         synchronized (lock(owner)) {
             List<Map<String, Object>> entries = read(owner);
@@ -200,7 +359,7 @@ public class UserAssetService {
             boolean committed = false;
             try {
                 try (var input = file.getInputStream()) { Files.copy(input, target); }
-                if (Files.size(target) > MAX_BYTES) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Asset file too large");
+                if (Files.size(target) > limit) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Asset file too large");
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", id); entry.put("kind", kind); entry.put("fileName", name);
                 entry.put("storedName", storedName); entry.put("size", file.getSize());
@@ -209,6 +368,18 @@ public class UserAssetService {
                 return view(entry);
             } finally { if (!committed) Files.deleteIfExists(target); }
         }
+    }
+
+    /** The accepted extension of a portrait file name, or null when the name names no accepted format. */
+    private static String portraitExtension(String lowerName) {
+        for (String ext : PORTRAIT_TYPES.keySet()) if (lowerName.endsWith(ext)) return ext;
+        return null;
+    }
+
+    /** The content type a portrait of this account is served with; null when the entry is not a portrait. */
+    public String portraitContentType(Path path) {
+        String name = path.getFileName() == null ? "" : path.getFileName().toString().toLowerCase(Locale.ROOT);
+        return PORTRAIT_TYPES.get(portraitExtension(name));
     }
     public Map<String, Object> rename(Long owner, String kind, String id, String name) throws IOException {
         synchronized (lock(owner)) {
@@ -225,6 +396,15 @@ public class UserAssetService {
             Path file = directory(owner).resolve((String) entry.get("storedName"));
             // Remove the record before the bytes; readers never see an entry to
             // a half-deleted file. Failed cleanup is retriable, not an ownership leak.
+            entries.remove(entry); save(owner, entries); Files.deleteIfExists(file);
+        }
+    }
+    /** The same, for a portrait of this account's own library. */
+    public void deletePortrait(Long owner, String id) throws IOException {
+        synchronized (lock(owner)) {
+            List<Map<String, Object>> entries = read(owner);
+            Map<String, Object> entry = find(entries, id, "portrait");
+            Path file = directory(owner).resolve((String) entry.get("storedName"));
             entries.remove(entry); save(owner, entries); Files.deleteIfExists(file);
         }
     }

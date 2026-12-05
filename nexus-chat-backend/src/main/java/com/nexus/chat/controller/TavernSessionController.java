@@ -27,7 +27,8 @@ import java.util.Map;
 @RequestMapping("/api/tavern")
 @RequiredArgsConstructor
 public class TavernSessionController {
-    public record InviteRequest(String sceneKey, com.fasterxml.jackson.databind.JsonNode modelUrl, String name) {}
+    public record InviteRequest(String sceneKey, com.fasterxml.jackson.databind.JsonNode modelUrl, String portraitUrl,
+                                String name) {}
 
     private final TavernSessionService sessionService;
     private final CompanionService companionService;
@@ -98,11 +99,16 @@ public class TavernSessionController {
      *
      * {@code modelUrl} is optional: omit it and the tavern picks a model nobody
      * else is wearing; send one from {@code GET /roles/models} to choose it
-     * explicitly. A chosen model that cannot be worn is refused, not replaced:
-     * 400 with {@code message} one of model_url_invalid, model_type_unsupported,
-     * model_not_found, model_file_invalid. 409 invite_in_progress while this
-     * account's previous invite is still running; 500 model_catalog_unavailable
-     * when the models directory cannot be read.
+     * explicitly, or {@code "none"} to seat the guest with no 3D model so she
+     * wears a 2D portrait. A chosen model that cannot be worn is refused, not
+     * replaced: 400 with {@code message} one of model_url_invalid,
+     * model_type_unsupported, model_not_found, model_file_invalid. 409
+     * invite_in_progress while this account's previous invite is still running;
+     * 500 model_catalog_unavailable when the models directory cannot be read.
+     *
+     * {@code portraitUrl} is optional: a built-in portrait
+     * ("/portraits/x.svg") or one from {@code GET /companion/user-assets/portraits}.
+     * A portrait that is not bindable is refused with 400 portrait_not_found.
      */
     @PostMapping("/roles/invite")
     public ResponseEntity<CompanionRoleDTO> invite(
@@ -116,6 +122,7 @@ public class TavernSessionController {
             return ResponseEntity.ok(companionService.toRoleDTO(
                     sessionService.inviteRole(userId, request == null ? null : request.sceneKey(),
                             request == null || request.modelUrl() == null ? null : request.modelUrl().textValue(),
+                            request == null ? null : request.portraitUrl(),
                             request == null || request.name() == null ? null : new com.nexus.chat.dto.CompanionRoleName(request.name()))));
         } catch (ResponseStatusException e) {
             // The status and code are the contract; the catch-all below would

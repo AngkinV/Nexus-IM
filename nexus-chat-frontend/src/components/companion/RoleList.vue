@@ -331,6 +331,57 @@
             {{ localT('noModelsYet') }}
           </p>
         </template>
+
+        <!-- Declining a 3D model is a choice: she wears a 2D portrait instead. -->
+        <button
+          class="invite-model-row"
+          :class="{ 'is-active': declinesModel }"
+          :aria-pressed="declinesModel"
+          :disabled="pickerLoading || !!pickerError"
+          type="button"
+          @click="chosenModelUrl = NO_MODEL"
+        >
+          <span class="material-symbols-outlined text-[18px]">image</span>
+          <span class="min-w-0 flex-1 text-left">
+            <span class="block truncate">{{ localT('noModelUsePortrait') }}</span>
+            <span class="block truncate text-[12px] text-on-surface-variant/70">{{ localT('noModelUsePortraitHint') }}</span>
+          </span>
+          <span v-if="declinesModel" class="material-symbols-outlined text-[16px]">check</span>
+        </button>
+
+        <div v-if="declinesModel" class="flex flex-col gap-2 pl-4">
+          <button
+            class="invite-model-row"
+            :class="{ 'is-active': chosenPortraitUrl === null }"
+            :aria-pressed="chosenPortraitUrl === null"
+            :disabled="inviting"
+            type="button"
+            @click="chosenPortraitUrl = null"
+          >
+            <span class="material-symbols-outlined text-[18px]">auto_awesome</span>
+            <span class="min-w-0 flex-1 text-left">
+              <span class="block truncate">{{ localT('portraitAutomatic') }}</span>
+            </span>
+            <span v-if="chosenPortraitUrl === null" class="material-symbols-outlined text-[16px]">check</span>
+          </button>
+          <button
+            v-for="portrait in invitePortraitRows"
+            :key="portrait.fileUrl"
+            class="invite-model-row"
+            :class="{ 'is-active': chosenPortraitUrl === portrait.fileUrl }"
+            :aria-pressed="chosenPortraitUrl === portrait.fileUrl"
+            :disabled="inviting"
+            type="button"
+            @click="chosenPortraitUrl = portrait.fileUrl"
+          >
+            <img :key="portrait.image.url" class="invite-portrait-thumb" :src="portrait.image.url" alt="" @error="portrait.image.onError" />
+            <span class="min-w-0 flex-1 text-left">
+              <span class="block truncate">{{ portrait.fileName }}</span>
+            </span>
+            <span v-if="portrait.owned" class="invite-model-chip">{{ localT('ownModel') }}</span>
+            <span v-if="chosenPortraitUrl === portrait.fileUrl" class="material-symbols-outlined text-[16px]">check</span>
+          </button>
+        </div>
       </div>
 
       <template #footer>
@@ -406,6 +457,8 @@ import { ElButton, ElDialog, ElMessage } from 'element-plus'
 import { readSceneKey } from '@/components/companion/tavernScenes'
 import { matchesQuery, previewOf } from '@/components/companion/roleText'
 import { useTavernInvite } from '@/composables/useTavernInvite'
+import { usePortraitImages } from '@/composables/usePortraitImages'
+import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import TavernBusy from '@/components/companion/TavernBusy.vue'
 import ClearConversationButton from '@/components/companion/ClearConversationButton.vue'
 
@@ -437,6 +490,9 @@ const { t: localT } = useI18n({
       letTavernChoose: '自动选择建模',
       letTavernChooseHint: '优先选择未使用的形象（含我的建模），全部使用时允许复用',
       loadingModels: '正在读取建模…',
+      noModelUsePortrait: '不使用 3D 建模，使用立绘',
+      noModelUsePortraitHint: '她会以 2D 立绘出现在舞台上',
+      portraitAutomatic: '自动分配内置立绘',
       noModelsYet: '暂无可用于酒馆的 VRM 建模。可在「设置 → 角色与模型」导入，也可以先以文字方式对话。',
       modelsLoadFailed: '建模列表读取失败，请重试；当前不能确认邀请。',
       retry: '重试',
@@ -472,6 +528,9 @@ const { t: localT } = useI18n({
       letTavernChoose: 'Choose automatically',
       letTavernChooseHint: 'Prefers unused models, yours included; reuse is allowed when all are assigned',
       loadingModels: 'Reading models…',
+      noModelUsePortrait: 'No 3D model — use a portrait',
+      noModelUsePortraitHint: 'She appears on stage as a 2D portrait',
+      portraitAutomatic: 'Assign a built-in portrait automatically',
       noModelsYet: 'No VRM models are available for the tavern. Import one in Settings → Roles & Models, or start a text-only conversation.',
       modelsLoadFailed: 'Could not load the model list. Retry before confirming the invitation.',
       retry: 'Retry',
@@ -624,10 +683,22 @@ const inviteFlow = useTavernInvite({
     } else ElMessage.error(t('companion.seats.inviteFailed'))
   }
 })
-const { models: inviteModels, visible: pickerVisible, loading: pickerLoading, error: pickerError,
+const { models: inviteModels, portraits: invitePortraits, visible: pickerVisible, loading: pickerLoading, error: pickerError,
   name: inviteName, nameValid: inviteNameValid,
-  selectedUrl: chosenModelUrl, canConfirm: canConfirmInvite,
+  selectedUrl: chosenModelUrl, selectedPortraitUrl: chosenPortraitUrl, declinesModel,
+  canConfirm: canConfirmInvite,
   open: openInvitePicker, confirm: confirmInvite } = inviteFlow
+// The value that tells the server "no 3D model": she wears a portrait instead.
+const NO_MODEL = 'none'
+const visiblePortraits = computed(() => pickerVisible.value && declinesModel.value ? invitePortraits.value : [])
+const portraitImages = usePortraitImages({
+  getSources: () => visiblePortraits.value.map(portrait => portrait.fileUrl),
+  getIdentity: () => [userStore.currentUser?.id, userStore.token, companionStore.ownerEpoch],
+  serverBase: SERVER_BASE_URL
+})
+const invitePortraitRows = computed(() => visiblePortraits.value.map(portrait => ({
+  ...portrait, image: portraitImages.value.get(portrait.fileUrl)
+})))
 onBeforeUnmount(() => inviteFlow.dispose())
 
 // Keep a guest: they move from 过往相逢 into the household.
@@ -773,6 +844,16 @@ async function adopt(role) {
   font-size: 11px;
   line-height: 16px;
   color: var(--el-text-color-secondary);
+}
+
+.invite-portrait-thumb {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--el-border-color);
+  object-fit: cover;
+  object-position: center 18%;
 }
 
 .invite-model-error {

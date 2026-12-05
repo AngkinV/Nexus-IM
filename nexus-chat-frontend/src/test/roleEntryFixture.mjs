@@ -1,4 +1,5 @@
 import { computed, reactive, ref } from 'vue'
+import { characterModelSource } from '../components/companion/tavernStage.js'
 
 // Synthetic UI-only state; no account, provider, asset or database transport.
 export function roleEntryFixture() {
@@ -20,17 +21,24 @@ export function roleEntryFixture() {
     },
     async updateRole(owner, roleId, data) {
       calls.push({ owner, roleId, data })
-      Object.assign(companion.activeRole, { name: data.name, version: companion.activeRole.version + 1 })
+      Object.assign(companion.activeRole, data, { version: companion.activeRole.version + 1 })
       return companion.activeRole
     }
   })
   const user = reactive({ currentUser: ref({ id: 11 }), token: ref('synthetic-ui-session') })
   const settings = reactive({ ready: true, busy: false, petMotion: '', format: () => '合成时间' })
   const api = { getRoles: async () => ({ data: roles.value }), getSettingModels: async () => ({ data: [] }),
-    getSettingMotions: async () => ({ data: { motions: [] } }) }
+    getSettingMotions: async () => ({ data: { motions: [] } }), getSettingPortraits: async () => ({ data: [] }) }
   const stage = { setCharacter() {}, setScene() {}, setState() {}, clearState() {}, setSpeaking() {},
     setWaiting() {}, setListening() {}, setReducedMotion() {}, hush() {}, speak() {}, destroy() {}, dispose() {} }
-  return { companion, user, settings, api, stage, calls, warnings,
-    message: { warning: value => warnings.push(value), error: value => warnings.push(value) },
+  // Counting stage creation, not reads: a character wearing a portrait must
+  // open no WebGL stage at all.
+  let stageMounts = 0
+  const counted = () => { stageMounts += 1; return stage }
+  const host = { companion, user, settings, api, characterModelSource, calls, warnings,
+    stageMounts: () => stageMounts,
+    stage: { create: counted },
+    message: { success() {}, warning: value => warnings.push(value), error: value => warnings.push(value) },
     messageBox: { prompt: async () => ({ value: '合成改名' }), confirm: async () => true } }
+  return host
 }

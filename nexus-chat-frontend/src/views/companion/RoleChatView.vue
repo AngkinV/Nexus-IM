@@ -34,7 +34,8 @@
         @click="expandStage"
       >
         <span class="role-mini-visual" aria-hidden="true">
-          <span ref="miniHoloHost" class="role-mini-canvas"></span>
+          <img v-if="portraitUrl && !portraitFailed" :key="portraitUrl" class="role-mini-portrait" :src="portraitUrl" alt="" v-on="{ error: portraitImage?.onError }" />
+          <span v-else ref="miniHoloHost" class="role-mini-canvas"></span>
           <span class="role-mini-radar"></span>
           <!-- Lit only while an evening is actually open. -->
           <span v-if="activeSession" class="role-mini-node"></span>
@@ -63,6 +64,33 @@
           <span class="material-symbols-outlined role-model-chevron">expand_more</span>
         </button>
 
+        <button
+          class="role-chat-tool"
+          type="button"
+          :class="{ 'is-active': skillsRoleId !== null }"
+          :disabled="!activeRoleId || sending || closing"
+          :title="roleText('skills')"
+          :aria-label="roleText('skills')"
+          aria-haspopup="dialog"
+          :aria-expanded="skillsRoleId !== null"
+          @click="skillsRoleId = activeRoleId"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+          <span class="role-chat-tool-label">{{ roleText('skillsShort') }}</span>
+        </button>
+
+        <button
+          class="role-chat-tool"
+          type="button"
+          :disabled="!renameReady || sending || closing"
+          :title="renameReady ? roleText('rename') : companionStore.sessionProtocolError || roleText('renameUnavailable')"
+          :aria-label="roleText('rename')"
+          @click="renameRole"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+          <span class="role-chat-tool-label">{{ roleText('rename') }}</span>
+        </button>
+
         <button class="role-chat-switch" type="button" @click="emit('goAi')">
           <span class="material-symbols-outlined">auto_awesome</span>
           <span>{{ $t('companion.goAssistant') }}</span>
@@ -80,23 +108,7 @@
         </button>
       </div>
     </header>
-    <section class="role-chat-tools" :aria-label="roleText('tools')">
-      <div class="role-tools-context">
-        <span class="role-tools-name" :title="activeRole?.name">{{ activeRole?.name || $t('companion.defaultName') }}</span>
-        <span class="role-tools-hint">{{ roleText('scope') }}</span>
-      </div>
-      <div class="role-tools-buttons">
-        <el-button class="role-tool-button" :disabled="!activeRoleId || sending || closing" :aria-label="roleText('skills')" aria-haspopup="dialog" :aria-expanded="skillsRoleId !== null" @click="skillsRoleId = activeRoleId">
-          <span class="material-symbols-outlined" aria-hidden="true">tune</span>
-          <span>{{ roleText('skillsShort') }}</span>
-        </el-button>
-        <el-button class="role-tool-button" :disabled="!renameReady || sending || closing" :title="renameReady ? roleText('rename') : companionStore.sessionProtocolError || roleText('renameUnavailable')" @click="renameRole">
-          <span class="material-symbols-outlined" aria-hidden="true">edit</span>
-          <span>{{ roleText('rename') }}</span>
-        </el-button>
-      </div>
-      <p v-if="activeRoleId && !renameReady" class="role-tools-note" role="status">{{ companionStore.sessionProtocolError || roleText('renameUnavailable') }}</p>
-    </section>
+    <p v-if="activeRoleId && !renameReady && !companionStore.sessionProtocolError" class="role-tools-note" role="status">{{ roleText('renameUnavailable') }}</p>
     <p v-if="companionStore.sessionProtocolError" role="alert">{{ companionStore.sessionProtocolError }}</p>
     <p v-if="companionStore.sessionNotice" role="status">{{ companionStore.sessionNotice }}</p>
     <CompanionContextNote :receipt="contextReceipt" style="padding-inline:16px" />
@@ -116,8 +128,18 @@
       <div class="role-stage-frame">
         <div class="role-stage-glow" aria-hidden="true"></div>
         <!-- The room: the open scene, the character on stage, and the state she
-             last reported. Drawn by tavernStage.js; nothing in it is preset. -->
-        <div ref="stageHost" class="role-stage-canvas" aria-hidden="true"></div>
+             last reported. Drawn by tavernStage.js; nothing in it is preset.
+             A character with no 3D model wears her 2D portrait here instead —
+             no WebGL context is opened for her at all. -->
+        <div v-show="!portraitSource || portraitFailed" ref="stageHost" class="role-stage-canvas" aria-hidden="true"></div>
+        <img
+          v-if="portraitUrl && !portraitFailed"
+          :key="portraitUrl"
+          class="role-stage-portrait"
+          :src="portraitUrl"
+          :alt="activeRole?.name || $t('companion.defaultName')"
+          v-on="{ error: portraitImage?.onError }"
+        />
         <span class="role-stage-corner is-tl" aria-hidden="true"></span>
         <span class="role-stage-corner is-tr" aria-hidden="true"></span>
         <span class="role-stage-corner is-bl" aria-hidden="true"></span>
@@ -414,13 +436,15 @@ import { useUserStore } from '@/stores/user'
 import { useSettingsStore } from '@/stores/settings'
 import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import { assetRequest } from '@/utils/assetRequest'
+import { usePortraitImages } from '@/composables/usePortraitImages'
 import RoleDossier from '@/components/companion/RoleDossier.vue'
 import CompanionContextNote from '@/components/companion/CompanionContextNote.vue'
 import RoleSkillsPanel from '@/components/companion/RoleSkillsPanel.vue'
 import MindOrbit from '@/components/companion/MindOrbit.vue'
 import ModelSettingsPanel from '@/components/companion/ModelSettingsPanel.vue'
 import TavernBusy from '@/components/companion/TavernBusy.vue'
-import { mountTavernStage, mountTavernMini } from '@/components/companion/tavernStage'
+import { mountTavernStage, mountTavernMini, characterModelSource } from '@/components/companion/tavernStage'
+import { characterPortrait } from '@/components/companion/rolePortrait'
 import { stageReplyMeta, interruptedStageReply } from '@/components/companion/tavernEvents'
 import { TAVERN_SCENES, findScene, readSceneKey, writeSceneKey } from '@/components/companion/tavernScenes'
 // Narration — （…）, (…) or *…* — is set apart from what is said aloud. The role
@@ -623,6 +647,17 @@ const miniHoloHost = ref(null)
 const orbitRef = ref(null)
 const stageCollapsed = ref(false)
 const actorStatus = ref('none')
+const portraitSource = computed(() => characterModelSource(activeRole.value) ? null : characterPortrait(activeRole.value))
+const portraitImages = usePortraitImages({
+  getSources: () => portraitSource.value ? [portraitSource.value] : [],
+  getIdentity: () => [userStore.currentUser?.id, userStore.token, companionStore.ownerEpoch, activeRoleId.value, companionStore.selectionEpoch],
+  serverBase: SERVER_BASE_URL
+})
+// Object-form v-on captures this image generation's handler. A cached member
+// handler would look up the new portrait when an old image reports a late error.
+const portraitImage = computed(() => portraitImages.value.get(portraitSource.value))
+const portraitUrl = computed(() => portraitImage.value?.url || null)
+const portraitFailed = computed(() => portraitImage.value?.failed || false)
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 let reducedMotion = motionQuery.matches
 const onMotionPreference = (event) => {
@@ -859,8 +894,12 @@ window.addEventListener('resize', onViewport)
 
 let stagesAlive = true
 let stagesGeneration = 0
+// A character wearing a portrait needs no WebGL context: her picture is drawn
+// by the browser. The stage is only mounted for one who has a 3D model, or
+// whose picture failed to load.
+const portraitOnStage = () => !!portraitSource.value && !portraitFailed.value
 function mountStages() {
-  if (!stagesAlive || !stageVisible.value) return
+  if (!stagesAlive || !stageVisible.value || portraitOnStage()) return
   try {
   if (stageHost.value && !stage) {
     stage = mountTavernStage(stageHost.value, {
@@ -905,6 +944,22 @@ function teardownStages() {
 watch(() => [activeRole.value?.id, activeRole.value?.name, activeRole.value?.modelUrl, activeRole.value?.modelType, activeRole.value?.kind], () => {
   stage?.setCharacter(activeRole.value)
   mini?.setCharacter(activeRole.value)
+})
+// Switching between a 3D model and a portrait — or a portrait that failed to
+// load — changes whether the stage is needed at all.
+watch(portraitOnStage, async (wearingPortrait) => {
+  if (!stagesAlive) return
+  const generation = ++stagesGeneration
+  if (wearingPortrait) {
+    teardownStages()
+    return
+  }
+  await nextTick()
+  if (!stagesAlive || generation !== stagesGeneration) return
+  mountStages()
+  stage?.setCharacter(activeRole.value)
+  mini?.setCharacter(activeRole.value)
+  stage?.setScene(sceneKey.value)
 })
 watch(sceneKey, (key) => stage?.setScene(key))
 watch(stageState, (state) => {
@@ -1228,6 +1283,15 @@ function stop() {
   overflow: hidden;
 }
 
+.role-mini-portrait {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
 .role-mini-radar {
   position: absolute;
   inset: -3px;
@@ -1284,31 +1348,65 @@ function stop() {
   flex-shrink: 0;
 }
 
-.role-chat-tools {
-  display: flex;
+.role-chat-tool {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1b1b1e;
+  color: #c4c7c8;
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
   flex-shrink: 0;
-  padding: 12px 16px;
-  background: var(--tg-surface);
-  border-bottom: 1px solid var(--tg-divider);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
-.role-tools-context { flex: 1 1 180px; min-width: 0; }
-.role-tools-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--tg-text-primary); }
-.role-tools-hint, .role-tools-note { font-size: 12px; line-height: 1.5; color: var(--tg-text-secondary); }
-.role-tools-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
-.role-tool-button { min-height: 36px; font-size: 13px; }
-.role-tool-button .material-symbols-outlined { font-size: 18px; margin-right: 5px; }
-.role-tools-buttons :deep(.el-button + .el-button) { margin-left: 0; }
-.role-tools-note { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.role-chat-tool:hover:not(:disabled),
+.role-chat-tool.is-active {
+  background: #2a2a2d;
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
 
-@media (max-width: 480px) {
-  .role-chat-tools { padding: 10px 12px; }
-  .role-tools-context, .role-tools-buttons { flex-basis: 100%; }
-  .role-tool-button { min-height: 44px; }
+.role-chat-tool:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.role-chat-tool:focus-visible {
+  outline: 1px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.role-chat-tool .material-symbols-outlined {
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+.role-tools-note {
+  margin: 0;
+  padding: 6px 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8e9192;
+  background: rgba(14, 14, 17, 0.8);
+  border-bottom: 1px solid rgba(68, 71, 72, 0.3);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .role-chat-tool {
+    padding: 0 7px;
+  }
+
+  .role-chat-tool-label {
+    display: none;
+  }
 }
 
 /* Model capsule: the engine behind this character, plus a way into its
@@ -1513,6 +1611,21 @@ function stop() {
   z-index: 1;
   width: 58%;
   /* The room fades out toward the text beside it instead of ending on an edge. */
+  -webkit-mask-image: linear-gradient(to right, #000 78%, transparent);
+  mask-image: linear-gradient(to right, #000 78%, transparent);
+}
+
+/* Her 2D portrait takes the room's place when no 3D model is on stage, and
+   melts into the panel the same way the room does. */
+.role-stage-portrait {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  width: 58%;
+  object-fit: cover;
+  object-position: center 18%;
   -webkit-mask-image: linear-gradient(to right, #000 78%, transparent);
   mask-image: linear-gradient(to right, #000 78%, transparent);
 }
@@ -1747,7 +1860,8 @@ function stop() {
     display: none;
   }
 
-  .role-stage-canvas {
+  .role-stage-canvas,
+  .role-stage-portrait {
     width: 100%;
     -webkit-mask-image: none;
     mask-image: none;

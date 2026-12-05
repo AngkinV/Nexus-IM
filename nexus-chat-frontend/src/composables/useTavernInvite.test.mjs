@@ -126,7 +126,7 @@ test('only the response role is selected, never another freshly listed guest', a
   await flow.open()
   flow.selectedUrl.value = '/models/a.vrm'
   await flow.confirm()
-  assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm', null])
+  assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm', null, null])
   assert.deepEqual(selected, [[7, 99]])
   assert.equal(notices.success.length, 1)
 })
@@ -154,7 +154,48 @@ test('invitation passes a trimmed custom name and rejects invalid names without 
   flow.name.value = '  Sample  '
   assert.equal(flow.canConfirm.value, true)
   await flow.confirm()
-  assert.deepEqual(posted, [[7, 'rain-fireplace', null, 'Sample']])
+  assert.deepEqual(posted, [[7, 'rain-fireplace', null, 'Sample', null]])
+})
+
+test('declining a 3D model sends none and carries the chosen portrait', async () => {
+  const portrait = { fileName: 'portrait-2.svg', fileUrl: '/portraits/portrait-2.svg' }
+  let payload
+  store.fetchInvitePortraits = async () => [portrait]
+  store.inviteGuest = async (...args) => { payload = args; return { id: 99, kind: 'guest' } }
+  await flow.open()
+  assert.deepEqual(flow.portraits.value, [portrait])
+  flow.selectedUrl.value = 'none'
+  assert.equal(flow.declinesModel.value, true)
+  assert.equal(flow.canConfirm.value, true)
+  // With no portrait chosen the server picks a built-in one by her id.
+  await flow.confirm()
+  assert.deepEqual(payload, [7, 'rain-fireplace', 'none', null, null])
+
+  await flow.open()
+  flow.selectedUrl.value = 'none'
+  flow.selectedPortraitUrl.value = portrait.fileUrl
+  assert.equal(flow.canConfirm.value, true)
+  await flow.confirm()
+  assert.deepEqual(payload, [7, 'rain-fireplace', 'none', null, '/portraits/portrait-2.svg'])
+})
+
+test('a portrait that is not in the list cannot be submitted, and a chosen model carries no portrait', async () => {
+  const portrait = { fileName: 'portrait-2.svg', fileUrl: '/portraits/portrait-2.svg' }
+  let payload
+  store.fetchInvitePortraits = async () => [portrait]
+  store.inviteGuest = async (...args) => { payload = args; return { id: 99, kind: 'guest' } }
+  await flow.open()
+  flow.selectedUrl.value = 'none'
+  flow.selectedPortraitUrl.value = '/portraits/not-listed.svg'
+  assert.equal(flow.canConfirm.value, false)
+  assert.equal(await flow.confirm(), null)
+
+  // Choosing a 3D model again drops the portrait: it only applies without one.
+  flow.selectedUrl.value = '/models/a.vrm'
+  flow.selectedPortraitUrl.value = portrait.fileUrl
+  assert.equal(flow.canConfirm.value, true)
+  await flow.confirm()
+  assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm', null, null])
 })
 
 test('unconfirmed or wrong-kind response does not claim a successful invitation', async () => {

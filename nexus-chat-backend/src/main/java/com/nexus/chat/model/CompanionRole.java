@@ -56,6 +56,14 @@ public class CompanionRole {
     @Column(name = "model_type", length = 20)
     private String modelType;
 
+    /**
+     * The 2D portrait this character wears when she has no 3D model on stage:
+     * a built-in one ("/portraits/x.svg") or one from the account's own library.
+     * Null means no portrait was chosen and a built-in one is picked by id.
+     */
+    @Column(name = "portrait_url", columnDefinition = "TEXT")
+    private String portraitUrl;
+
     @Column(name = "is_active", nullable = false)
     private Boolean active = true;
 
