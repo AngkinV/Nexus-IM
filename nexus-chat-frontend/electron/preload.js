@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getWindowState: () => ipcRenderer.invoke('window:get-state'),
   setMenuLocale: (locale) => ipcRenderer.invoke('app:set-menu-locale', locale),
   onWindowFocus: (handler) => {
+    if (typeof handler !== 'function') return () => {}
     const listener = (_event, focused) => handler(focused)
     ipcRenderer.on('window:focus-changed', listener)
     return () => ipcRenderer.removeListener('window:focus-changed', listener)

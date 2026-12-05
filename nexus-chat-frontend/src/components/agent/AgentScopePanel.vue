@@ -445,7 +445,11 @@ watch(() => agent.sessionId, follow)
   .scope-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .scope-field{grid-template-columns:minmax(0,1fr);gap:4px}
 }
-@media(max-width:480px),(pointer:coarse){
+@media(max-width:768px),(max-width:1024px) and (max-height:480px) and (pointer:coarse){
+  .scope-backdrop{display:block;position:fixed;inset:0;z-index:49;background:rgba(0,0,0,.55)}
+  .scope-panel{position:fixed;left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));top:auto;bottom:max(8px,env(safe-area-inset-bottom,0px));bottom:calc(max(8px,env(safe-area-inset-bottom,0px)) + max(0px,calc(100dvh - var(--app-height,100dvh))));width:auto;max-height:calc(var(--app-height,100vh) - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto;overscroll-behavior:contain}
+}
+@media(max-width:768px),(pointer:coarse){
   .scope-trigger,.scope-btn,.scope-primary,.scope-chip,.scope-link,.scope-item label,.scope-part summary{min-height:44px}
   .scope-trigger{height:44px;border-radius:22px}
   .scope-icon{width:44px;height:44px}

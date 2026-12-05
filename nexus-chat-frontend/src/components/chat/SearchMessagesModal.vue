@@ -41,10 +41,16 @@
                   <span class="sender-name">{{ message.senderName }}</span>
                   <span class="message-time">{{ formatTime(message.createdAt) }}</span>
                 </div>
-                <div class="message-text" v-html="highlightText(message.content)"></div>
+                <div class="message-text">
+                  <template v-for="(part, index) in highlightParts(message.content)" :key="index">
+                    <mark v-if="part.matched">{{ part.text }}</mark>
+                    <template v-else>{{ part.text }}</template>
+                  </template>
+                </div>
               </div>
             </div>
           </div>
+          <el-button v-if="hasMore" :loading="loading" @click="loadMore">{{ t('group.searchMessages') }}</el-button>
         </template>
 
         <!-- Empty State -->
@@ -65,7 +71,9 @@
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { messageAPI } from '@/services/api'
+import { useUserStore } from '@/stores/user'
 import { useI18n } from 'vue-i18n'
 import { useMessageStore } from '@/stores/message'
 import { useSettingsStore } from '@/stores/settings'
@@ -96,6 +104,10 @@ const visible = computed({
 const searchQuery = ref('')
 const searchResults = ref([])
 const loading = ref(false)
+const page = ref(0)
+const hasMore = ref(false)
+let requestRevision = 0
+const userStore = useUserStore()
 let searchTimeout = null
 
 // Reset when dialog opens
@@ -107,6 +119,9 @@ watch(visible, (newVal) => {
 })
 
 const handleSearch = () => {
+  ++requestRevision
+  page.value = 0
+  hasMore.value = false
   // Debounce search
   if (searchTimeout) clearTimeout(searchTimeout)
 
@@ -121,29 +136,43 @@ const handleSearch = () => {
   }, 300)
 }
 
-const performSearch = () => {
-  const query = searchQuery.value.toLowerCase().trim()
-  if (!query) {
-    searchResults.value = []
-    loading.value = false
-    return
-  }
-
-  // Search in local messages
-  const messages = messageStore.getMessages(props.chatId) || []
-  searchResults.value = messages.filter(msg => {
-    if (msg.type !== 'TEXT' && msg.type !== 'text') return false
-    return msg.content?.toLowerCase().includes(query)
-  }).slice(0, 50) // Limit results
-
-  loading.value = false
-}
-
-const highlightText = (text) => {
-  if (!searchQuery.value || !text) return text
+const performSearch = async (append = false) => {
   const query = searchQuery.value.trim()
-  const regex = new RegExp(`(${query})`, 'gi')
-  return text.replace(regex, '<mark>$1</mark>')
+  const revision = ++requestRevision
+  const chatId = props.chatId
+  const session = userStore.captureSession()
+  const current = () => revision === requestRevision && visible.value && chatId === props.chatId && session.revision === userStore.captureSession().revision
+  if (!query) { loading.value = false; return }
+  loading.value = true
+  try {
+    const response = await messageAPI.searchMessages(chatId, query, page.value, 30)
+    if (!current()) return
+    const results = (response.data || []).map(m => ({ ...m, senderName: m.senderNickname, type: m.messageType?.toUpperCase() }))
+    searchResults.value = append ? [...searchResults.value, ...results] : results
+    hasMore.value = results.length === 30
+  } catch {
+    if (current()) hasMore.value = false
+  } finally { if (current()) loading.value = false }
+}
+const loadMore = () => { if (loading.value || !hasMore.value) return; ++page.value; performSearch(true) }
+watch([() => props.chatId, () => userStore.currentUser?.id], () => { ++requestRevision; searchResults.value = []; loading.value = false })
+onBeforeUnmount(() => { ++requestRevision; clearTimeout(searchTimeout) })
+
+const highlightParts = (value) => {
+  // Render text nodes, including historical markup. Never turn a search hit into HTML.
+  const text = String(value ?? '')
+  const query = searchQuery.value.trim()
+  if (!query || !text) return [{ text, matched: false }]
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const parts = []
+  let cursor = 0
+  for (const match of text.matchAll(new RegExp(escaped, 'gi'))) {
+    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index), matched: false })
+    parts.push({ text: match[0], matched: true })
+    cursor = match.index + match[0].length
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), matched: false })
+  return parts.length ? parts : [{ text, matched: false }]
 }
 
 const formatTime = (time) => {
@@ -167,6 +196,9 @@ const handleMessageClick = (message) => {
 }
 
 const handleClose = () => {
+  ++requestRevision
+  clearTimeout(searchTimeout)
+  loading.value = false
   visible.value = false
   searchQuery.value = ''
   searchResults.value = []

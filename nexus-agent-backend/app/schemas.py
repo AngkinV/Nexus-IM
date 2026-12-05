@@ -50,7 +50,13 @@ class ContextMemory(BaseModel):
     memoryError: str = Field(default="",max_length=160)
 
 
+class KnowledgeResult(BaseModel):
+    status: Literal["disabled", "unconfigured", "failed", "ready-empty", "ready-hits"]
+    chunks: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class InputPayload(BaseModel):
+    knowledgeResult: KnowledgeResult | None = None
     contextMemory: ContextMemory | None = None
     text: str
     chatId: int | None = None
@@ -68,17 +74,17 @@ class InputPayload(BaseModel):
 
 
 class Options(BaseModel):
-    maxIterations: int = Field(default=6, ge=1)
-    maxOutputTokens: int | None = Field(default=None, ge=1, strict=True)
+    maxIterations: int = Field(default=6, ge=1, le=32, strict=True)
+    maxOutputTokens: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
 
     @field_validator('maxOutputTokens', mode='before')
     @classmethod
     def automatic_output(cls, value):
         return None if value == 'auto' else value
-    temperature: float = 0.2
+    temperature: float = Field(default=0.2, ge=0, le=2, strict=True, allow_inf_nan=False)
     # Both are opt-in: an ordinary turn runs one assistant and no search.
-    collaborationEnabled: bool = False
-    webSearchEnabled: bool = False
+    collaborationEnabled: bool = Field(default=False, strict=True)
+    webSearchEnabled: bool = Field(default=False, strict=True)
 
 
 RUN_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
@@ -243,6 +249,7 @@ class KnowledgeChunk(BaseModel):
 
 
 class KnowledgeQueryRequest(BaseModel):
+    activeDocIds: list[str] | None = None
     kbId: str
     query: str
     topK: int = 4
@@ -253,6 +260,7 @@ class KnowledgeQueryRequest(BaseModel):
 
 
 class KnowledgeQueryResponse(BaseModel):
+    status: Literal["disabled", "unconfigured", "failed", "ready-empty", "ready-hits"]
     kbId: str
     query: str
     chunks: list[KnowledgeChunk] = Field(default_factory=list)

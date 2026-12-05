@@ -14,7 +14,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,13 +40,23 @@ public class CompanionModelService {
     /** The caller filters the state marker on both the blocking and streaming paths. */
     public ModelReply generateReply(CompanionPromptBuilder.Context ctx, List<CompanionMessage> history,
                                     CompanionModelBinding binding, ModelCredential credential) {
-        return call(binding, credential, CompanionPromptBuilder.messages(ctx, history),
-                temperatureOf(binding), binding == null ? null : binding.getMaxOutputTokens(), timeoutSec, null);
+        return generateProjectedReply(ctx, CompanionPromptBuilder.project(ctx, history, inputBudget(binding)), binding, credential);
     }
 
     public ModelReply streamReply(CompanionPromptBuilder.Context ctx, List<CompanionMessage> history,
                                   CompanionModelBinding binding, ModelCredential credential, Consumer<String> onDelta) {
-        return call(binding, credential, CompanionPromptBuilder.messages(ctx, history),
+        return streamProjectedReply(ctx, CompanionPromptBuilder.project(ctx, history, inputBudget(binding)), binding, credential, onDelta);
+    }
+
+    public ModelReply generateProjectedReply(CompanionPromptBuilder.Context ctx, CompanionPromptBuilder.Projection projection,
+                                              CompanionModelBinding binding, ModelCredential credential) {
+        return call(binding, credential, projection.messages(),
+                temperatureOf(binding), binding == null ? null : binding.getMaxOutputTokens(), timeoutSec, null);
+    }
+
+    public ModelReply streamProjectedReply(CompanionPromptBuilder.Context ctx, CompanionPromptBuilder.Projection projection,
+                                            CompanionModelBinding binding, ModelCredential credential, Consumer<String> onDelta) {
+        return call(binding, credential, projection.messages(),
                 temperatureOf(binding), binding == null ? null : binding.getMaxOutputTokens(), timeoutSec, Objects.requireNonNull(onDelta));
     }
 
@@ -212,20 +221,21 @@ public class CompanionModelService {
         if (!hasKey && !ModelChannels.keyOptional(credential)) return ModelReply.configuration("no_api_key");
         ResolvedProvider channel = new ResolvedProvider(credential.getId(), ModelChannels.adapterName(credential, hasKey),
                 credential.getDisplayName(), base, model, key);
-        List<Map<String, String>> context = new ArrayList<>(messages);
-        int available = (binding.getContextHorizon() == null ? 128_000 : binding.getContextHorizon()) - (maxTokens == null ? 0 : maxTokens);
-        int estimated = context.stream().mapToInt(m -> CompanionService.estimateTokens(m.get("content")) + 8).sum();
-        while (estimated > available && context.size() > 2) {
-            do {
-                estimated -= CompanionService.estimateTokens(context.remove(1).get("content")) + 8;
-            } while (context.size() > 2 && !context.get(1).get("role").equals("user"));
-        }
-        if (estimated > available) return ModelReply.failure("CONTEXT_LENGTH", "Current input and output reserve exceed the requested context budget");
+        // A frozen projection is also the persisted provenance receipt. Never silently
+        // copy or trim it here; history fitting happens before projection publication.
+        long available = (binding.getContextHorizon() == null ? 128_000L : binding.getContextHorizon().longValue()) - (maxTokens == null ? 0L : maxTokens.longValue());
+        if (CompanionPromptBuilder.estimatedInputTokens(messages) > available) return ModelReply.failure("CONTEXT_LENGTH", "Current input and output reserve exceed the requested context budget");
         // Do not catch exceptions from onDelta: unwinding is how a reader releases the stream.
         long owner = credential.getUserId();
-        JsonNode result = onDelta == null ? gateway.complete(owner, channel, context, temperature, maxTokens, timeout)
-                : gateway.stream(owner, channel, context, temperature, maxTokens, timeout, onDelta);
+        JsonNode result = onDelta == null ? gateway.complete(owner, channel, messages, temperature, maxTokens, timeout)
+                : gateway.stream(owner, channel, messages, temperature, maxTokens, timeout, onDelta);
         return ModelReply.from(result);
+    }
+
+    static long inputBudget(CompanionModelBinding binding) {
+        long horizon = binding == null || binding.getContextHorizon() == null ? 128_000L : binding.getContextHorizon().longValue();
+        Integer output = binding == null ? null : binding.getMaxOutputTokens();
+        return horizon - (output == null ? 0L : output.longValue());
     }
 
     static double temperatureOf(CompanionModelBinding binding) {

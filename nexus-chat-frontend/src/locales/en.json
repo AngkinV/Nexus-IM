@@ -1,4 +1,5 @@
 {
+  "historyLoadOlder": "Load older messages",
   "agentScope": {
     "nextSelection": "Next request: local selection and confirmation (not a grant)",
     "title": "Chat reading scope",
@@ -108,6 +109,17 @@
     "sectionLabel": "Navigation"
   },
   "auth": {
+    "recovery": {
+      "title": "Recover account",
+      "help": "Reset your password using your account email. A successful reset ends all sessions; sign in again with the new password.",
+      "unavailable": "Account recovery is unavailable or its policy could not be loaded.",
+      "newPassword": "New password (8–128 characters)",
+      "factorHelp": "If your account has two-step verification enabled, an authenticator code or unused recovery code is required. Otherwise leave this blank.",
+      "reset": "Reset password",
+      "accepted": "Request accepted. If the email is eligible, a recovery code will be sent. This does not confirm email delivery or that an account exists.",
+      "failed": "Recovery was not confirmed. Check the code, password and second factor, or try again later. A new password must differ from the current one.",
+      "success": "Password reset confirmed and all account sessions revoked. Sign in with your new password."
+    },
     "login": "Login",
     "register": "Register",
     "username": "Username",
@@ -263,7 +275,9 @@
     "pingValue": "9ms",
     "cipherLabel": "CIPHER: AES-256-GCM",
     "today": "Today",
-    "composerPlaceholder": "Type a message — Enter to send, Shift + Enter for a new line..."
+    "composerPlaceholder": "Type a message — Enter to send, Shift + Enter for a new line...",
+    "composerActions": "More input options",
+    "mobileComposerPlaceholder": "Message…"
   },
   "settings": {
     "settings": "Settings",

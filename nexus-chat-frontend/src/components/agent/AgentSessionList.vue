@@ -254,5 +254,6 @@ async function onDelete(s) {
 .agent-history button:disabled { cursor: default; opacity: .55; }
 .agent-history input[type='search']::-webkit-search-cancel-button { display: none; }
 .session-scroll { scrollbar-width: thin; }
-@media (pointer: coarse) { .icon-button { min-width: 40px; min-height: 44px; } }
+@media (max-width: 768px), (pointer: coarse) { .icon-button { min-width: 44px; min-height: 44px; } }
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) { .agent-history input { font-size: 16px; } .agent-history button { min-height: 44px; } }
 </style>

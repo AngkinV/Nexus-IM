@@ -66,14 +66,6 @@ public class WebSocketController {
                     : Long.valueOf(payload.get("replyToMessageId").toString());
 
             // Sanitize content to prevent XSS
-            if (content != null) {
-                MessageValidationInterceptor.validateTextContent(content);
-                content = MessageValidationInterceptor.sanitizeContent(content);
-            }
-            if (fileUrl != null) {
-                MessageValidationInterceptor.validateUrl(fileUrl);
-            }
-
             Message.MessageType messageType = messageTypeStr != null
                     ? Message.MessageType.valueOf(messageTypeStr.toLowerCase())
                     : Message.MessageType.text;
@@ -81,38 +73,6 @@ public class WebSocketController {
             // Send message with clientMsgId for deduplication, sequence number is generated inside
             MessageDTO message = messageService.sendMessage(chatId, senderId, content, messageType, fileUrl, clientMsgId, replyToMessageId);
 
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.CHAT_MESSAGE,
-                    message);
-
-            // Send ACK to sender first (sequenceNumber is already set in message from service)
-            WebSocketMessage ackMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.MESSAGE_ACK,
-                    Map.of(
-                            "clientMsgId", clientMsgId != null ? clientMsgId : "",
-                            "serverMsgId", message.getId(),
-                            "chatId", chatId,
-                            "sequenceNumber", message.getSequenceNumber() != null ? message.getSequenceNumber() : 0L));
-            messagingTemplate.convertAndSend(
-                    "/topic/user." + senderId + ".messages", ackMessage);
-
-            // Deliver to each member (unified channel - no more /topic/chat/{id})
-            List<ChatMember> members = chatMemberRepository.findByChatId(chatId);
-            for (ChatMember member : members) {
-                if (!member.getUserId().equals(senderId)) {
-                    if (presenceService.isUserOnline(member.getUserId())) {
-                        // Online: deliver via relay (supports cross-instance)
-                        sendToUserChannel(member.getUserId(), wsMessage);
-                        messageService.markMessageDelivered(message.getId(), member.getUserId());
-                        sendToUserChannel(senderId, new WebSocketMessage(
-                                WebSocketMessage.MessageType.MESSAGE_DELIVERED,
-                                Map.of("messageId", message.getId(), "chatId", chatId, "userId", member.getUserId())));
-                    } else {
-                        // Offline: queue in Redis
-                        redisCacheService.queueOfflineMessage(member.getUserId(), wsMessage);
-                    }
-                }
-            }
         } catch (Exception e) {
             log.error("发送消息失败: chatId={}, senderId={}", chatId, senderId, e);
             if (senderId != null) {
@@ -193,20 +153,21 @@ public class WebSocketController {
                 return;
             }
 
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.MESSAGE_READ,
-                    Map.of("chatId", chatId, "userId", userId, "messageId", messageId != null ? messageId : "all"));
-
-            // Deliver read receipt to chat members via user channel (relay-aware)
-            List<ChatMember> members = chatMemberRepository.findByChatId(chatId);
-            for (ChatMember member : members) {
-                if (!member.getUserId().equals(userId)) {
-                    sendToUserChannel(member.getUserId(), wsMessage);
-                }
+            if (messageId == null) messageService.markChatMessagesAsRead(chatId, userId);
+            else {
+                MessageDTO message = messageService.getMessageForUser(messageId, userId);
+                if (!chatId.equals(message.getChatId())) throw new IllegalArgumentException("Mismatched chat");
+                messageService.markMessageAsRead(messageId, userId);
             }
         } catch (Exception e) {
             log.error("处理消息已读状态失败: chatId={}, userId={}", payload.get("chatId"), payload.get("userId"), e);
         }
+    }
+
+    @MessageMapping("/message.delivered")
+    public void messageDelivered(@Payload Map<String, Object> payload, Principal principal) {
+        Long userId = actingUser(principal, payload.get("userId"));
+        messageService.markMessageDelivered(Long.valueOf(payload.get("messageId").toString()), userId);
     }
 
     /**
@@ -242,23 +203,8 @@ public class WebSocketController {
             request.setIsPrivate(isPrivate);
             request.setMemberIds(memberIds);
 
-            GroupDTO group = groupService.createGroup(userId, request);
-
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.GROUP_CREATED,
-                    group);
-
-            // Notify creator
-            messagingTemplate.convertAndSendToUser(String.valueOf(userId), "/queue/groups", wsMessage);
-
-            // Notify all members
-            if (memberIds != null) {
-                for (Long memberId : memberIds) {
-                    if (!memberId.equals(userId)) {
-                        messagingTemplate.convertAndSendToUser(String.valueOf(memberId), "/queue/groups", wsMessage);
-                    }
-                }
-            }
+            request.setAvatar((String) payload.get("avatar"));
+            groupService.createGroup(userId, request); // committed service publication only
         } catch (Exception e) {
             log.error("创建群组失败: userId={}, name={}", payload.get("userId"), payload.get("name"), e);
             sendError(principal.getName(), "Failed to create group: " + e.getMessage());
@@ -277,16 +223,7 @@ public class WebSocketController {
 
             groupService.addMembers(groupId, adminUserId, List.of(userId));
 
-            UserDTO user = userService.getUserById(userId);
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.GROUP_MEMBER_JOINED,
-                    Map.of("groupId", groupId, "user", user));
-
-            // Broadcast to group members via user channel (relay-aware)
-            List<ChatMember> members = chatMemberRepository.findByChatId(groupId);
-            for (ChatMember member : members) {
-                sendToUserChannel(member.getUserId(), wsMessage);
-            }
+            // GroupService owns the single afterCommit membership notification.
         } catch (Exception e) {
             log.error("加入群组失败: groupId={}, userId={}", payload.get("groupId"), payload.get("userId"), e);
         }
@@ -301,19 +238,7 @@ public class WebSocketController {
             Long groupId = Long.valueOf(payload.get("groupId").toString());
             Long userId = actingUser(principal, payload.get("userId"));
 
-            // Get members before leaving
-            List<ChatMember> members = chatMemberRepository.findByChatId(groupId);
-
-            groupService.leaveGroup(groupId, userId);
-
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.GROUP_MEMBER_LEFT,
-                    Map.of("groupId", groupId, "userId", userId));
-
-            // Notify remaining members via user channel (relay-aware)
-            for (ChatMember member : members) {
-                sendToUserChannel(member.getUserId(), wsMessage);
-            }
+            groupService.leaveGroup(groupId, userId); // single committed service notification
         } catch (Exception e) {
             log.error("离开群组失败: groupId={}, userId={}", payload.get("groupId"), payload.get("userId"), e);
         }
@@ -331,31 +256,12 @@ public class WebSocketController {
             String messageTypeStr = (String) payload.get("messageType");
             String clientMsgId = (String) payload.get("clientMsgId");
 
-            // Sanitize content
-            if (content != null) {
-                content = MessageValidationInterceptor.sanitizeContent(content);
-            }
-
             Message.MessageType messageType = messageTypeStr != null
-                    ? Message.MessageType.valueOf(messageTypeStr)
+                    ? Message.MessageType.valueOf(messageTypeStr.toLowerCase())
                     : Message.MessageType.text;
-
-            // Send message with clientMsgId for deduplication
-            MessageDTO message = messageService.sendMessage(groupId, senderId, content, messageType, null, clientMsgId);
-
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.CHAT_MESSAGE,
-                    message);
-
-            // Deliver to all group members via user channel (relay-aware)
-            List<ChatMember> members = chatMemberRepository.findByChatId(groupId);
-            for (ChatMember member : members) {
-                if (presenceService.isUserOnline(member.getUserId())) {
-                    sendToUserChannel(member.getUserId(), wsMessage);
-                } else {
-                    redisCacheService.queueOfflineMessage(member.getUserId(), wsMessage);
-                }
-            }
+            Long reply = payload.get("replyToMessageId") == null ? null : Long.valueOf(payload.get("replyToMessageId").toString());
+            messageService.sendMessage(groupId, senderId, content, messageType,
+                    (String) payload.get("fileUrl"), clientMsgId, reply); // identical fingerprint and committed publication
         } catch (Exception e) {
             log.error("发送群组消息失败: groupId={}, senderId={}", payload.get("groupId"), payload.get("senderId"), e);
         }

@@ -2,7 +2,7 @@
   <div class="model-picker">
     <div v-if="provider" class="catalog-controls">
       <el-select
-        filterable :teleported="false" :model-value="selected?.id" :disabled="disabled || !models.length"
+        filterable :teleported="isMobile" popper-class="provider-model-options" :model-value="selected?.id" :disabled="disabled || !models.length"
         :aria-label="$t('agent.providers.searchModels')" :placeholder="$t('agent.providers.searchModels')"
         @update:model-value="choose"
       >
@@ -20,7 +20,7 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { modelCatalogNote, useAgentProvidersStore } from '@/stores/agentProviders'
 
@@ -32,6 +32,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 const { t } = useI18n()
 const store = useAgentProvidersStore()
+const isMobile = inject('isMobile', ref(false))
 const provider = computed(() => store.getById(props.providerId))
 const catalog = computed(() => store.getCatalog(props.providerId))
 const models = computed(() => catalog.value?.models || [])

@@ -114,7 +114,9 @@ test('a dialog anchored above the button on a desktop, a bottom sheet at 480px a
   assert.match(narrow, /\.scope-panel\{position:fixed;left:8px;right:8px;bottom:max\(8px,env\(safe-area-inset-bottom\)\);width:auto;max-height:85dvh\}/)
   assert.match(narrow, /\.scope-name\.wide\{display:none\}\.scope-name\.narrow\{display:inline\}/, 'a shorter name, the state stays')
   assert.match(narrow, /\.scope-field\{grid-template-columns:minmax\(0,1fr\)/, 'a date-time field takes the full width of a narrow sheet')
-  assert.match(style, /@media\(max-width:480px\),\(pointer:coarse\)\{\s*\.scope-trigger,\.scope-btn,\.scope-primary,\.scope-chip,\.scope-link,\.scope-item label,\.scope-part summary\{min-height:44px\}/)
+  assert.match(style, /@media\(max-width:768px\),\(pointer:coarse\)\{\s*\.scope-trigger,\.scope-btn,\.scope-primary,\.scope-chip,\.scope-link,\.scope-item label,\.scope-part summary\{min-height:44px\}/, '44px controls cover the whole mobile breakpoint as well as coarse pointers')
+  assert.match(style, /bottom:calc\(max\(8px,env\(safe-area-inset-bottom,0px\)\) \+ max\(0px,calc\(100dvh - var\(--app-height,100dvh\)\)\)\)/, 'the mobile sheet remains bottom-aligned above a contracted visual viewport')
+  assert.match(style, /max-height:calc\(var\(--app-height,100vh\) - 16px/, 'the same actual app height limits the entire sheet')
   assert.match(style, /prefers-reduced-motion:reduce/)
 })
 

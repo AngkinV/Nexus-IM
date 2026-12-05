@@ -156,7 +156,7 @@ class CompanionExchangeTest {
     void firstLineOpensTheEveningAndTheMarkerNeverReachesTheText() {
         modelConfigured();
         role.setGreeting("（她抬起头。）你来了。");
-        when(modelService.generateReply(any(), any(), any(), any())).thenReturn(
+        when(modelService.generateProjectedReply(any(), any(), any(), any())).thenReturn(
                 CompanionModelService.ModelReply.success(
                         "<state>{\"mood\":\"warm\",\"motion\":\"lean_in\",\"doing\":\"把杯子往前推了推\",\"gesture\":\"rest\"}</state>\n坐吧。"));
 
@@ -223,7 +223,7 @@ class CompanionExchangeTest {
         assertEquals(11L, response.getUserMessage().getId());
         assertEquals(12L, response.getRoleMessage().getId());
         assertTrue(saved.isEmpty(), "a retry must not file anything");
-        verify(modelService, never()).generateReply(any(), any(), any(), any());
+        verify(modelService, never()).generateProjectedReply(any(), any(), any(), any());
         verify(growthRepository, never()).save(any());
     }
 
@@ -247,7 +247,7 @@ class CompanionExchangeTest {
                 .thenReturn(Optional.of(user));
         when(messageRepository.findFirstByConversationIdAndIdGreaterThanOrderByIdAsc(50L, 11L))
                 .thenReturn(Optional.empty());
-        when(modelService.generateReply(any(), any(), any(), any()))
+        when(modelService.generateProjectedReply(any(), any(), any(), any()))
                 .thenReturn(CompanionModelService.ModelReply.success("坐吧。"));
 
         CompanionChatResponse response = service.sendMessage(USER, ROLE, "晚上好", null, "c-1");
@@ -267,13 +267,13 @@ class CompanionExchangeTest {
         assertTrue(response.getMemoryIds().isEmpty());
         assertNull(response.getStatus().getMood());
         verify(growthRepository, never()).save(any());
-        verify(modelService, never()).generateReply(any(), any(), any(), any());
+        verify(modelService, never()).generateProjectedReply(any(), any(), any(), any());
     }
 
     @Test
     void aConfiguredStateOnlyReplyLeavesTheUserLineUnanswered() {
         modelConfigured();
-        when(modelService.generateReply(any(), any(), any(), any())).thenReturn(
+        when(modelService.generateProjectedReply(any(), any(), any(), any())).thenReturn(
                 CompanionModelService.ModelReply.success("<state>{\"mood\":\"warm\"}</state>\n"));
 
         var result = service.sendMessage(USER, ROLE, "你好", null, "retry-this");
@@ -294,9 +294,9 @@ class CompanionExchangeTest {
         var error = rateLimit();
         var failure = new CompanionModelService.ModelReply(null, false, error);
         if (streaming) {
-            when(modelService.streamReply(any(), any(), any(), any(), any())).thenReturn(failure);
+            when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenReturn(failure);
         } else {
-            when(modelService.generateReply(any(), any(), any(), any())).thenReturn(failure);
+            when(modelService.generateProjectedReply(any(), any(), any(), any())).thenReturn(failure);
         }
         var result = streaming
                 ? service.sendMessageStreaming(USER, ROLE, "你好", null, "retry-rate", piece -> fail("invented delta"), null)
@@ -320,12 +320,12 @@ class CompanionExchangeTest {
         var error = rateLimit();
         var failure = new CompanionModelService.ModelReply(raw, true, error);
         if (streaming) {
-            when(modelService.streamReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
                 inv.<Consumer<String>>getArgument(4).accept(raw);
                 return failure;
             });
         } else {
-            when(modelService.generateReply(any(), any(), any(), any())).thenReturn(failure);
+            when(modelService.generateProjectedReply(any(), any(), any(), any())).thenReturn(failure);
         }
         var seen = new StringBuilder();
         var result = streaming
@@ -365,13 +365,14 @@ class CompanionExchangeTest {
         var success = CompanionModelService.ModelReply.success("完整的一句。");
         List<List<String>> shownToModel = new ArrayList<>();
         org.mockito.stubbing.Answer<CompanionModelService.ModelReply> model = inv -> {
-            shownToModel.add(inv.<List<CompanionMessage>>getArgument(1).stream().map(CompanionMessage::getContent).toList());
+            shownToModel.add(inv.<CompanionPromptBuilder.Projection>getArgument(1).messages().stream()
+                    .filter(m -> !"system".equals(m.get("role"))).map(m -> m.get("content")).toList());
             boolean first = shownToModel.size() == 1;
             if (streaming) inv.<Consumer<String>>getArgument(4).accept(first ? fragment : success.content());
             return first ? failure : success;
         };
-        when(modelService.streamReply(any(), any(), any(), any(), any())).thenAnswer(model);
-        when(modelService.generateReply(any(), any(), any(), any())).thenAnswer(model);
+        when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(model);
+        when(modelService.generateProjectedReply(any(), any(), any(), any())).thenAnswer(model);
 
         CompanionChatResponse cutShort = streaming
                 ? service.sendMessageStreaming(USER, ROLE, "你好", null, "c-9", piece -> {}, null)
@@ -415,6 +416,83 @@ class CompanionExchangeTest {
         assertEquals(retry.getRoleMessage().getId(), replay.getRoleMessage().getId());
         assertEquals(2, shownToModel.size());
         assertEquals(2, saved.size());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void receiptUsesTheExactProjectionNotAllHistory(boolean streaming) {
+        modelConfigured();
+        CompanionMessage user = syntheticTurn(11L, CompanionMessage.SenderType.user, "用户事实：喜欢茶", false);
+        CompanionMessage assistant = syntheticTurn(12L, CompanionMessage.SenderType.role, "角色猜测：你喜欢咖啡", false);
+        CompanionMessage fallback = syntheticTurn(13L, CompanionMessage.SenderType.role, "合成兜底", true);
+        CompanionMessage empty = syntheticTurn(14L, CompanionMessage.SenderType.role, "  ", false);
+        when(messageRepository.findBySessionIdOrderByIdDesc(eq(900L), any()))
+                .thenReturn(List.of(empty, fallback, assistant, user));
+        org.mockito.stubbing.Answer<CompanionModelService.ModelReply> answer = inv -> {
+            var projection = inv.<CompanionPromptBuilder.Projection>getArgument(1);
+            assertEquals(List.of(11L, 12L), projection.rawMessageIds());
+            assertEquals(List.of("system", "user", "assistant"), projection.messages().stream().map(m -> m.get("role")).toList());
+            assertEquals("角色猜测：你喜欢咖啡", projection.messages().get(2).get("content"));
+            assertThrows(UnsupportedOperationException.class, () -> projection.messages().clear());
+            if (streaming) inv.<Consumer<String>>getArgument(4).accept("嗯。");
+            return CompanionModelService.ModelReply.success("嗯。");
+        };
+        when(modelService.generateProjectedReply(any(), any(), any(), any())).thenAnswer(answer);
+        when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(answer);
+        List<JsonNode> contextReceipts = new ArrayList<>();
+        var result = streaming ? service.sendMessageStreaming(USER, ROLE, "新消息", null, "projection", piece -> {},
+                (event, payload) -> { if ("context".equals(event)) contextReceipts.add((JsonNode)((Map<?, ?>)payload).get("contextReceipt")); })
+                : service.sendMessage(USER, ROLE, "新消息", null, "projection");
+        assertEquals("[11,12]", result.getContextReceipt().path("memoryContext").path("rawMessageIds").toString());
+        assertEquals(result.getContextReceipt(), com.nexus.chat.service.skills.CompanionSkillRuntime.receiptNode(saved.get(saved.size()-1).getContextReceipt()));
+        if (streaming) assertEquals(List.of(result.getContextReceipt()), contextReceipts);
+    }
+
+    private static CompanionMessage syntheticTurn(long id, CompanionMessage.SenderType sender, String text, boolean fallback) {
+        var turn = new CompanionMessage();
+        turn.setId(id); turn.setSenderType(sender); turn.setContent(text); turn.setFallback(fallback);
+        return turn;
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void utilityAssemblyAndModelCallHoldTheSameForgetGuardAndReleaseOnFailure(boolean voice) {
+        modelConfigured();
+        var guard = new CompanionConversationGuard();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "memoryWriteGuard", guard);
+        // A competing ordinary reply/forget lease blocks BEFORE utility history assembly.
+        try (var lease = guard.acquire(USER, ROLE)) {
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> {
+                if (voice) service.generateInnerVoice(USER, ROLE); else service.testModelChannel(USER, ROLE);
+            });
+        }
+        verifyNoInteractions(modelService);
+        org.mockito.stubbing.Answer<CompanionModelService.ModelReply> competingForget = inv -> {
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> guard.acquire(USER, ROLE));
+            // A different role is outside this lease's scope.
+            try (var other = guard.acquire(USER, ROLE + 1)) { }
+            throw new IllegalStateException("synthetic provider failure");
+        };
+        when(modelService.generateInnerVoice(any(), any(), any(), any(), any(), any())).thenAnswer(competingForget);
+        when(modelService.probe(any(), any(), any(), any())).thenAnswer(competingForget);
+        assertThrows(IllegalStateException.class, () -> {
+            if (voice) service.generateInnerVoice(USER, ROLE); else service.testModelChannel(USER, ROLE);
+        });
+        try (var afterFailure = guard.acquire(USER, ROLE)) { }
+    }
+
+    @Test
+    void innerVoiceWithoutAnActiveSessionCannotResurrectPreBarrierRawTurns() {
+        modelConfigured();
+        when(sessionRepository.forgetBarrier(USER, ROLE)).thenReturn(12L);
+        var old = syntheticTurn(11L, CompanionMessage.SenderType.user, "已遗忘的合成茶事实", false);
+        var fresh = syntheticTurn(13L, CompanionMessage.SenderType.user, "新事实：回复简短", false);
+        when(messageRepository.findByConversationIdOrderByCreatedAtDesc(eq(50L), any())).thenReturn(List.of(fresh, old));
+        when(modelService.generateInnerVoice(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            assertEquals(List.of(fresh), inv.<List<CompanionMessage>>getArgument(1));
+            return CompanionModelService.ModelReply.success("（我听着。）");
+        });
+        assertTrue(service.generateInnerVoice(USER, ROLE).isGenerated());
     }
 
     private static JsonNode rateLimit() {
@@ -468,7 +546,7 @@ class CompanionExchangeTest {
         existing.setSummaryAuthored(true);
         when(statusRepository.findByUserIdAndRoleId(USER, ROLE)).thenReturn(Optional.of(existing));
         String marker = body == null ? "" : "<state>" + body + "</state>\n";
-        when(modelService.generateReply(any(), any(), any(), any()))
+        when(modelService.generateProjectedReply(any(), any(), any(), any()))
                 .thenReturn(CompanionModelService.ModelReply.success(marker + "嗯。"));
 
         CompanionStatusDTO status = service.sendMessage(USER, ROLE, "你好", null, "state-update").getStatus();
@@ -500,13 +578,13 @@ class CompanionExchangeTest {
         growth.setTrust(75);
         growth.setCoGrowth(1);
         when(growthRepository.findByUserIdAndRoleId(USER, ROLE)).thenReturn(Optional.of(growth));
-        when(modelService.generateReply(any(), any(), any(), any()))
+        when(modelService.generateProjectedReply(any(), any(), any(), any()))
                 .thenReturn(CompanionModelService.ModelReply.success("坐吧。"));
 
         CompanionChatResponse response = service.sendMessage(USER, ROLE, "晚上好", "empty-bar", "c-3");
 
         ArgumentCaptor<CompanionPromptBuilder.Context> ctx = ArgumentCaptor.forClass(CompanionPromptBuilder.Context.class);
-        verify(modelService).generateReply(ctx.capture(), any(), any(), any());
+        verify(modelService).generateProjectedReply(ctx.capture(), any(), any(), any());
         assertEquals(List.of("对方怕冷", "上次聊到了雪原"), ctx.getValue().memories(), "confirmed first");
         assertEquals(60, ctx.getValue().intimacy());
         assertEquals("empty-bar", ctx.getValue().sceneKey());
@@ -521,7 +599,7 @@ class CompanionExchangeTest {
     void streamingDeliversTextWithoutTheMarkerAndStateAsAnEvent() {
         modelConfigured();
         String raw = "<state>{\"mood\":\"shy\",\"motion\":\"look_away\",\"gesture\":\"cover\"}</state>\n（她别开视线。）嗯。";
-        when(modelService.streamReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             Consumer<String> onDelta = inv.getArgument(4);
             for (int i = 0; i < raw.length(); i += 3) onDelta.accept(raw.substring(i, Math.min(raw.length(), i + 3)));
             return CompanionModelService.ModelReply.success(raw);
@@ -558,7 +636,7 @@ class CompanionExchangeTest {
     @Test
     void aReaderWhoLeavesStopsTheModelAndKeepsWhatWasWritten() {
         modelConfigured();
-        when(modelService.streamReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             Consumer<String> onDelta = inv.getArgument(4);
             onDelta.accept("第一句。");
             onDelta.accept("第二句。");
@@ -583,7 +661,7 @@ class CompanionExchangeTest {
     @Test
     void abortBeforeVisibleTextLeavesTheOriginalLineUnanswered() {
         modelConfigured();
-        when(modelService.streamReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(modelService.streamProjectedReply(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             inv.<Consumer<String>>getArgument(4).accept("<state>{\"mood\":\"warm\"}</state>你好");
             return fail("reader should have aborted");
         });

@@ -1,4 +1,5 @@
 {
+  "historyLoadOlder": "加载更早消息",
   "agentScope": {
     "nextSelection": "下一请求：本地选择与确认（不构成授权）",
     "title": "聊天读取范围",
@@ -108,6 +109,17 @@
     "sectionLabel": "导航"
   },
   "auth": {
+    "recovery": {
+      "title": "恢复账号",
+      "help": "通过账号邮箱重置密码。重置成功会结束该账号的所有会话，请使用新密码重新登录。",
+      "unavailable": "当前不可恢复账号，或未能加载恢复策略。",
+      "newPassword": "新密码（8–128 个字符）",
+      "factorHelp": "如果账号已开启二次验证，必须填写验证器验证码或未使用的恢复码；未开启则留空。",
+      "reset": "重置密码",
+      "accepted": "请求已受理。如果邮箱符合恢复条件，将发送恢复验证码；这不代表邮件已送达，也不确认账号是否存在。",
+      "failed": "未确认恢复成功。请检查验证码、密码和二次验证，或稍后重试；新密码不能与当前密码相同。",
+      "success": "已确认密码重置，账号所有会话已撤销。请使用新密码登录。"
+    },
     "login": "登录",
     "register": "注册",
     "username": "用户名",
@@ -263,7 +275,9 @@
     "pingValue": "9ms",
     "cipherLabel": "CIPHER: AES-256-GCM",
     "today": "今天",
-    "composerPlaceholder": "输入消息，Enter 发送，Shift + Enter 换行..."
+    "composerPlaceholder": "输入消息，Enter 发送，Shift + Enter 换行...",
+    "composerActions": "更多输入操作",
+    "mobileComposerPlaceholder": "输入消息…"
   },
   "settings": {
     "settings": "设置",

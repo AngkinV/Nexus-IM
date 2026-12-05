@@ -147,6 +147,8 @@ async def test_ingest_pipeline_writes_chunks_to_chroma(tmp_path: Path):
     )
 
     result = await ing.ingest_document(
+            provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+            embedding_model="synthetic-embedding",
         kb_id="kb_test",
         doc_id="doc_test1",
         file_path=str(fp),
@@ -179,6 +181,8 @@ async def test_ingest_fails_without_embedder(tmp_path: Path, monkeypatch):
 
     with pytest.raises(ing.IngestionError, match="no embedding API key"):
         await ing.ingest_document(
+            provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+            embedding_model="synthetic-embedding",
             kb_id="kb_x", doc_id="doc_x", file_path=str(fp), file_type="txt",
         )
 
@@ -186,6 +190,8 @@ async def test_ingest_fails_without_embedder(tmp_path: Path, monkeypatch):
 async def test_ingest_propagates_loader_error(tmp_path: Path):
     with pytest.raises(ing.IngestionError, match="file not found"):
         await ing.ingest_document(
+            provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+            embedding_model="synthetic-embedding",
             kb_id="kb_x",
             doc_id="doc_missing",
             file_path=str(tmp_path / "missing.txt"),
@@ -193,16 +199,21 @@ async def test_ingest_propagates_loader_error(tmp_path: Path):
         )
 
 
-async def test_delete_document_removes_only_target_doc(tmp_path: Path):
+async def test_delete_document_removes_only_target_doc(tmp_path: Path, monkeypatch):
     # Seed two docs in the same KB, delete one, verify the other survives.
     for did in ("doc_keep", "doc_drop"):
         fp = tmp_path / f"{did}.txt"
         fp.write_text(f"content for {did} " * 30, encoding="utf-8")
         await ing.ingest_document(
+            provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+            embedding_model="synthetic-embedding",
             kb_id="kb_multi", doc_id=did, file_path=str(fp), file_type="txt",
             chunk_size=128, chunk_overlap=16,
         )
 
+    def unavailable_embedding(**kwargs):
+        pytest.fail("vector deletion must not resolve embedding configuration")
+    monkeypatch.setattr(ing, "get_embeddings", unavailable_embedding)
     deleted = await ing.delete_document(kb_id="kb_multi", doc_id="doc_drop")
     assert deleted >= 1
 
@@ -223,6 +234,8 @@ async def test_delete_whole_kb_clears_all_its_docs(tmp_path: Path):
         fp = tmp_path / f"{did}.txt"
         fp.write_text(f"alpha {did} beta " * 20, encoding="utf-8")
         await ing.ingest_document(
+            provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+            embedding_model="synthetic-embedding",
             kb_id="kb_wipe", doc_id=f"doc_{did}", file_path=str(fp), file_type="txt",
             chunk_size=128, chunk_overlap=16,
         )

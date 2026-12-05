@@ -44,6 +44,9 @@ public class SyncController {
     private final ContactRepository contactRepository;
     private final UserRepository userRepository;
     private final PresenceService presenceService;
+    private final com.nexus.chat.service.ContactService contactService;
+    private final com.nexus.chat.service.MessageService messageService;
+    private final com.nexus.chat.service.ChatService chatService;
 
     /**
      * GET /api/sync/delta?since={ISO timestamp}&types=messages,chats,contacts
@@ -53,88 +56,48 @@ public class SyncController {
     @GetMapping("/delta")
     public ResponseEntity<SyncResponseDTO> getDelta(
             @RequestParam(required = false) String since,
-            @RequestParam(defaultValue = "messages,chats,contacts") String types) {
-
-        // Extract userId from JWT-authenticated SecurityContext
+            @RequestParam(defaultValue = "messages,chats,contacts") String types,
+            @RequestParam(defaultValue = "0") long afterRevision,
+            @RequestParam(defaultValue = "0") long afterId,
+            @RequestParam(required = false) Long upperRevision,
+            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(defaultValue = "") String knownChatIds) {
         Long userId = getAuthenticatedUserId();
-        if (userId == null) {
-            return ResponseEntity.status(401).build();
-        }
-
-        SyncResponseDTO response = new SyncResponseDTO();
-        Set<String> typeSet = new HashSet<>(Arrays.asList(types.split(",")));
-
-        // Parse since timestamp
-        LocalDateTime sinceTime = null;
-        if (since != null && !since.isEmpty()) {
-            try {
-                sinceTime = LocalDateTime.parse(since.replace("Z", "").replace("+00:00", ""));
-            } catch (DateTimeParseException e) {
-                log.warn("[Sync] Invalid since timestamp: {}", since);
-                return ResponseEntity.badRequest().build();
+        if (userId == null) return ResponseEntity.status(401).build();
+        try {
+            if (since != null && !since.isBlank()) LocalDateTime.parse(since.replace("Z", "").replace("+00:00", ""));
+            Set<Long> known = new HashSet<>();
+            if (!knownChatIds.isBlank()) for (String id : knownChatIds.split(",")) known.add(Long.parseLong(id.trim()));
+            var delta = messageService.getBoundedDelta(userId, afterRevision, afterId, upperRevision, limit);
+            Set<String> requested = new HashSet<>(Arrays.asList(types.split(",")));
+            SyncResponseDTO response = new SyncResponseDTO();
+            response.setMessages(delta.messages()); // cursor always describes this exact message page
+            List<ChatDTO> chatSnapshots = requested.contains("chats") ? chatService.getUserChats(userId) : List.of();
+            for (ChatDTO chat : chatSnapshots) {
+                if (chat.getLastMessage() != null) {
+                    chat.setLastMessage(messageService.getMessageForUser(chat.getLastMessage().getId(), userId));
+                }
             }
+            response.setChats(chatSnapshots);
+            response.setContacts(requested.contains("contacts") ? contactService.getContactsDetailed(userId) : List.of());
+            response.setUpperRevision(delta.upperRevision());
+            response.setNextRevision(delta.nextRevision());
+            response.setNextId(delta.nextId());
+            response.setHasMore(delta.hasMore());
+            response.setRevision(delta.hasMore() ? null : delta.upperRevision());
+            response.setCursorReliable(since == null || since.isBlank());
+            response.setAuthoritativeChatIds(delta.chatIds());
+            response.setBootstrapChatIds(delta.chatIds().stream().filter(id -> !known.contains(id)).toList());
+            response.setRemovedChatIds(known.stream().filter(id -> !delta.chatIds().contains(id)).sorted().toList());
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
         }
+    }
 
-        // Get user's chat IDs
-        List<ChatMember> memberships = chatMemberRepository.findByUserId(userId);
-        List<Long> chatIds = memberships.stream()
-                .map(ChatMember::getChatId)
-                .collect(Collectors.toList());
-
-        // Delta messages
-        if (typeSet.contains("messages") && sinceTime != null && !chatIds.isEmpty()) {
-            List<Message> deltaMessages = messageRepository.findByChatIdInAndCreatedAtAfter(chatIds, sinceTime);
-            response.setMessages(deltaMessages.stream()
-                    .map(this::toMessageDTO)
-                    .collect(Collectors.toList()));
-        } else {
-            response.setMessages(Collections.emptyList());
-        }
-
-        // Delta chats (chats with new messages since last sync)
-        if (typeSet.contains("chats") && sinceTime != null) {
-            List<Chat> deltaChats = chatRepository.findByUserIdAndLastMessageAtAfter(userId, sinceTime);
-            if (!deltaChats.isEmpty()) {
-                response.setChats(deltaChats.stream()
-                        .map(chat -> toChatDTO(chat, userId))
-                        .collect(Collectors.toList()));
-            } else {
-                response.setChats(Collections.emptyList());
-            }
-        } else {
-            response.setChats(Collections.emptyList());
-        }
-
-        // Delta contacts
-        if (typeSet.contains("contacts")) {
-            List<Contact> userContacts = contactRepository.findByUserId(userId);
-            List<Long> contactUserIds = userContacts.stream()
-                    .map(Contact::getContactUserId)
-                    .collect(Collectors.toList());
-
-            if (!contactUserIds.isEmpty()) {
-                List<User> contactUsers = userRepository.findAllByIdIn(contactUserIds);
-                Map<Long, User> userMap = contactUsers.stream()
-                        .collect(Collectors.toMap(User::getId, u -> u));
-
-                response.setContacts(userContacts.stream()
-                        .map(c -> toContactDTO(c, userMap.get(c.getContactUserId())))
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toList()));
-            } else {
-                response.setContacts(Collections.emptyList());
-            }
-        } else {
-            response.setContacts(Collections.emptyList());
-        }
-
-        log.info("[Sync] Delta for user {}: {} messages, {} chats, {} contacts",
-                userId,
-                response.getMessages().size(),
-                response.getChats().size(),
-                response.getContacts().size());
-
-        return ResponseEntity.ok(response);
+    // Source-compatible entry for older callers; timestamp remains explicitly unreliable.
+    public ResponseEntity<SyncResponseDTO> getDelta(String since, String types) {
+        return getDelta(since, types, 0, 0, null, 100, "");
     }
 
     private Long getAuthenticatedUserId() {
@@ -160,20 +123,6 @@ public class SyncController {
         dto.setCreatedAt(msg.getCreatedAt());
         dto.setSequenceNumber(msg.getSequenceNumber());
         dto.setClientMsgId(msg.getClientMessageId());
-        return dto;
-    }
-
-    private ContactDTO toContactDTO(Contact contact, User user) {
-        if (user == null) return null;
-        ContactDTO dto = new ContactDTO();
-        dto.setId(contact.getId());
-        dto.setUserId(user.getId());
-        dto.setUsername(user.getUsername());
-        dto.setNickname(user.getNickname());
-        dto.setEmail(user.getEmail());
-        dto.setPhone(user.getPhone());
-        dto.setAvatarUrl(user.getAvatarUrl());
-        dto.setAddedAt(contact.getCreatedAt());
         return dto;
     }
 

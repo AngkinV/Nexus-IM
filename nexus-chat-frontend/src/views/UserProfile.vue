@@ -5,7 +5,7 @@
 
     <div class="profile-container animate-fade-in" v-loading="loading">
       <!-- Back button -->
-      <el-button class="back-btn glass-btn" circle @click="goBack">
+      <el-button class="back-btn glass-btn" circle :aria-label="$t('common.back')" @click="goBack">
         <el-icon><ArrowLeft /></el-icon>
       </el-button>
 
@@ -350,7 +350,9 @@ onMounted(() => {
 <style scoped>
 /* Page container */
 .user-profile-page {
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   background: var(--tg-background);
   overflow-y: auto;
 }
@@ -676,6 +678,45 @@ onMounted(() => {
 }
 
 /* Responsive */
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .user-profile-page {
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .drag-region {
+    display: none;
+  }
+
+  .back-btn {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    width: 44px;
+    height: 44px;
+  }
+
+  .action-buttons {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .action-btn {
+    min-height: 44px;
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detail-content {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
 @media (max-width: 640px) {
   .profile-container {
     padding: 40px 16px 24px;

@@ -30,6 +30,9 @@ from pydantic import BaseModel, ValidationError
 
 from .artifacts import ArtifactError, extract_artifacts
 from .checkpoint import open_run_store, thread_id_for
+from .efficiency.budgets import BudgetLimits
+from .efficiency.context import ContextBudget
+from .efficiency.results import BudgetLimited
 from .collaboration import run_collaboration
 from .config import SUPPORTED_ENGINE, get_settings
 from .knowledge.qa import build_kb_context
@@ -179,6 +182,7 @@ class _RunContext:
     span_context: Any
     store: Any = None
     attempt_id: str = ""
+    budget_policy: dict[str, Any] | None = None
     # Tools offered to the model, read once per execution of the run.
     tool_schemas: list[dict[str, Any]] | None = None
     # When this run started, so every public event can say how far into it it happened.
@@ -232,21 +236,63 @@ class _MeteredClient:
     before sending) is not a model call.
     """
     runtime_metered = True
-    def __init__(self, client, store, thread_id, stats):
+    def __init__(self, client, store, thread_id, stats, *, policy=None):
         self.client, self.store, self.thread_id, self.stats = client, store, thread_id, stats
+        limits = BudgetLimits()
+        self.policy = policy or {
+            "calls": limits.max_model_calls, "output": limits.output_reserve_tokens,
+            "context": limits.context_total_tokens,
+            "deadline": time.time() + limits.run_timeout_seconds,
+        }
+        # Bound live streams, but serialize only durable dispatch allocation.
+        # Holding a single lock over a stream deadlocks gated analyst joins.
+        self._slot = asyncio.Semaphore(3)
+        self._dispatch_lock = asyncio.Lock()
 
-    async def complete(self, *args, **kwargs):
+    async def complete(self, messages, **kwargs):
+        remaining = self.policy["deadline"] - time.time()
+        if remaining <= 0:
+            raise BudgetLimited("run-deadline")
+        configured = kwargs.get("timeout_sec", get_settings().model_timeout_sec)
+        async with asyncio.timeout(min(configured, remaining)):
+            async with self._slot:
+                remaining = self.policy["deadline"] - time.time()
+                if remaining <= 0:
+                    raise BudgetLimited("run-deadline")
+                kwargs["timeout_sec"] = min(configured, remaining)
+                async with contextlib.aclosing(self._complete(messages, **kwargs)) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
+
+    async def _complete(self, messages, **kwargs):
         start_event = kwargs.pop("_runtime_start", None)
+        output = min(kwargs.get("max_tokens") or self.policy["output"], self.policy["output"])
+        prepared = ContextBudget(self.policy["context"], self.policy["output"]).fit(
+            messages, kwargs.get("tools") or (), max_output_tokens=output)
+        kwargs["max_tokens"] = output
+        kwargs["tools"] = list(prepared.tools)
+        # An unavailable catalog means an explicit empty tool set, not provider defaults.
+        messages = list(prepared.messages)
         call_id = None
         usage = None
 
         async def dispatched():
             nonlocal call_id
             if call_id is not None:
-                return
-            self.stats["modelCalls"] += 1
-            call_id = str(self.stats["modelCalls"])
-            await self.store.commit(self.thread_id, "model_attempt", call_id, "v1", {})
+                raise BudgetLimited("duplicate-model-dispatch")
+            analyst = bool(start_event and start_event[1].get("agentId") in ("code", "doc", "arch"))
+            ceiling = self.policy["calls"] - int(analyst)  # keep one actual call for synthesis
+            if time.time() >= self.policy["deadline"]:
+                raise BudgetLimited("run-deadline")
+            async with self._dispatch_lock:
+                if self.stats["modelCalls"] >= ceiling:
+                    raise BudgetLimited("model-call-limit")
+                call_id = str(self.stats["modelCalls"] + 1)
+                # Persist BEFORE transport; unknown attempts retain their budget on resume.
+                await self.store.commit(self.thread_id, "model_attempt", call_id, "v1", {})
+                self.stats["modelCalls"] += 1
+            if time.time() >= self.policy["deadline"]:
+                raise BudgetLimited("run-deadline")
 
         # The step is announced before anything it produces. The stream is opened and read by
         # this task alone: the SDKs' timeouts and connection scopes belong to the task that opened it.
@@ -258,7 +304,7 @@ class _MeteredClient:
         if start_event:
             await start_event[0]("stage", start_event[1])
         try:
-            async with contextlib.aclosing(self.client.complete(*args, **kwargs)) as chunks:
+            async with contextlib.aclosing(self.client.complete(messages, **kwargs)) as chunks:
                 async for chunk in chunks:
                     if chunk.kind == "usage" and chunk.usage is not None:
                         usage = chunk.usage
@@ -420,27 +466,24 @@ async def _prepare_context(state: AgentState, ctx: _RunContext) -> dict[str, Any
                 log.exception("memory rag retrieve failed; degrading to short-term only")
             span.set_attribute("nexus.rag.hits", len(relevant_history))
 
-    # Module B: knowledge-base retrieval. Only runs when the chat request
-    # bound this turn to a specific kbId; userId is forwarded as a
-    # second-line guardrail so a forged kbId from another tenant returns
-    # zero hits even if it slipped past the Java ownership check.
+    # Java performs the dedicated signed KB query with account embedding credentials.
+    # Chat credentials must never reach the embedding endpoint.
     kb_context = ""
     kb_chunks: int | None = None
+    kb_status = "unconfigured"
     linked_kb_id = request.session.linkedKbId
-    if settings.knowledge_rag_enabled and linked_kb_id and request.input.text:
-        with tracer.start_as_current_span("rag.retrieve", attributes={"nexus.rag.kind": "knowledge"}) as span:
-            try:
-                chunks = await knowledge_rag.retrieve(
-                    kb_id=linked_kb_id,
-                    query=request.input.text,
-                    user_id=user_id,
-                    provider=ctx.provider,
-                )
-                kb_context = build_kb_context(chunks)
-                kb_chunks = len(chunks)
-            except Exception:
-                log.exception("knowledge rag retrieve failed; degrading without kb context")
-            span.set_attribute("nexus.rag.hits", kb_chunks or 0)
+    if linked_kb_id:
+        result = request.input.knowledgeResult
+        kb_status = "disabled" if not settings.knowledge_rag_enabled else (result.status if result else "unconfigured")
+        if kb_status in {"ready-empty", "ready-hits"}:
+            from langchain_core.documents import Document
+            chunks = [(Document(page_content=c.get("text", ""), metadata=c.get("metadata") or {}), c.get("score"))
+                      for c in (result.chunks if result else [])]
+            kb_chunks = len(chunks)
+            kb_status = "ready-hits" if chunks else "ready-empty"
+            kb_context = build_kb_context(chunks)
+        else:
+            kb_context = f"Knowledge retrieval status: {kb_status}. No knowledge-base material was used. Disclose this limitation; do not claim the knowledge base has no matches."
 
     # Uploaded files for this turn: the model reads their text, and the client can cite
     # each one back as A1, A2… in the order they were attached.
@@ -477,7 +520,8 @@ async def _prepare_context(state: AgentState, ctx: _RunContext) -> dict[str, Any
     if linked_kb_id:
         # chunks is None when retrieval was skipped or failed and the turn degraded.
         await ctx.outbox.emit("stage", {"phase": "knowledge", "kbId": linked_kb_id, "chunks": kb_chunks,
-                                        "status": "skipped" if kb_chunks is None else "done"})
+                                        "status": "done" if kb_status.startswith("ready-") else ("error" if kb_status == "failed" else "skipped"),
+                                        "retrievalStatus": kb_status})
     if attachments:
         await ctx.outbox.emit("stage", {"phase": "attachments", "status": "done", "count": len(attachments)})
     if sources:
@@ -490,7 +534,8 @@ async def _prepare_context(state: AgentState, ctx: _RunContext) -> dict[str, Any
 
 async def _tool_service_failed(ctx: _RunContext, exc: Exception) -> _RunFailed:
     log.warning("tool service failed for run %s: %s", ctx.run_id, exc)
-    await ctx.outbox.emit("error", {"code": "AGENT_TOOL_50301", "message": str(exc)[:200]})
+    await ctx.outbox.emit("error", {"code": "AGENT_TOOL_50301",
+        "message": str(exc)[:200] + "; Managed MCP execution authority is not configured"})
     return _RunFailed("error")
 
 
@@ -498,12 +543,23 @@ async def _offered_tools(ctx: _RunContext, required: str | None) -> list[dict[st
     """The tools to offer the model. A turn that does not depend on a tool goes on without them."""
     if ctx.tool_schemas is None:
         try:
-            ctx.tool_schemas = await ctx.tools.schemas()
+            remaining = ctx.budget_policy["deadline"] - time.time() if ctx.budget_policy else 0
+            if remaining <= 0:
+                raise _RunFailed("limited")
+            async with asyncio.timeout(min(get_settings().tool_timeout_sec, remaining)):
+                ctx.tool_schemas = await ctx.tools.schemas()
+            await ctx.outbox.emit("stage", {
+                "phase": "tools", "status": "unavailable", "component": "managed-mcp",
+                "message": "Managed MCP execution authority is not configured"})
+        except TimeoutError as exc:
+            raise _RunFailed("timeout") from exc
         except ToolTransportError as exc:
             if required:
                 raise await _tool_service_failed(ctx, exc) from exc
             log.warning("tools unavailable for run %s: %s", ctx.run_id, exc)
-            await ctx.outbox.emit("stage", {"phase": "tools", "status": "unavailable", "message": str(exc)[:200]})
+            await ctx.outbox.emit("stage", {"phase": "tools", "status": "unavailable",
+                "component": "nexus-and-managed-mcp",
+                "message": str(exc)[:200] + "; Managed MCP execution authority is not configured"})
             ctx.tool_schemas = []
     if required and required not in {schema["function"]["name"] for schema in ctx.tool_schemas}:
         raise await _tool_service_failed(ctx, ToolTransportError(f"required tool {required} is not available"))
@@ -587,6 +643,12 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
                         # A later clean finish cannot erase failure; keep timeout specific.
                         if finish_reason not in ("error", "timeout") or chunk.finish_reason == "timeout":
                             finish_reason = chunk.finish_reason or "stop"
+        except BudgetLimited as exc:
+            finish_reason = "limited"
+            await emit("error", {"code": "AGENT_BUDGET_LIMIT", "message": str(exc)})
+        except TimeoutError:
+            finish_reason = "timeout"
+            await emit("error", {"code": "AGENT_MODEL_50202", "message": "model deadline exceeded"})
         except _ConsumerStalled:
             raise
         except Exception as exc:
@@ -716,9 +778,22 @@ async def _run_tool(ctx: _RunContext, call: dict[str, Any], producer: str) -> tu
             raise ToolTransportError("the tool call is held by another execution")
     with tracer.start_as_current_span("tool.call", attributes={"gen_ai.tool.name": name}) as span:
         try:
-            if ctx.store:
-                await ctx.store.commit(ctx.run_id, "tool_attempt", uuid.uuid4().hex, fingerprint, {})
-            payload, latency = await ctx.tools.execute(name, call["arguments"], call_id=call["id"])
+            remaining = (ctx.budget_policy["deadline"] - time.time()
+                         if ctx.budget_policy is not None else 0)
+            if remaining <= 0:
+                raise BudgetLimited("run-deadline")
+            async with asyncio.timeout(min(get_settings().tool_timeout_sec, remaining)):
+                if ctx.store:
+                    await ctx.store.commit(ctx.run_id, "tool_attempt", uuid.uuid4().hex, fingerprint, {})
+                if time.time() >= ctx.budget_policy["deadline"]:
+                    raise BudgetLimited("run-deadline")
+                payload, latency = await ctx.tools.execute(name, call["arguments"], call_id=call["id"])
+        except (BudgetLimited, TimeoutError) as exc:
+            await ctx.outbox.emit("tool_result", {
+                "toolName": name, "status": "TIMEOUT", "error": "tool deadline exceeded",
+                "callId": call["id"], "nodeId": node_id, "agentId": "assistant"})
+            # Unknown remote outcomes keep their claim; do not grant safe replay.
+            raise _RunFailed("limited" if isinstance(exc, BudgetLimited) else "timeout") from exc
         except ToolError as exc:
             span.set_attribute("nexus.tool.status", "FAILED")
             span.set_status(trace.StatusCode.ERROR, exc.code)
@@ -855,6 +930,9 @@ async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     request = ctx.request
     emit = ctx.outbox.emit
     await emit("stage", {"phase": "mock"})
+    await emit("stage", {"phase": "tools", "status": "unavailable",
+                         "component": "managed-mcp",
+                         "message": "Managed MCP execution authority is not configured"})
 
     summaries: list[dict[str, Any]] = []
     payloads: list[dict[str, Any]] = []
@@ -1383,6 +1461,32 @@ async def _drive_execution(
             outbox = _Outbox(settings.stream_buffer_events, settings.stream_stall_timeout_sec)
 
             stats = await _call_stats(store, thread_id)
+            limits = BudgetLimits()
+            # A validated explicit output option is not a request for the 1024
+            # efficiency default. Persist it once; resume may only tighten it.
+            output_limit = (request.options.maxOutputTokens
+                            if request.options.maxOutputTokens is not None
+                            else min(settings.max_output_tokens, limits.output_reserve_tokens))
+            policy = await store.committed(thread_id, "model_budget", "policy", "v1")
+            if policy is None:
+                # Legacy attempts lack a durable deadline; never grant them a
+                # fresh budget merely because the executor was restarted.
+                policy = {
+                    "calls": min(limits.max_model_calls, max(4, max_model_calls)
+                                 if request.options.collaborationEnabled else max_model_calls),
+                    "output": output_limit,
+                    "context": limits.context_total_tokens,
+                    "deadline": time.time() + limits.run_timeout_seconds if not resumed else time.time(),
+                }
+                await store.commit(thread_id, "model_budget", "policy", "v1", policy)
+            # Server/request changes may tighten a saved policy, never expand it.
+            policy = {**policy,
+                      "calls": min(policy["calls"], limits.max_model_calls),
+                      "output": min(policy["output"], output_limit),
+                      "context": min(policy["context"], limits.context_total_tokens)}
+            # Startup installs management/probe policy only. No business authority,
+            # run snapshot, journal or egress grants are provided by this entry path.
+            # Never manufacture them from the client's options or service allowlist.
             failure: _RunFailed | None = None
             queue = asyncio.Queue()
             released = asyncio.Event()
@@ -1391,7 +1495,8 @@ async def _drive_execution(
                 stream = None
                 try:
                     run_context = trace.set_span_in_context(span)
-                    async with ToolExecutor(actor_user_id, trace_id, context=run_context, scope=scope) as executor:
+                    async with ToolExecutor(actor_user_id, trace_id, context=run_context, scope=scope,
+                                            deadline=policy["deadline"]) as executor:
                         model = None
                         if cfg is not None:
                             # The grant is confirmed around every provider call; the call is
@@ -1404,14 +1509,14 @@ async def _drive_execution(
                             request=request,
                             provider=provider,
                             cfg=cfg,
-                            client=_MeteredClient(model, store, thread_id, stats) if model is not None else None,
+                            client=_MeteredClient(model, store, thread_id, stats, policy=policy) if model is not None else None,
                             tools=executor,
                             memory=get_memory(),
                             outbox=outbox,
                             max_model_calls=max_model_calls,
                             span_context=run_context,
                             started=run_started,
-                            store=store, attempt_id=attempt_id,
+                            store=store, attempt_id=attempt_id, budget_policy=policy,
                         )
                         stream = graph.astream(
                             graph_input, config, context=ctx,

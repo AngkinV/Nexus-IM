@@ -189,7 +189,9 @@ class ToolExecutor:
     """Calls tools for one run, as one user. Connections open on first use and close with the run."""
 
     def __init__(self, actor_user_id: int, trace_id: str, *, context: Any = None,
-                 scope: AuthorizedScope | None = None, mcp_context: Any = None) -> None:
+                 scope: AuthorizedScope | None = None, mcp_context: Any = None,
+                 deadline: float | None = None) -> None:
+        self._deadline = deadline
         self._actor_user_id = actor_user_id
         self._trace_id = trace_id
         self._context = context
@@ -318,7 +320,23 @@ class ToolExecutor:
                     raise ToolTransportError(f"{label} unavailable ({_why(exc)})") from exc
             return self._bound[server]
 
+    def _remaining_timeout(self) -> float:
+        remaining = self._timeout if self._deadline is None else self._deadline - time.time()
+        if remaining <= 0:
+            raise ToolError("MCP_TIMEOUT", "Run deadline exceeded")
+        return min(self._timeout, remaining)
+
     async def execute(self, tool_name: str, args: dict[str, Any], *,
+                      call_id: str | None = None) -> tuple[dict[str, Any], int]:
+        try:
+            async with asyncio.timeout(self._remaining_timeout()):
+                return await self._execute(tool_name, args, call_id=call_id)
+        except TimeoutError as exc:
+            # asyncio.timeout converts only its own cancellation. A caller's
+            # CancelledError remains cancellation and must release the transport.
+            raise ToolError("TIMEOUT", f"{tool_name} timeout") from exc
+
+    async def _execute(self, tool_name: str, args: dict[str, Any], *,
                       call_id: str | None = None) -> tuple[dict[str, Any], int]:
         """Returns (result, latency_ms). Raises ToolError when the tool fails, ToolTransportError when its server does.
 

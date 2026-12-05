@@ -154,7 +154,7 @@ class PublicLoginSecurityTest {
         assertTrue(response.getContentAsString().contains("SESSION_REVOKED"));
     }
 
-    @Test void aLegacySharedSidJwtIsRejectedAtRestEvenWithOneLiveRowButRemainsCompatibleLocally() throws Exception {
+    @Test void aLegacySharedSidJwtIsRejectedAtRestButRealLocalLoginSidNeedsNoPublicClaim() throws Exception {
         AuthResponse current = login(null);
         assertEquals(1, liveRows().size()); assertTrue(active(sid(current)));
         assertTrue(jwt.hasCurrentSessionPolicy(current.getToken()));
@@ -171,11 +171,15 @@ class PublicLoginSecurityTest {
         assertEquals(401, response.getStatus()); assertNull(chain.getRequest());
         assertTrue(response.getContentAsString().contains("SESSION_REVOKED"));
         configure(false);
-        var localRequest = new MockHttpServletRequest("GET", "/api/users/me");
-        localRequest.addHeader("Authorization", "Bearer " + legacy);
-        var localResponse = new MockHttpServletResponse(); var localChain = new MockFilterChain();
-        new JwtAuthenticationFilter(jwt, sessions).doFilter(localRequest, localResponse, localChain);
-        assertEquals(200, localResponse.getStatus()); assertNotNull(localChain.getRequest());
+        AuthResponse localLogin = login(null);
+        assertFalse(jwt.hasCurrentSessionPolicy(localLogin.getToken()));
+        assertNotNull(sid(localLogin));
+        var validLocalRequest = new MockHttpServletRequest("GET", "/api/users/me");
+        validLocalRequest.addHeader("Authorization", "Bearer " + localLogin.getToken());
+        var validLocalResponse = new MockHttpServletResponse(); var validLocalChain = new MockFilterChain();
+        new JwtAuthenticationFilter(jwt, sessions, transactional(new AuthSessionValidator(sessions,
+                new PublicAuthPolicy(false, false)))).doFilter(validLocalRequest, validLocalResponse, validLocalChain);
+        assertEquals(200, validLocalResponse.getStatus()); assertNotNull(validLocalChain.getRequest());
         assertEquals(user.getId(), SecurityContextHolder.getContext().getAuthentication().getPrincipal());
     }
 

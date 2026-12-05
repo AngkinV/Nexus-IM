@@ -37,8 +37,12 @@ public class ChatService {
     private final SimpMessagingTemplate messagingTemplate;
     private final FileAccessService fileAccessService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ContactInteractionPolicy interactionPolicy;
+
     @Transactional
     public ChatDTO createDirectChat(Long userId, Long contactId) {
+        interactionPolicy.requireAllowed(userId, contactId);
         // Use the existing repository query instead of manual iteration
         Optional<Chat> existingChat = chatRepository.findDirectChatBetweenUsers(userId, contactId);
         if (existingChat.isPresent()) {
@@ -78,74 +82,34 @@ public class ChatService {
 
     @Transactional
     public ChatDTO createGroupChat(Long userId, CreateGroupRequest request) {
-        // Validation
-        if (request.getName() == null || request.getName().trim().isEmpty()) {
-            throw new BusinessException("Group name is required");
-        }
-        if (request.getName().length() > 100) {
-            throw new BusinessException("Group name must be less than 100 characters");
-        }
-        if (request.getDescription() != null && request.getDescription().length() > 200) {
-            throw new BusinessException("Group description must be less than 200 characters");
-        }
-        if (request.getMemberIds() == null || request.getMemberIds().isEmpty()) {
-            throw new BusinessException("At least one member is required");
-        }
-        if (request.getMemberIds().size() > 200) {
-            throw new BusinessException("Group cannot have more than 200 members");
-        }
+        List<Long> otherMemberIds = GroupCreationRules.validate(userId, request, userRepository);
 
-        // Batch verify all member IDs exist
-        List<Long> otherMemberIds = request.getMemberIds().stream()
-                .filter(id -> !id.equals(userId)).distinct()
-                .collect(Collectors.toList());
-        if (!otherMemberIds.isEmpty()) {
-            List<User> existingUsers = userRepository.findAllByIdIn(otherMemberIds);
-            if (existingUsers.size() != otherMemberIds.size()) {
-                throw new BusinessException("One or more members not found");
-            }
-        }
+        for (Long target : otherMemberIds) interactionPolicy.requireAllowed(userId, target);
 
-        // Create group chat
-        Chat chat = new Chat();
-        chat.setType(Chat.ChatType.group);
-        chat.setName(request.getName().trim());
-        chat.setDescription(request.getDescription());
-        chat.setAvatarUrl(fileAccessService.authorizeAvatar(request.getAvatar(), userId));
-        chat.setIsPrivate(request.getIsPrivate() != null ? request.getIsPrivate() : false);
-        chat.setCreatedBy(userId);
-
-        int memberCount = 1 + otherMemberIds.size();
-        chat.setMemberCount(memberCount);
-
-        Chat savedChat = chatRepository.save(chat);
-
-        // Add creator as admin member
-        ChatMember creatorMember = new ChatMember();
-        creatorMember.setChatId(savedChat.getId());
-        creatorMember.setUserId(userId);
-        creatorMember.setIsAdmin(true);
-        chatMemberRepository.save(creatorMember);
-
-        // Add other members
-        for (Long memberId : otherMemberIds) {
-            ChatMember member = new ChatMember();
-            member.setChatId(savedChat.getId());
-            member.setUserId(memberId);
-            member.setIsAdmin(false);
-            chatMemberRepository.save(member);
-        }
+        Chat savedChat = GroupCreationRules.persist(userId, request, otherMemberIds,
+                chatRepository, chatMemberRepository, fileAccessService);
 
         ChatDTO chatDTO = mapToDTO(savedChat, userId);
 
-        // Notify all members about the new group via WebSocket
-        for (Long memberId : otherMemberIds) {
-            ChatDTO memberChatDTO = mapToDTO(savedChat, memberId);
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.CHAT_CREATED,
-                    memberChatDTO);
-            messagingTemplate.convertAndSendToUser(String.valueOf(memberId), "/queue/chats", wsMessage);
-        }
+        List<Long> recipients = new ArrayList<>(otherMemberIds);
+        recipients.add(userId);
+        Map<Long, ChatDTO> snapshots = new LinkedHashMap<>();
+        Map<Long, ChatMember> savedMemberships = chatMemberRepository.findByChatId(savedChat.getId()).stream()
+                .collect(Collectors.toMap(ChatMember::getUserId, Function.identity()));
+        for (Long memberId : recipients) snapshots.put(memberId, mapToDTO(savedChat, memberId));
+        GroupCreationRules.afterCommit(() -> snapshots.forEach((memberId, snapshot) -> {
+            com.nexus.chat.dto.GroupDTO group = new com.nexus.chat.dto.GroupDTO();
+            group.setId(snapshot.getId()); group.setName(snapshot.getName()); group.setDescription(snapshot.getDescription());
+            group.setAvatar(snapshot.getAvatar()); group.setType(snapshot.getType()); group.setIsPrivate(snapshot.getIsPrivate());
+            group.setCreatorId(userId); group.setMemberCount(snapshot.getMemberCount()); group.setCreatedAt(snapshot.getCreatedAt());
+            group.setUnreadCount(snapshot.getUnreadCount());
+            group.setMembers(snapshot.getMembers().stream().map(member -> new com.nexus.chat.dto.GroupMemberDTO(
+                    member.getId(), member.getUsername(), member.getNickname(), member.getAvatarUrl(), member.getIsOnline(),
+                    member.getId().equals(userId) ? "owner" : "member", member.getId().equals(userId),
+                    savedMemberships.containsKey(member.getId()) ? savedMemberships.get(member.getId()).getJoinedAt() : null, member.getLastSeen())).toList());
+            messagingTemplate.convertAndSend("/topic/user." + memberId + ".messages",
+                    new WebSocketMessage(WebSocketMessage.MessageType.GROUP_CREATED, group));
+        }));
 
         return chatDTO;
     }

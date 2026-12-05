@@ -86,11 +86,12 @@ public class KnowledgeBaseController {
     ) {
         Long userId = requireUserId(httpRequest);
         service.delete(userId, kbId);
-        // Fire-and-forget vector cleanup; orphans wouldn't return wrong
-        // answers because the kbId is gone from Java's allowlist.
+        // Source absence is not a Python vector receipt. Retained tombstones revoke reads
+        // and allow each cleanup channel to retry independently.
         ingestionScheduler.scheduleDeletion(userId, kbId, null);
         return ResponseEntity.ok(AgentCommonResponse.ok(
-                ensureRequestId(httpRequest), Map.of("deleted", true, "kbId", kbId)));
+                ensureRequestId(httpRequest), Map.of("deleted", true, "readRevoked", true,
+                        "sourceCleanupStatus", "absent", "vectorCleanupStatus", "pending", "kbId", kbId)));
     }
 
     @PostMapping("/{kbId}/documents")
@@ -131,7 +132,19 @@ public class KnowledgeBaseController {
         service.deleteDocument(userId, kbId, docId);
         ingestionScheduler.scheduleDeletion(userId, kbId, docId);
         return ResponseEntity.ok(AgentCommonResponse.ok(
-                ensureRequestId(httpRequest), Map.of("deleted", true, "kbId", kbId, "docId", docId)));
+                ensureRequestId(httpRequest), Map.of("deleted", true, "readRevoked", true,
+                        "sourceCleanupStatus", "absent", "vectorCleanupStatus", "pending", "kbId", kbId, "docId", docId)));
+    }
+
+    @PostMapping("/{kbId}/documents/{docId}/retry")
+    public ResponseEntity<AgentCommonResponse<KnowledgeBaseDtos.DocumentStatusView>> retryIngestion(
+            @PathVariable String kbId, @PathVariable String docId, HttpServletRequest httpRequest) {
+        Long userId = requireUserId(httpRequest);
+        ingestionScheduler.requestRetry(userId, kbId, docId);
+        // Durable PENDING commits first; a crash here is recovered without another user request.
+        ingestionScheduler.scheduleIngestion(userId, kbId, docId);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
+                service.getDocumentStatus(userId, kbId, docId)));
     }
 
     @GetMapping("/{kbId}/documents/{docId}/status")

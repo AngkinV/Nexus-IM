@@ -47,6 +47,9 @@ public class FileUploadController {
     private final UploadStorage storage;
     private final FileAccessService fileAccessService;
 
+    @org.springframework.beans.factory.annotation.Value("${nexus.quota.enabled:false}")
+    private boolean quotaEnabled;
+
     /**
      * 单文件上传（小于5MB）
      */
@@ -77,6 +80,7 @@ public class FileUploadController {
             if (existing.isPresent() && existing.get().getUploadComplete()) {
                 FileUpload existingFile = existing.get();
                 log.info("文件秒传: md5={}, fileId={}", md5Hash, existingFile.getFileId());
+                com.nexus.chat.service.UploadQuotaReceipt.noWrite();
                 return ResponseEntity.ok(buildResponse(existingFile));
             }
 
@@ -94,11 +98,9 @@ public class FileUploadController {
             String storedName = fileId + extension;
             String filePath = dateDir + "/" + storedName;
 
-            // 保存文件
             Path targetPath = storage.resolve(filePath);
-            Files.write(targetPath, file.getBytes());
-
-            // 保存到数据库
+            try (var uploadLock = com.nexus.chat.storage.UploadMutex.acquire(storage, fileId)) {
+            // Persist the target before writing so interrupted writes have a reclaimable owner.
             FileUpload fileUpload = new FileUpload();
             fileUpload.setFileId(fileId);
             fileUpload.setFilename(originalFilename);
@@ -110,6 +112,11 @@ public class FileUploadController {
             fileUpload.setUploaderId(uploaderId);
             fileUpload.setFilePath(filePath);
             fileUpload.setChunkCount(1);
+            fileUpload.setUploadComplete(false);
+            fileUpload.setExpiresAt(LocalDateTime.now().plusDays(1));
+            fileUpload = fileUploadRepository.saveAndFlush(fileUpload);
+            com.nexus.chat.service.UploadQuotaReceipt.writingFile(fileId, quotaEnabled);
+            Files.write(targetPath, file.getBytes(), java.nio.file.StandardOpenOption.CREATE_NEW);
             fileUpload.setUploadComplete(true);
             fileUpload.setExpiresAt(LocalDateTime.now().plusDays(EXPIRY_DAYS));
 
@@ -118,7 +125,9 @@ public class FileUploadController {
             log.info("文件上传成功: fileId={}, filename={}, size={}",
                     fileId, originalFilename, file.getSize());
 
+            com.nexus.chat.service.UploadQuotaReceipt.singleFileWritten(Files.size(targetPath), fileId);
             return ResponseEntity.ok(buildResponse(savedFile));
+            }
 
         } catch (IOException e) {
             log.error("文件上传失败: filename={}", file.getOriginalFilename(), e);
@@ -155,7 +164,33 @@ public class FileUploadController {
 
         log.debug("分片上传请求: fileId={}, chunkIndex={}/{}", fileId, chunkIndex, totalChunks);
 
-        try {
+        try (var uploadLock = com.nexus.chat.storage.UploadMutex.acquire(storage, fileId)) {
+            FileUpload pending = fileUploadRepository.findByFileId(fileId).orElse(null);
+            if (pending != null) {
+                if (!uploaderId.equals(pending.getUploaderId()))
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Upload belongs to another user");
+                if (Boolean.TRUE.equals(pending.getUploadComplete()) || pending.getChunkCount() != totalChunks
+                        || !java.util.Objects.equals(pending.getOriginalName(), filename)
+                        || !java.util.Objects.equals(pending.getFileSize(), totalSize != null ? totalSize : 0L))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Upload metadata changed or complete");
+            } else {
+                String dateDir = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy/MM/dd"));
+                pending = new FileUpload();
+                pending.setFileId(fileId);
+                pending.setUploaderId(uploaderId);
+                pending.setFilename(filename == null ? fileId : filename);
+                pending.setOriginalName(filename);
+                pending.setStoredName(fileId + getExtension(filename));
+                pending.setFilePath(dateDir + "/" + pending.getStoredName());
+                pending.setFileSize(totalSize != null ? totalSize : 0L);
+                pending.setMimeType(getMimeType(filename));
+                pending.setChunkCount(totalChunks);
+                pending.setUploadComplete(false);
+            }
+            // Persist ownership and lease before any physical write; refresh on every accepted request.
+            pending.setExpiresAt(LocalDateTime.now().plusDays(1));
+            pending = fileUploadRepository.saveAndFlush(pending);
+            com.nexus.chat.service.UploadQuotaReceipt.writingFile(fileId, quotaEnabled);
             // 创建临时分片目录
             File chunksDir = storage.resolve("chunks/" + uploaderId + "/" + fileId).toFile();
             if (!chunksDir.exists()) {
@@ -164,23 +199,28 @@ public class FileUploadController {
 
             // 保存分片
             Path chunkPath = Paths.get(chunksDir.getPath() + "/chunk_" + chunkIndex);
-            Files.write(chunkPath, chunk.getBytes());
+            if (Files.exists(chunkPath, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Chunk already exists");
+            Files.write(chunkPath, chunk.getBytes(), java.nio.file.StandardOpenOption.CREATE_NEW);
 
             Map<String, Object> response = new HashMap<>();
             response.put("chunkIndex", chunkIndex);
             response.put("uploaded", true);
 
-            // 如果是最后一个分片，合并文件
-            if (chunkIndex == totalChunks - 1) {
-                String dateDir = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy/MM/dd"));
-                File uploadDir = storage.resolve(dateDir).toFile();
-                if (!uploadDir.exists()) {
-                    uploadDir.mkdirs();
+            // Merge when all chunks exist, independent of arrival order. A last-index-first
+            // request must not strand the upload behind duplicate-chunk rejection.
+            boolean allChunksPresent = true;
+            for (int i = 0; i < totalChunks; i++) {
+                if (!Files.isRegularFile(chunksDir.toPath().resolve("chunk_" + i),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    allChunksPresent = false;
+                    break;
                 }
-
-                String extension = getExtension(filename);
-                String storedName = fileId + extension;
-                String filePath = dateDir + "/" + storedName;
+            }
+            if (allChunksPresent) {
+                String filePath = pending.getFilePath();
+                String storedName = pending.getStoredName();
+                Files.createDirectories(storage.resolve(filePath).getParent());
 
                 // 合并分片
                 mergeChunks(uploaderId, fileId, totalChunks, totalSize, storage.resolve(filePath));
@@ -190,9 +230,9 @@ public class FileUploadController {
                 String md5Hash = calculateMD5(fileBytes);
 
                 // 保存到数据库
-                FileUpload fileUpload = new FileUpload();
+                FileUpload fileUpload = pending;
                 fileUpload.setFileId(fileId);
-                fileUpload.setFilename(filename);
+                fileUpload.setFilename(filename == null ? fileId : filename);
                 fileUpload.setOriginalName(filename);
                 fileUpload.setStoredName(storedName);
                 fileUpload.setFileSize(totalSize != null ? totalSize : fileBytes.length);
@@ -206,6 +246,7 @@ public class FileUploadController {
 
                 FileUpload savedFile = fileUploadRepository.save(fileUpload);
 
+                com.nexus.chat.service.UploadQuotaReceipt.mergedFileWritten(Files.size(storage.resolve(filePath)), fileId);
                 response.put("complete", true);
                 response.putAll(buildResponse(savedFile));
 
@@ -411,25 +452,23 @@ public class FileUploadController {
         if (size > MAX_FILE_SIZE || (totalSize != null && size != totalSize)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid total upload size");
         }
+        // Idempotent on the same pending reservation; never open an output for released admission.
+        com.nexus.chat.service.UploadQuotaReceipt.writingFile(fileId, quotaEnabled);
         try (var out = Files.newOutputStream(mergedPath, java.nio.file.StandardOpenOption.CREATE_NEW)) {
             for (int i = 0; i < totalChunks; i++) Files.copy(chunks.resolve("chunk_" + i), out);
         }
         deleteDirectory(chunks.toFile());
     }
 
-    private void deleteDirectory(File directory) {
-        if (directory.exists()) {
-            File[] files = directory.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (file.isDirectory()) {
-                        deleteDirectory(file);
-                    } else {
-                        file.delete();
-                    }
-                }
+    private void deleteDirectory(File directory) throws IOException {
+        Path path = directory.toPath();
+        if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var children = Files.newDirectoryStream(path)) {
+                for (Path child : children) deleteDirectory(child.toFile());
             }
-            directory.delete();
         }
+        Files.deleteIfExists(path);
+        if (!Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Deletion outcome unknown: " + path);
     }
 }

@@ -74,7 +74,7 @@
           :title="collapsed ? item.label : undefined"
           :data-dock-index="index"
           href="#"
-          @click.prevent="setActiveView(item.key)"
+          @click.prevent="isMobile && activeView === item.key && returnToMobileList(); setActiveView(item.key)"
         >
           <span class="material-symbols-outlined text-[18px] shrink-0">{{ item.icon }}</span>
           <span class="rail-item-label">{{ item.label }}</span>
@@ -140,6 +140,7 @@ const chatStore = useChatStore()
 
 const activeView = inject('activeView', ref('chats'))
 const setActiveView = inject('setActiveView', () => {})
+const returnToMobileList = inject('returnToMobileList', () => {})
 const openNewChat = inject('openNewChat', null)
 const requestAddContact = inject('requestAddContact', null)
 
@@ -147,7 +148,7 @@ const requestAddContact = inject('requestAddContact', null)
 const navCollapsed = inject('navCollapsed', ref(false))
 const listCollapsed = inject('listCollapsed', ref(false))
 const toggleNav = inject('toggleNav', () => {})
-// Phones only ever have room for the narrow strip, so they always get the dock.
+// Mobile layout is CSS-only; the saved desktop fold stays untouched.
 const isMobile = inject('isMobile', ref(false))
 const collapsed = computed(() => navCollapsed.value || isMobile.value)
 
@@ -202,7 +203,7 @@ const MAX_SCALE = 0.38
 const SIGMA = 52
 
 const onDockMove = (event) => {
-  if (!collapsed.value) return
+  if (!collapsed.value || isMobile.value) return
   const mouseY = event.clientY
   dockItems.forEach((el) => {
     if (!el) return
@@ -271,7 +272,7 @@ const glide = (el, dy) => {
 // first snapshot is exactly what is on screen (including a glide in flight,
 // which is what keeps a rapid double toggle continuous).
 watch(
-  collapsed,
+  [collapsed, isMobile],
   async () => {
     // The lens writes inline transforms. Drop them whenever the rail changes
     // form, so a magnified item can never be carried into the expanded list.
@@ -282,7 +283,10 @@ watch(
       el.style.zIndex = ''
     })
 
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (isMobile.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      stopGlide()
+      return
+    }
 
     const first = snapshot()
     await nextTick()
@@ -749,19 +753,129 @@ const goToProfile = () => router.push('/profile')
   transform: translateY(-50%) translateX(0);
 }
 
-/* Phones keep the narrow icon strip; the notch has no room there. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .nav-rail,
   .nav-rail.is-collapsed {
-    width: var(--rail-collapsed);
+    width: calc(100% - 2 * var(--mobile-nav-inset, 16px));
+    max-width: 520px;
+    height: auto;
+    min-height: 60px;
+    padding: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 34px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03)), rgba(24, 24, 28, 0.62);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    -webkit-backdrop-filter: blur(18px) saturate(120%);
+    backdrop-filter: blur(18px) saturate(120%);
+    transition: none;
   }
 
-  .rail-notch {
+  .rail-notch,
+  .rail-brand,
+  .rail-foot,
+  .rail-section {
     display: none;
   }
 
-  .rail-brand {
+  .rail-middle {
+    flex: none;
+  }
+
+  .nav-rail .rail-list,
+  .nav-rail.is-collapsed .rail-list {
+    position: static;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--mobile-nav-gap, 4px);
+    width: 100%;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    transform: none;
+    overflow: visible;
+    transition: none;
+  }
+
+  .nav-rail .rail-item,
+  .nav-rail.is-collapsed .rail-item {
+    width: 100%;
+    min-width: 44px;
+    min-height: 48px;
+    margin: 0;
+    padding: 5px 2px;
+    flex-direction: column;
+    gap: 3px;
+    border: 1px solid transparent;
+    border-radius: 26px;
+    transform: none;
+    transition: color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .nav-rail .rail-item + .rail-item,
+  .nav-rail.is-collapsed .rail-item + .rail-item {
+    margin-top: 0;
+  }
+
+  .nav-rail .rail-item-label,
+  .nav-rail.is-collapsed .rail-item-label {
+    flex: none;
+    max-width: 100%;
+    font-size: 11px;
+    line-height: 14px;
+    opacity: 1;
+    text-align: center;
+    transition: none;
+  }
+
+  .nav-rail .rail-item-tail,
+  .nav-rail.is-collapsed .rail-item-tail {
+    position: absolute;
+    top: 0;
+    right: 0;
+    max-width: 36px;
+    max-height: 18px;
+    opacity: 1;
+    transition: none;
+  }
+
+  .nav-rail .rail-item-tail > span:not(.rail-badge),
+  .nav-rail .dock-dot {
     display: none;
+  }
+
+  .nav-rail .rail-item.is-active,
+  .nav-rail.is-collapsed .rail-item.is-active {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #f4f4f5;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+  .nav-rail .rail-item.is-active > .material-symbols-outlined,
+  .nav-rail.is-collapsed .rail-item.is-active > .material-symbols-outlined,
+  .nav-rail .rail-item.is-active > .rail-item-label,
+  .nav-rail.is-collapsed .rail-item.is-active > .rail-item-label {
+    color: inherit;
+  }
+  .rail-item:focus-visible {
+    outline: 2px solid var(--tg-primary);
+    outline-offset: -2px;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+    .nav-rail, .nav-rail.is-collapsed { background: rgba(24, 24, 28, 0.96); }
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) and (max-width: 768px), (prefers-reduced-transparency: reduce) and (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .nav-rail, .nav-rail.is-collapsed {
+    background: rgba(24, 24, 28, 0.96);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

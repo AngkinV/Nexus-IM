@@ -16,13 +16,13 @@ public class AuthSessionValidator {
     @org.springframework.transaction.annotation.Transactional(
             propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW, readOnly = true)
     public boolean active(Long userId, String token) {
-        if (!policy.singleSession()) {
-            // Preserve the existing local-install legacy-token behavior.
-            return token == null || sessions.existsBySessionToken(token);
-        }
         return userId != null && token != null && !token.isBlank()
-                && sessions.isActiveSession(userId, token, LocalDateTime.now(), true);
+                && sessions.isActiveSession(userId, token, LocalDateTime.now(), policy.singleSession());
     }
 
-    public boolean enforced() { return policy.singleSession(); }
+    /** SID ownership, expiry and revocation are mandatory in every environment. */
+    public boolean enforced() { return true; }
+
+    /** Only public single-session mode requires the fresh-SID JWT policy version. */
+    public boolean requiresCurrentSessionPolicy() { return policy.singleSession(); }
 }

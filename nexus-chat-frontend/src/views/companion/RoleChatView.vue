@@ -2408,7 +2408,7 @@ function stop() {
   font-size: 18px;
 }
 
-@media (pointer: coarse) {
+@media (max-width: 768px), (pointer: coarse) {
   .role-composer-box {
     border-radius: 28px;
   }
@@ -2461,6 +2461,87 @@ function stop() {
     padding-right: 14px;
   }
 
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .role-chat {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .role-chat-head {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .role-chat-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .role-chat-back,
+  .role-chat-tool,
+  .role-chat-switch,
+  .role-chat-icon,
+  .role-model-capsule {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .role-chat-body {
+    flex: 1 0 280px;
+  }
+
+  .role-chat-main {
+    min-height: 0;
+  }
+
+  .role-chat-stream {
+    padding: 12px 8px;
+    overflow-x: hidden;
+  }
+
+  .role-composer {
+    padding: 0 8px 8px;
+  }
+
+  .role-input-area {
+    max-height: min(160px, calc(var(--app-height) * 0.25));
+  }
+
+  .role-scene-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .role-scene-btn,
+  .role-close-btn,
+  .role-scene-option {
+    min-height: 44px;
+    max-width: 100%;
+  }
+
+  .role-scene-btn {
+    min-width: 0;
+    height: auto;
+  }
+
+  .role-scene-btn span:not(.material-symbols-outlined) {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .role-scene-menu {
+    max-height: min(240px, calc(var(--app-height) * 0.4));
+    overflow-y: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,6 +5,7 @@ import { authAPI, userAPI, resolveFileUrl } from '@/services/api'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import offlineStore from '@/services/offlineStore'
+import { setCacheOwner } from '@/services/db'
 
 export const useUserStore = defineStore('user', () => {
     const currentUser = ref(null)
@@ -105,7 +106,7 @@ export const useUserStore = defineStore('user', () => {
 
     // Synchronous revisions reject late callbacks even across A → B → A.
     let sessionRevision = 0
-    watch([token, currentUser], () => { ++sessionRevision }, { flush: 'sync' })
+    watch([token, currentUser], () => { ++sessionRevision; setCacheOwner(currentUser.value?.id) }, { flush: 'sync', immediate: true })
     const captureSession = () => ({
         revision: sessionRevision, token: token.value, owner: currentUser.value?.id,
         storedToken: localStorage.getItem('token'), storedUser: localStorage.getItem('user')
@@ -173,7 +174,7 @@ export const useUserStore = defineStore('user', () => {
             chatStore.resetStore()
 
             // Clear IndexedDB
-            offlineStore.clearAll().catch(() => {})
+            // Account caches are isolated; never asynchronously clear the next account's DB.
         }
     }
 

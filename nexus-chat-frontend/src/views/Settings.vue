@@ -1357,7 +1357,9 @@ onBeforeUnmount(() => {
 .settings-root {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   width: 100%;
   background: #131316;
   color: #e4e1e6;
@@ -2467,6 +2469,155 @@ onBeforeUnmount(() => {
 
   .header-center .version-chip {
     display: none;
+  }
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .settings-root {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .settings-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    height: auto;
+    gap: 8px;
+    padding: 8px;
+    max-height: min(180px, calc(var(--app-height) * 0.35));
+    overflow-y: auto;
+  }
+
+  .header-center {
+    min-width: 0;
+    justify-content: flex-end;
+  }
+
+  .header-right {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .header-search {
+    display: flex;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .header-search input {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .brand-mark,
+  .brand-name,
+  .crumb-sep,
+  .settings-header kbd {
+    display: none;
+  }
+
+  .settings-header button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .settings-body {
+    flex-direction: column;
+  }
+
+  .settings-rail {
+    width: 100%;
+    max-height: min(160px, calc(var(--app-height) * 0.28));
+    overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--tg-divider);
+  }
+
+  .rail-nav {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-shrink: 0;
+  }
+
+  .rail-caption {
+    display: none;
+  }
+
+  .rail-item {
+    width: auto;
+    min-height: 44px;
+    margin: 0;
+    flex-shrink: 0;
+  }
+
+  .rail-footer {
+    flex-direction: row;
+    align-items: center;
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .gpu-block {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .logout-btn {
+    width: auto;
+    min-height: 44px;
+    flex-shrink: 0;
+    padding-inline: 10px;
+  }
+
+  .settings-content {
+    min-height: 0;
+    padding: 16px 12px;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .card-grid.cols-1,
+  .card-grid.cols-2,
+  .card-grid.cols-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .section-head,
+  .card-foot,
+  .privacy-row,
+  .storage-notice {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .section-sub {
+    overflow-wrap: anywhere;
+  }
+
+  .settings-content button,
+  .native-select {
+    min-height: 44px;
+  }
+
+  .settings-content input:not([type="range"]):not([type="checkbox"]),
+  .native-select {
+    font-size: 16px;
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-content {
+    scroll-behavior: auto;
   }
 }
 </style>

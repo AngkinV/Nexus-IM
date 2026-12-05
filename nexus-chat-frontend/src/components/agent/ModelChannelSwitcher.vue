@@ -31,12 +31,12 @@
       </template>
 
       <div class="mcs" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="pick(cursorId)" @keydown.esc.stop.prevent="open = false">
-        <el-input
+        <div class="mcs-head"><el-input
           ref="search" v-model="query" size="small" clearable
           :placeholder="$t('agent.providers.switcher.search')" :aria-label="$t('agent.providers.switcher.search')"
         >
           <template #prefix><span class="material-symbols-outlined mcs-search-icon" aria-hidden="true">search</span></template>
-        </el-input>
+        </el-input><el-button text circle :aria-label="$t('common.close')" @click="open = false"><span class="material-symbols-outlined" aria-hidden="true">close</span></el-button></div>
 
         <el-scrollbar max-height="320px" class="mcs-scroll">
           <div role="listbox" :aria-label="$t('agent.providers.switcher.title')">
@@ -150,6 +150,7 @@ watch(() => props.disabled, off => { if (off) open.value = false })
 @media (max-width: 850px) { .mcs-trigger-text { max-width: 80px; } }
 @media (max-width: 650px) { .mcs-trigger-text { display: none; } }
 @media (pointer: coarse) { .mcs-trigger { min-height: 44px; } }
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) { .mcs-trigger { min-height: 44px; } }
 </style>
 
 <!-- The list is teleported to <body>, outside this component's scope. -->
@@ -159,6 +160,9 @@ watch(() => props.disabled, off => { if (off) open.value = false })
   padding: 8px; border-radius: 8px; /* surface and border come from the Prism popper theme */
 }
 .mcs { display: grid; gap: 8px; color: #e4e4e7; font-family: 'Geist Sans', system-ui, sans-serif; }
+.mcs-head { display: flex; align-items: center; gap: 4px; }
+.mcs-head .el-input { flex: 1; min-width: 0; }
+.mcs-head .el-button { flex: none; margin: 0; }
 .mcs-search-icon { font-size: 16px; color: #8e9192; }
 .mcs-scroll { margin: 0 -4px; }
 .mcs-group {
@@ -192,4 +196,9 @@ watch(() => props.disabled, off => { if (off) open.value = false })
 .mcs-manage:focus-visible { outline: 1px solid #ffffff; outline-offset: 1px; }
 .mcs-manage .material-symbols-outlined { font-size: 15px; }
 @media (pointer: coarse) { .mcs-row { min-height: 44px; } .mcs-manage { min-height: 36px; } }
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .mcs-row, .mcs-manage, .mcs-head .el-button { min-height: 44px; }
+  .mcs-head .el-button { min-width: 44px; }
+  .mcs-scroll .el-scrollbar__wrap { max-height: min(320px, calc(var(--app-height) - 160px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))) !important; }
+}
 </style>

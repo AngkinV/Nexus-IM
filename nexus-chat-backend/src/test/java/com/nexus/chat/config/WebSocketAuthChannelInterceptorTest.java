@@ -37,6 +37,16 @@ class WebSocketAuthChannelInterceptorTest {
         ReflectionTestUtils.setField(jwtTokenProvider, "jwtSecret",
                 "unit-test-secret-unit-test-secret-unit-test-secret-unit-test-secret-0123456789");
         ReflectionTestUtils.setField(jwtTokenProvider, "jwtExpiration", 60_000L);
+        ReflectionTestUtils.setField(jwtTokenProvider, "singleSession", true);
+        when(sessionRegistry.enforced()).thenReturn(true);
+        when(sessionRegistry.requiresCurrentSessionPolicy()).thenReturn(true);
+        when(sessionRegistry.isSessionAuthorized("session-1")).thenReturn(true);
+        org.mockito.Mockito.doAnswer(call -> {
+            ((Runnable) call.getArgument(4)).run();
+            return null;
+        }).when(sessionRegistry).registerAuthenticatedSession(org.mockito.ArgumentMatchers.eq(7L),
+                org.mockito.ArgumentMatchers.eq("session-1"), org.mockito.ArgumentMatchers.eq("sid-live"),
+                org.mockito.ArgumentMatchers.any(java.time.Instant.class), org.mockito.ArgumentMatchers.any(Runnable.class));
     }
 
     private StompHeaderAccessor frame(StompCommand command) {
@@ -59,15 +69,17 @@ class WebSocketAuthChannelInterceptorTest {
 
     @Test
     void connectWithValidJwtSetsTokenUserAsPrincipal() {
+        when(sessionRepository.existsBySessionToken("sid-live")).thenReturn(true);
         StompHeaderAccessor accessor = frame(StompCommand.CONNECT);
-        accessor.setNativeHeader("Authorization", "Bearer " + jwtTokenProvider.generateToken(7L, "alice"));
+        accessor.setNativeHeader("Authorization", "Bearer " + jwtTokenProvider.generateToken(7L, "alice", "sid-live"));
         // A stale userId header must not override the token.
         accessor.setNativeHeader("userId", "8");
 
         send(accessor);
 
         assertEquals("7", accessor.getUser().getName());
-        verify(sessionRegistry).registerSession(7L, "session-1");
+        verify(sessionRegistry).registerAuthenticatedSession(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq("session-1"),
+                org.mockito.ArgumentMatchers.eq("sid-live"), org.mockito.ArgumentMatchers.any(java.time.Instant.class), org.mockito.ArgumentMatchers.any(Runnable.class));
         verify(presenceService).userConnected(7L, "session-1");
     }
 

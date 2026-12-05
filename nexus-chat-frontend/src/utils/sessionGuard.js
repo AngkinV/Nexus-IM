@@ -13,7 +13,7 @@ export function isKnownExpiredJwt(token, now = Date.now()) {
 }
 
 export function isPublicAuthRequest(url) {
-  return /^\/(?:api\/)?auth\/(?:login|register|send-code|verify-code)(?:[?#]|$)/.test(String(url))
+  return /^\/(?:api\/)?auth\/(?:login|register|send-code|verify-code|registration-policy|recovery-policy|recovery-code|reset-password)(?:[?#]|$)/.test(String(url))
 }
 
 /** Fixed local destination only; never accept a server-controlled redirect. */

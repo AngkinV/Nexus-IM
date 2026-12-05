@@ -55,6 +55,13 @@ export const authAPI = {
     register: ({ email, username, password, nickname, phone, avatarUrl, verificationCode, inviteCode }) =>
         apiClient.post('/auth/register', { email, username, password, nickname, phone, avatarUrl, verificationCode, inviteCode }),
 
+    getRecoveryPolicy: () => apiClient.get('/auth/recovery-policy'),
+
+    sendRecoveryCode: (email) => apiClient.post('/auth/recovery-code', { email }),
+
+    resetPassword: ({ email, code, newPassword, twoFactorCode }) =>
+        apiClient.post('/auth/reset-password', { email, code, newPassword, twoFactorCode }),
+
     getRegistrationPolicy: () =>
         apiClient.get('/auth/registration-policy'),
 
@@ -195,7 +202,11 @@ export const chatAPI = {
         apiClient.get(`/chats/${chatId}`, { params: { userId } }),
 
     deleteChat: (chatId, userId) =>
-        apiClient.delete(`/chats/${chatId}`, { params: { userId } })
+        apiClient.delete(`/chats/${chatId}`, { params: { userId } }),
+
+    // Compatibility facade used by the existing chat read-state synchronizer.
+    markChatMessagesAsRead: (chatId, userId) =>
+        apiClient.put(`/messages/chat/${chatId}/read`, null, { params: { userId } })
 }
 
 // Message API
@@ -205,6 +216,9 @@ export const messageAPI = {
 
     getChatMessages: (chatId, userId, page = 0, size = 50) =>
         apiClient.get(`/messages/chat/${chatId}`, { params: { userId, page, size } }),
+
+    aroundMessage: (chatId, messageId, size = 50) =>
+        apiClient.get(`/messages/chat/${chatId}/around/${messageId}`, { params: { size } }),
 
     searchMessages: (chatId, query, page = 0, size = 30) =>
         apiClient.get(`/messages/chat/${chatId}/search`, { params: { query, page, size } }),

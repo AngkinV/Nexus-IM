@@ -10,43 +10,62 @@
       </button>
     </div>
 
-    <!-- One capsule: attach on the left, the text, then the quiet extras and send. -->
+    <!-- The phone capsule stays one row; the existing actions live in its + menu. -->
     <div class="composer">
-      <button class="tool-btn tool-add" type="button" @click="triggerUpload" :title="$t('chat.attachFile')" :aria-label="$t('chat.attachFile')">
+      <el-popover v-if="isMobile" v-model:visible="mobileToolsVisible" placement="top-start" trigger="click" :width="224" :show-arrow="false" popper-class="compact-compose-popover">
+        <template #reference>
+          <el-button ref="mobileMoreRef" text circle class="phone-compose-more" :title="$t('chat.composerActions')" :aria-label="$t('chat.composerActions')">
+            <span class="material-symbols-outlined">add</span>
+          </el-button>
+        </template>
+        <div class="compact-compose-menu">
+          <el-button text :aria-label="$t('chat.attachFile')" @click="chooseMobileAction('file')"><span class="material-symbols-outlined">attach_file</span><span>{{ $t('chat.attachFile') }}</span></el-button>
+          <el-button text :aria-label="$t('chat.emoji')" @click="chooseMobileAction('emoji')"><span class="material-symbols-outlined">sentiment_satisfied</span><span>{{ $t('chat.emoji') }}</span></el-button>
+          <el-button text :aria-label="$t('chat.image')" @click="chooseMobileAction('image')"><span class="material-symbols-outlined">image</span><span>{{ $t('chat.image') }}</span></el-button>
+          <el-button text :aria-label="$t('chat.voiceMessage')" @click="chooseMobileAction('voice')"><span class="material-symbols-outlined">mic</span><span>{{ $t('chat.voiceMessage') }}</span></el-button>
+        </div>
+      </el-popover>
+      <button v-else class="tool-btn tool-add" type="button" @click="triggerUpload" :title="$t('chat.attachFile')" :aria-label="$t('chat.attachFile')">
         <span class="material-symbols-outlined">add</span>
       </button>
 
       <div class="input-field">
         <el-input
+          ref="editorRef"
           v-model="content"
           type="textarea"
-          :autosize="{ minRows: 1, maxRows: 5 }"
-          :placeholder="$t('chat.composerPlaceholder')"
+          :autosize="{ minRows: 1, maxRows: isMobile ? 4 : 5 }"
+          :placeholder="$t(isMobile ? 'chat.mobileComposerPlaceholder' : 'chat.composerPlaceholder')"
           resize="none"
           class="custom-textarea"
-          @keydown.enter.prevent="handleEnter"
+          @keydown.enter="handleEnter"
         />
       </div>
 
       <div class="composer-tools">
         <el-popover
           placement="top-end"
-          trigger="click"
-          :width="320"
+          :trigger="isMobile ? [] : 'click'"
+          :visible="isMobile ? mobileEmojiVisible : undefined"
+          :virtual-triggering="isMobile"
+          :virtual-ref="isMobile ? mobileMoreRef?.$el : undefined"
+          :width="isMobile ? 288 : 320"
           :show-arrow="false"
-          popper-class="emoji-popper"
+          :popper-class="isMobile ? 'emoji-popper compact-emoji-popper' : 'emoji-popper'"
+          @update:visible="value => { if (isMobile) mobileEmojiVisible = value }"
         >
           <template #reference>
             <button class="tool-btn" type="button" :title="$t('chat.emoji')" :aria-label="$t('chat.emoji')" @click="pickerTheme = currentTheme()">
               <span class="material-symbols-outlined">sentiment_satisfied</span>
             </button>
           </template>
-          <EmojiPicker
-            :native="true"
-            :theme="pickerTheme"
-            :disable-skin-tones="true"
-            @select="onEmoji"
-          />
+          <div ref="emojiPanelRef" :class="{ 'compact-emoji-panel': isMobile }" :tabindex="isMobile ? -1 : undefined" @keydown.esc.stop="mobileEmojiVisible = false">
+            <div v-if="isMobile" class="compact-emoji-heading">
+              <span>{{ $t('chat.emoji') }}</span>
+              <el-button text circle :aria-label="$t('common.close')" @click="mobileEmojiVisible = false"><span class="material-symbols-outlined">close</span></el-button>
+            </div>
+            <EmojiPicker :native="true" :theme="pickerTheme" :disable-skin-tones="true" @select="onEmoji" />
+          </div>
         </el-popover>
         <button class="tool-btn" type="button" @click="triggerUpload" :title="$t('chat.image')" :aria-label="$t('chat.image')">
           <span class="material-symbols-outlined">image</span>
@@ -76,7 +95,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, inject, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import FileUpload from '@/components/common/FileUpload.vue'
@@ -95,19 +114,44 @@ defineProps({
 })
 const content = ref('')
 const fileUploadRef = ref(null)
+const editorRef = ref(null)
+const mobileMoreRef = ref(null)
+const emojiPanelRef = ref(null)
+const mobileToolsVisible = ref(false)
+const mobileEmojiVisible = ref(false)
+const readPhoneViewport = () => typeof window !== 'undefined' && (window.innerWidth <= 768 || Boolean(window.matchMedia?.('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)')?.matches))
+const fallbackMobile = ref(readPhoneViewport())
+const isMobile = inject('isMobile', fallbackMobile)
+const paneVisible = inject('mobileMiddleVisible', ref(true))
+const updatePhoneFallback = () => { fallbackMobile.value = readPhoneViewport() }
+onMounted(() => { if (typeof window !== 'undefined') window.addEventListener?.('resize', updatePhoneFallback) })
+onBeforeUnmount(() => { if (typeof window !== 'undefined') window.removeEventListener?.('resize', updatePhoneFallback) })
+const closeMobilePopovers = () => { mobileToolsVisible.value = false; mobileEmojiVisible.value = false }
+watch([isMobile, paneVisible], closeMobilePopovers)
+watch(mobileEmojiVisible, async shown => {
+  await nextTick()
+  if (shown) emojiPanelRef.value?.focus()
+  else if (isMobile.value && paneVisible.value) mobileMoreRef.value?.$el?.focus()
+})
+const chooseMobileAction = action => {
+  mobileToolsVisible.value = false
+  if (action === 'emoji') { pickerTheme.value = currentTheme(); mobileEmojiVisible.value = true }
+  else if (action === 'file' || action === 'image') triggerUpload()
+  else if (action === 'voice') showComingSoon()
+}
 
 // Prism is dark-only, so the emoji picker always renders in dark mode.
 const pickerTheme = ref('dark')
 const currentTheme = () => 'dark'
 const onEmoji = (e) => {
   content.value += e.i
+  if (isMobile.value) { mobileEmojiVisible.value = false; nextTick(() => editorRef.value?.focus()) }
 }
 
 const handleEnter = (e) => {
-  if (e.shiftKey) {
-    // Allow new line
-    return
-  }
+  // Phone Return inserts a line; desktop Enter sends. Never send during IME composition.
+  if (e.isComposing || e.keyCode === 229 || e.shiftKey || isMobile.value) return
+  e.preventDefault()
   sendMessage()
 }
 
@@ -327,7 +371,7 @@ const handleUploadError = (error) => {
   background: #e2e2e2;
 }
 
-@media (pointer: coarse) {
+@media (max-width: 768px), (pointer: coarse) {
   .composer {
     border-radius: 28px;
   }
@@ -346,6 +390,33 @@ const handleUploadError = (error) => {
   }
 }
 
+/* Compact phone row: 44px + action, usable editor, 44px send; no hidden functionality. */
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .input-container { padding-inline: 8px; }
+  .composer {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: end;
+    gap: 4px;
+    padding: 6px;
+    min-height: 56px;
+    border-radius: 28px;
+  }
+  .input-field { grid-column: 2; grid-row: 1; align-self: center; }
+  .phone-compose-more { grid-column: 1; grid-row: 1; }
+  .phone-compose-more.el-button.is-text { width: 44px; height: 44px; margin: 0; padding: 0; border: 0; background: transparent; color: var(--field-icon); }
+  .phone-compose-more .material-symbols-outlined { font-size: 22px; }
+  .composer-tools { display: none; }
+  .send-btn { grid-column: 3; grid-row: 1; width: 44px; height: 44px; }
+  .custom-textarea :deep(.el-textarea__inner) { min-height: 28px !important; max-height: 96px; padding: 4px 2px; font-size: 16px; line-height: 22px; }
+}
+.compact-compose-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.compact-compose-menu :deep(.el-button) { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 6px; border-radius: 12px; font-size: 12px; }
+.compact-compose-menu :deep(.el-button > span) { display: flex; align-items: center; gap: 6px; white-space: normal; text-align: left; }
+.compact-compose-menu .material-symbols-outlined { flex: none; font-size: 18px; }
+.compact-emoji-heading { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 13px; }
+.compact-emoji-heading :deep(.el-button) { min-width: 44px; min-height: 44px; margin: 0; }
+
 @media (prefers-reduced-motion: reduce) {
   .composer,
   .tool-btn,
@@ -353,4 +424,10 @@ const handleUploadError = (error) => {
     transition: none;
   }
 }
+</style>
+
+<style>
+.compact-compose-popover { max-width: calc(100vw - 32px); }
+.compact-emoji-popper { max-width: calc(100vw - 24px); }
+.compact-emoji-popper .v3-emoji-picker { width: 100% !important; max-width: 100%; }
 </style>

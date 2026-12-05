@@ -37,10 +37,15 @@ public class VerificationCodeService {
     @Value("${verification.code.daily-limit-global:0}")
     private int dailyLimitGlobal;
 
+    @Value("${nexus.audit.mail-disabled:false}")
+    private boolean auditMailDisabled;
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     @Transactional
     public void sendVerificationCode(String email, CodeType type) {
+        // Synchronous gate: audit cannot save a proof or report async SMTP success.
+        if (auditMailDisabled) throw new BusinessException("SMTP unconfigured in audit profile");
         // Check if email already registered (for REGISTER type)
         if (type == CodeType.REGISTER && userRepository.existsByEmail(email)) {
             throw new BusinessException("该邮箱已被注册");
@@ -83,7 +88,7 @@ public class VerificationCodeService {
         // Send email
         emailService.sendVerificationCode(email, code);
 
-        log.info("验证码已发送: email={}, type={}", email, type);
+        log.info("验证码发送任务已提交: email={}, type={}", email, type);
     }
 
     @Transactional
@@ -92,7 +97,7 @@ public class VerificationCodeService {
                 .findByEmailAndCodeAndTypeAndUsedFalse(email, code, type);
 
         if (verificationCode.isEmpty()) {
-            log.warn("验证码不存在或已使用: email={}, code={}", email, code);
+            log.warn("验证码不存在或已使用: email={}", email);
             return false;
         }
 
@@ -109,6 +114,12 @@ public class VerificationCodeService {
 
         log.info("验证码验证成功: email={}", email);
         return true;
+    }
+
+    @Transactional
+    public boolean consumeRecoveryCode(String email, String code) {
+        return code != null && code.matches("[0-9]{6}")
+                && codeRepository.consumeValid(email, code, CodeType.RESET_PASSWORD, LocalDateTime.now()) == 1;
     }
 
     public boolean hasValidCode(String email, CodeType type) {

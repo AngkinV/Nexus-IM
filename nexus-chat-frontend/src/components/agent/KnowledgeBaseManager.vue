@@ -7,10 +7,10 @@
   <el-dialog
     v-model="visibleModel"
     :title="$t('agent.knowledge.title')"
-    width="820px"
-    draggable
-    overflow
-    :modal="false"
+    width="min(820px, 94vw)"
+    :draggable="!isMobile"
+    :overflow="!isMobile"
+    :modal="isMobile"
     :close-on-click-modal="false"
     :z-index="10010"
     append-to-body
@@ -135,13 +135,14 @@
   <el-dialog
     v-model="formDialog"
     :title="form.kbId ? $t('agent.knowledge.editTitle') : $t('agent.knowledge.createTitle')"
-    width="540px"
+    width="min(540px, 94vw)"
     :close-on-click-modal="false"
     :z-index="10020"
     append-to-body
-    draggable
+    :draggable="!isMobile"
+    class="knowledge-form-dialog"
   >
-    <el-form :model="form" label-width="120px" label-position="left">
+    <el-form :model="form" :label-width="isMobile ? '100%' : '120px'" :label-position="isMobile ? 'top' : 'left'">
       <el-form-item :label="$t('agent.knowledge.fieldName')" required>
         <el-input v-model="form.name" maxlength="120" show-word-limit />
       </el-form-item>
@@ -163,6 +164,7 @@
       <el-form-item :label="$t('agent.knowledge.fieldEmbeddingService')">
         <el-select
           v-model="form.embeddingCredentialId"
+          popper-class="knowledge-form-select"
           :disabled="embeddingLocked"
           clearable
           :placeholder="$t('agent.knowledge.embeddingPlaceholder')"
@@ -221,7 +223,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, inject, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, Delete, Upload } from '@element-plus/icons-vue'
@@ -236,6 +238,7 @@ const emit = defineEmits(['update:visible'])
 const { t } = useI18n()
 const store = useKnowledgeStore()
 const providersStore = useAgentProvidersStore()
+const isMobile = inject('isMobile', ref(false))
 
 const visibleModel = computed({
   get: () => props.visible,
@@ -574,6 +577,46 @@ function onDialogClose() {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
 }
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .kb-toolbar,
+  .kb-row-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .kb-help,
+  .kb-name,
+  .kb-counters {
+    flex-basis: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .kb-row-header :deep(.el-tag) {
+    max-width: 100%;
+  }
+
+  :deep(.el-collapse-item__header) {
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+    line-height: 1.5;
+  }
+
+  .kb-body {
+    padding-inline: 0;
+  }
+
+  .kb-actions .el-button {
+    margin-left: 0;
+  }
+
+  .kb-format-hint {
+    margin-left: 0;
+    width: 100%;
+  }
+}
 </style>
 
 <style>
@@ -591,5 +634,9 @@ function onDialogClose() {
 .el-overlay-message-box:has(.kb-confirm-on-top),
 .el-overlay:has(.kb-confirm-on-top) {
   z-index: 20000 !important;
+}
+
+.el-popper.knowledge-form-select {
+  z-index: 10030 !important;
 }
 </style>

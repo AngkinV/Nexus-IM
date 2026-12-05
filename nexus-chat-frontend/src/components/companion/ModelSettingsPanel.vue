@@ -874,4 +874,51 @@ async function save() {
     max-height: calc(100vh - 76px);
   }
 }
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .ms-overlay {
+    height: var(--app-height);
+    bottom: auto;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  .ms-panel {
+    max-width: none;
+    max-height: calc(var(--app-height) - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  .ms-head,
+  .ms-foot,
+  .ms-foot-right {
+    flex-wrap: wrap;
+  }
+
+  .ms-head-left {
+    flex: 1;
+  }
+
+  .ms-head-left h3 {
+    overflow-wrap: anywhere;
+  }
+
+  .ms-icon-btn,
+  .ms-btn,
+  .ms-select {
+    min-height: 44px;
+  }
+
+  .ms-icon-btn {
+    min-width: 44px;
+  }
+
+  .ms-field--inline {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ms-panel :deep(.el-input__inner),
+  .ms-select {
+    font-size: 16px;
+  }
+}
 </style>

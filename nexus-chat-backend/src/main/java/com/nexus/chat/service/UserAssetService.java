@@ -24,6 +24,12 @@ import java.util.*;
 @RequiredArgsConstructor
 public class UserAssetService {
     private final ObjectMapper mapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private UserAssetLifecycle lifecycle;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PublicStorageBaseline storageBaseline;
+    @Value("${nexus.quota.enabled:false}") private boolean quotaEnabled;
+    @Value("${nexus.quota.storage-roots:uploads,storage}") private List<String> quotaRoots;
     @Value("${companion.assets.user-dir:storage/companion-user-assets}")
     private String rootDir;
     @Value("${companion.assets.models-dir:../nexus-chat-frontend/public/models}")
@@ -65,11 +71,13 @@ public class UserAssetService {
     private static final Map<String, String> PORTRAIT_TYPES = Map.of(
             ".png", "image/png", ".jpg", "image/jpeg", ".jpeg", "image/jpeg", ".webp", "image/webp");
     // A fixed stripe array avoids retaining one lock forever for every user id.
-    private final Object[] locks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
+    private static final Object[] locks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
     private Object lock(Long owner) { return locks[Math.floorMod(owner.hashCode(), locks.length)]; }
 
     private Path directory(Long owner) throws IOException {
+        if (owner == null || owner <= 0) throw new IOException("Invalid asset owner");
         Path root = Paths.get(rootDir).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(root)) throw new IOException("Invalid asset root");
         Files.createDirectories(root);
         Path dir = root.resolve(owner.toString());
         if (Files.isSymbolicLink(dir)) throw new IOException("Invalid asset directory");
@@ -78,17 +86,72 @@ public class UserAssetService {
     }
     private List<Map<String, Object>> read(Long owner) throws IOException {
         Path manifest = directory(owner).resolve("library.json");
-        if (!Files.exists(manifest)) return new ArrayList<>();
+        if (Files.isSymbolicLink(manifest)) throw new IOException("Invalid asset manifest");
+        if (Files.notExists(manifest, LinkOption.NOFOLLOW_LINKS)) return new ArrayList<>();
         return new ArrayList<>(mapper.readValue(manifest.toFile(), new TypeReference<List<Map<String, Object>>>() {}));
     }
-    private void save(Long owner, List<Map<String, Object>> entries) throws IOException {
+    private java.nio.channels.FileChannel ownerChannel(Long owner) throws IOException {
+        Path path = directory(owner).resolve(".owner.lock");
+        return java.nio.channels.FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+    }
+    private long measured(Path dir) throws IOException {
+        long bytes = 0;
+        try (var paths = Files.walk(dir)) {
+            for (Path path : paths.toList()) {
+                if (Files.isSymbolicLink(path)) throw new IOException("Unsafe asset accounting path");
+                if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) bytes = Math.addExact(bytes, Files.size(path));
+                else if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unknown asset accounting path");
+            }
+        }
+        return bytes;
+    }
+    private long baseline() throws IOException {
+        return quotaEnabled ? storageBaseline.measure() : 0;
+    }
+    private Path mapped(Path dir, Object relative) throws IOException {
+        if (!(relative instanceof String name) || !name.matches("[a-zA-Z0-9._-]{1,100}") || name.equals(".") || name.equals(".."))
+            throw new IOException("Unsafe pending asset mapping");
+        Path path = dir.resolve(name).normalize();
+        if (!dir.equals(path.getParent()) || Files.isSymbolicLink(path)) throw new IOException("Unsafe pending asset mapping");
+        return path;
+    }
+    /** Only durable pending mappings may nominate cleanup targets; never scan-delete the library. */
+    private void recoverPending(Long owner, Path dir) throws IOException {
+        List<Map<String, Object>> entries = read(owner); // unreadable/unknown manifest => do nothing destructive
+        Set<Object> referenced = new HashSet<>();
+        for (var entry : entries) {
+            if (!(entry.get("storedName") instanceof String)) throw new IOException("Unknown manifest ownership");
+            referenced.add(entry.get("storedName"));
+        }
+        for (var row : lifecycle.pending(owner)) {
+            Path target = mapped(dir, row.get("target_relative"));
+            Path temporary = mapped(dir, row.get("temp_relative"));
+            if (!temporary.getFileName().toString().matches("\\.library-[a-zA-Z0-9-]+\\.json")
+                    || !("library.json".equals(target.getFileName().toString())
+                    || target.getFileName().toString().matches("[a-f0-9-]{36}\\.(vrm|fbx|png|jpg|jpeg|webp)")))
+                throw new IOException("Invalid pending artifact role");
+            if (!referenced.contains(temporary.getFileName().toString())) {
+                Files.deleteIfExists(temporary);
+                if (!Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Pending temporary deletion unknown");
+            }
+            // library.json and every manifest-referenced old/new asset are protected.
+            if ("library.json".equals(target.getFileName().toString()) || referenced.contains(target.getFileName().toString())) continue;
+            deleteAsset(target);
+            if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS) && Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS))
+                lifecycle.complete(owner, (String) row.get("operation_id"), measured(dir));
+            else throw new IOException("Pending asset deletion unknown");
+        }
+    }
+    private void save(Long owner, byte[] manifest, Path temporary) throws IOException {
         Path dir = directory(owner);
-        Path temporary = Files.createTempFile(dir, ".library-", ".json");
         try {
-            mapper.writeValue(temporary.toFile(), entries);
-            try { Files.move(temporary, dir.resolve("library.json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
-            catch (AtomicMoveNotSupportedException e) { Files.move(temporary, dir.resolve("library.json"), StandardCopyOption.REPLACE_EXISTING); }
+            Files.write(temporary, manifest, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+            // No non-atomic fallback: a crash must not erase the old ownership manifest.
+            Files.move(temporary, dir.resolve("library.json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally { Files.deleteIfExists(temporary); }
+        if (!Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS)
+                || !Arrays.equals(Files.readAllBytes(dir.resolve("library.json")), manifest))
+            throw new IOException("Manifest receipt unknown");
     }
     private Map<String, Object> find(List<Map<String, Object>> entries, String id, String kind) {
         if (id == null || !id.matches("[a-f0-9\\-]{36}")) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Asset not found");
@@ -287,21 +350,38 @@ public class UserAssetService {
         if (ext == null || !lower.endsWith(ext)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid asset extension");
         validateContent(kind, file);
         synchronized (lock(owner)) {
-            List<Map<String, Object>> entries = read(owner);
-            String id = UUID.randomUUID().toString();
-            String storedName = id + ext;
-            Path target = directory(owner).resolve(storedName);
-            boolean committed = false;
-            try {
-                try (var input = file.getInputStream()) { Files.copy(input, target); }
-                if (Files.size(target) > limit) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Asset file too large");
+            try (var channel = ownerChannel(owner); var ownerLock = channel.lock()) {
+                Path dir = directory(owner);
+                recoverPending(owner, dir);
+                List<Map<String, Object>> entries = read(owner);
+                String id = UUID.randomUUID().toString(), operation = UUID.randomUUID().toString();
+                String storedName = id + ext;
+                Path target = dir.resolve(storedName), temporary = dir.resolve(".library-" + operation + ".json");
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", id); entry.put("kind", kind); entry.put("fileName", name);
                 entry.put("storedName", storedName); entry.put("size", file.getSize());
                 entry.put("createdAt", java.time.Instant.now().toString());
-                entries.add(entry); save(owner, entries); committed = true;
+                entries.add(entry);
+                byte[] manifest = mapper.writeValueAsBytes(entries);
+                lifecycle.begin(owner, operation, storedName, temporary.getFileName().toString(), measured(dir),
+                        Math.addExact(file.getSize(), manifest.length), file.getSize(), baseline());
+                // No failure cleanup of target: rename may have committed the manifest
+                // before throwing. The pending mapping retains the bytes for recovery.
+                long written = 0;
+                try (var input = file.getInputStream(); var output = Files.newOutputStream(target,
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (count > file.getSize() - written) throw new IOException("Asset incoming size mismatch");
+                        output.write(buffer, 0, count); written += count;
+                    }
+                }
+                if (written != file.getSize() || Files.size(target) != written) throw new IOException("Asset receipt mismatch");
+                save(owner, manifest, temporary);
+                lifecycle.complete(owner, operation, measured(dir));
                 return view(entry);
-            } finally { if (!committed) Files.deleteIfExists(target); }
+            }
         }
     }
 
@@ -318,31 +398,61 @@ public class UserAssetService {
     }
     public Map<String, Object> rename(Long owner, String kind, String id, String name) throws IOException {
         synchronized (lock(owner)) {
-            List<Map<String, Object>> entries = read(owner);
-            Map<String, Object> entry = find(entries, id, kind);
-            entry.put("fileName", cleanName(name)); save(owner, entries);
-            return view(entry);
+            try (var channel = ownerChannel(owner); var ownerLock = channel.lock()) {
+                Path dir = directory(owner);
+                recoverPending(owner, dir);
+                List<Map<String, Object>> entries = read(owner);
+                Map<String, Object> entry = find(entries, id, kind);
+                entry.put("fileName", cleanName(name));
+                byte[] manifest = mapper.writeValueAsBytes(entries);
+                String operation = UUID.randomUUID().toString();
+                Path temporary = dir.resolve(".library-" + operation + ".json");
+                lifecycle.begin(owner, operation, "library.json", temporary.getFileName().toString(), measured(dir), manifest.length, 0, baseline());
+                save(owner, manifest, temporary);
+                lifecycle.complete(owner, operation, measured(dir));
+                return view(entry);
+            }
         }
     }
     public void deleteMotion(Long owner, String id) throws IOException {
-        synchronized (lock(owner)) {
-            List<Map<String, Object>> entries = read(owner);
-            Map<String, Object> entry = find(entries, id, "motion");
-            Path file = directory(owner).resolve((String) entry.get("storedName"));
-            // Remove the record before the bytes; readers never see an entry to
-            // a half-deleted file. Failed cleanup is retriable, not an ownership leak.
-            entries.remove(entry); save(owner, entries); Files.deleteIfExists(file);
-        }
+        deleteOwnedAsset(owner, "motion", id);
     }
-    /** The same, for a portrait of this account's own library. */
+
     public void deletePortrait(Long owner, String id) throws IOException {
+        deleteOwnedAsset(owner, "portrait", id);
+    }
+
+    private void deleteOwnedAsset(Long owner, String kind, String id) throws IOException {
         synchronized (lock(owner)) {
-            List<Map<String, Object>> entries = read(owner);
-            Map<String, Object> entry = find(entries, id, "portrait");
-            Path file = directory(owner).resolve((String) entry.get("storedName"));
-            entries.remove(entry); save(owner, entries); Files.deleteIfExists(file);
+            try (var channel = ownerChannel(owner); var ownerLock = channel.lock()) {
+                Path dir = directory(owner);
+                recoverPending(owner, dir);
+                List<Map<String, Object>> entries = read(owner);
+                Map<String, Object> entry = "portrait".equals(kind) ? find(entries, id, kind)
+                        : entries.stream().filter(e -> Objects.equals(id, e.get("id")) && kind.equals(e.get("kind"))).findFirst().orElse(null);
+                String stored = entry == null ? lifecycle.motionTarget(owner, id) : (String) entry.get("storedName");
+                if (entries.stream().anyMatch(e -> e != entry && Objects.equals(stored, e.get("storedName"))))
+                    throw new IOException("Asset still referenced by another manifest entry");
+                Path target = dir.resolve(stored).normalize();
+                if (!dir.equals(target.getParent()) || Files.isSymbolicLink(target)) throw new IOException("Unsafe asset target");
+                List<Map<String, Object>> remaining = new ArrayList<>(entries);
+                remaining.remove(entry);
+                byte[] manifest = mapper.writeValueAsBytes(remaining);
+                String operation = UUID.randomUUID().toString();
+                Path temporary = dir.resolve(".library-" + operation + ".json");
+                lifecycle.begin(owner, operation, stored, temporary.getFileName().toString(), measured(dir), manifest.length, 0, baseline());
+                // The manifest itself is the retry tombstone until deletion is proven.
+                // The journal keeps the mapping after manifest removal or save failure.
+                deleteAsset(target);
+                if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Asset deletion unknown");
+                save(owner, manifest, temporary);
+                if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS) || !Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Asset deletion receipt unknown");
+                lifecycle.complete(owner, operation, measured(dir));
+            }
         }
     }
+    protected void deleteAsset(Path target) throws IOException { Files.deleteIfExists(target); }
     public Path file(Long owner, String kind, String id) throws IOException {
         synchronized (lock(owner)) {
             Map<String, Object> entry = find(read(owner), id, kind);

@@ -21,6 +21,12 @@ import java.util.Optional;
 @Repository
 public interface KnowledgeDocumentRepository extends JpaRepository<KnowledgeDocument, Long> {
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from KnowledgeDocument d where d.docId = :docId")
+    Optional<KnowledgeDocument> findForUpdateByDocId(@org.springframework.data.repository.query.Param("docId") String docId);
+
+    List<KnowledgeDocument> findTop50ByStatusOrderByUpdatedAtAsc(IngestionStatus status);
+
     Optional<KnowledgeDocument> findByDocId(String docId);
 
     Optional<KnowledgeDocument> findByKbIdAndDocId(String kbId, String docId);
@@ -30,6 +36,29 @@ public interface KnowledgeDocumentRepository extends JpaRepository<KnowledgeDocu
     List<KnowledgeDocument> findByKbIdAndStatusOrderByCreatedAtDesc(String kbId, IngestionStatus status);
 
     boolean existsByDocId(String docId);
+
+    /** Tombstones remain stored but do not consume admission slots. */
+    default long countActiveByKbId(String kbId) {
+        return countByKbIdAndStatusNot(kbId, IngestionStatus.DELETING);
+    }
+
+    long countByKbIdAndStatusNot(String kbId, IngestionStatus status);
+
+    default List<KnowledgeDocument> findRecoverable(java.time.LocalDateTime now,
+                                                    org.springframework.data.domain.Pageable page) {
+        return findRecoverableByStatus(IngestionStatus.PENDING, IngestionStatus.PROCESSING, now, page);
+    }
+
+    @Query("select d from KnowledgeDocument d where "
+            + "(d.status = :pending) or "
+            + "(d.status = :processing and "
+            + "(d.ingestionDeadline is null or d.ingestionDeadline <= :now)) "
+            + "order by d.updatedAt asc, d.docId asc")
+    List<KnowledgeDocument> findRecoverableByStatus(
+            @org.springframework.data.repository.query.Param("pending") IngestionStatus pending,
+            @org.springframework.data.repository.query.Param("processing") IngestionStatus processing,
+            @org.springframework.data.repository.query.Param("now") java.time.LocalDateTime now,
+            org.springframework.data.domain.Pageable page);
 
     long countByKbId(String kbId);
 

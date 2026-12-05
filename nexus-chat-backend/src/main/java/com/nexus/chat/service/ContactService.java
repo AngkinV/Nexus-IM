@@ -51,6 +51,7 @@ public class ContactService {
      */
     @Transactional
     public Object addContact(Long userId, Long contactUserId, String message) {
+        new ContactInteractionPolicy(blockedUserRepository).requireAllowed(userId, contactUserId);
         // Can't add yourself
         if (userId.equals(contactUserId)) {
             throw new BusinessException("error.contact.self.add");
@@ -117,6 +118,7 @@ public class ContactService {
      */
     @Transactional
     public ContactRequestDTO sendContactRequest(Long fromUserId, Long toUserId, String message) {
+        new ContactInteractionPolicy(blockedUserRepository).requireAllowed(fromUserId, toUserId);
         // Check if request already exists
         if (contactRequestRepository.existsByFromUserIdAndToUserIdAndStatus(
                 fromUserId, toUserId, RequestStatus.PENDING)) {
@@ -170,6 +172,7 @@ public class ContactService {
             throw new BusinessException("error.friend.request.already.processed");
         }
 
+        new ContactInteractionPolicy(blockedUserRepository).requireAllowed(userId, request.getFromUserId());
         // Update request status
         request.setStatus(RequestStatus.ACCEPTED);
         contactRequestRepository.save(request);
@@ -193,8 +196,15 @@ public class ContactService {
         contactRepository.save(contact2);
 
         // Build DTOs for WebSocket notifications
-        ContactDTO contactDTOForTo = mapToContactDTO(contact1, fromUser);
-        ContactDTO contactDTOForFrom = mapToContactDTO(contact2, toUser);
+        Map<Long, UserPrivacySettings> privacyByUserId = privacySettingsRepository
+                .findByUserIdIn(List.of(fromUser.getId(), toUser.getId())).stream()
+                .collect(Collectors.toMap(UserPrivacySettings::getUserId, p -> p));
+        Map<Long, PresenceService.VisiblePresence> visible = presenceService
+                .getVisiblePresence(List.of(fromUser.getId(), toUser.getId()));
+        ContactDTO contactDTOForTo = mapToContactDTOWithPrivacy(contact1, fromUser,
+                privacyByUserId.get(fromUser.getId()), visible.get(fromUser.getId()));
+        ContactDTO contactDTOForFrom = mapToContactDTOWithPrivacy(contact2, toUser,
+                privacyByUserId.get(toUser.getId()), visible.get(toUser.getId()));
 
         // Notify both users
         WebSocketMessage wsMessageTo = new WebSocketMessage(
@@ -391,9 +401,8 @@ public class ContactService {
 
     /**
      * Get contacts list with detailed information (respecting privacy settings).
-     * Optimized: Batch-loads all data in 3 queries instead of N+1.
-     * Before: 1 + N queries (1 for contacts, N for privacy settings)
-     * After: 3 queries total (contacts, users, privacy settings)
+     * Batch-loads contacts, users, privacy and visible presence in constant SQL queries.
+     * Presence performs one additional batch privacy lookup, never per-contact SQL.
      */
     public List<ContactDTO> getContactsDetailed(Long userId) {
         List<Contact> contacts = contactRepository.findByUserId(userId);
@@ -413,12 +422,13 @@ public class ContactService {
                 .findByUserIdIn(contactUserIds).stream()
                 .collect(Collectors.toMap(UserPrivacySettings::getUserId, p -> p));
 
+        Map<Long, PresenceService.VisiblePresence> visible = presenceService.getVisiblePresence(contactUserIds);
         return contacts.stream()
                 .map(contact -> {
                     User user = usersById.get(contact.getContactUserId());
                     if (user != null) {
                         UserPrivacySettings privacy = privacyByUserId.get(user.getId());
-                        return mapToContactDTOWithPrivacy(contact, user, privacy);
+                        return mapToContactDTOWithPrivacy(contact, user, privacy, visible.get(user.getId()));
                     }
                     return null;
                 })
@@ -477,24 +487,18 @@ public class ContactService {
      * Map Contact and User to ContactDTO
      */
     private ContactDTO mapToContactDTO(Contact contact, User user) {
-        return new ContactDTO(
-                contact.getId(),
-                user.getId(),
-                user.getUsername(),
-                user.getNickname(),
-                user.getEmail(),
-                user.getPhone(),
-                user.getAvatarUrl(),
-                presenceService.getVisibleStatus(user.getId()),
-                presenceService.getVisibleLastSeen(user.getId()),
-                contact.getCreatedAt());
+        // The contact owner is the actual response/push viewer, never the subject.
+        UserPrivacySettings privacy = privacySettingsRepository.findByUserId(user.getId()).orElse(null);
+        return mapToContactDTOWithPrivacy(contact, user, privacy,
+                presenceService.getVisiblePresence(List.of(user.getId())).get(user.getId()));
     }
 
     /**
      * Map Contact and User to ContactDTO with privacy settings applied.
      * Accepts pre-loaded privacy settings to avoid N+1 queries.
      */
-    private ContactDTO mapToContactDTOWithPrivacy(Contact contact, User user, UserPrivacySettings privacy) {
+    private ContactDTO mapToContactDTOWithPrivacy(Contact contact, User user, UserPrivacySettings privacy,
+            PresenceService.VisiblePresence visible) {
         ContactDTO dto = new ContactDTO();
         dto.setId(contact.getId());
         dto.setUserId(user.getId());
@@ -504,16 +508,16 @@ public class ContactService {
         dto.setAddedAt(contact.getCreatedAt());
 
         // Apply privacy settings
-        if (privacy == null || Boolean.TRUE.equals(privacy.getShowOnlineStatus())) {
-            dto.setIsOnline(presenceService.getVisibleStatus(user.getId()));
+        if (privacy != null && visible != null && Boolean.TRUE.equals(privacy.getShowOnlineStatus())) {
+            dto.setIsOnline(visible.online());
         }
-        if (privacy == null || Boolean.TRUE.equals(privacy.getShowLastSeen())) {
-            dto.setLastSeen(presenceService.getVisibleLastSeen(user.getId()));
+        if (privacy != null && visible != null && Boolean.TRUE.equals(privacy.getShowLastSeen())) {
+            dto.setLastSeen(visible.lastSeen());
         }
-        if (privacy != null && privacy.getShowEmail()) {
+        if (privacy != null && Boolean.TRUE.equals(privacy.getShowEmail())) {
             dto.setEmail(user.getEmail());
         }
-        if (privacy != null && privacy.getShowPhone()) {
+        if (privacy != null && Boolean.TRUE.equals(privacy.getShowPhone())) {
             dto.setPhone(user.getPhone());
         }
 

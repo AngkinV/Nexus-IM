@@ -38,6 +38,8 @@ public class AgentGatewayService {
     private final ObjectMapper objectMapper;
     private final RestTemplateBuilder restTemplateBuilder;
     private final AgentProviderService providerService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private KnowledgeGatewayService knowledgeGateway;
     // Optional for contexts without scope authority; one-shot invokes fail closed.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @lombok.Setter
@@ -360,6 +362,16 @@ public class AgentGatewayService {
         body.put("session", session);
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("text", request.getInput());
+        if (request.getLinkedKbId() != null && !request.getLinkedKbId().isBlank()) {
+            // Dedicated signed RPC carries embedding credentials, never the chat key or checkpoints.
+            try {
+                var result = knowledgeGateway.query(actorUserId, KnowledgeGatewayService.QueryRequest.builder()
+                        .kbId(request.getLinkedKbId()).query(request.getInput()).topK(4).build());
+                input.put("knowledgeResult", result);
+            } catch (KnowledgeGatewayService.KnowledgeGatewayException ex) {
+                input.put("knowledgeResult", Map.of("status", "failed", "chunks", java.util.List.of()));
+            }
+        }
         if (contextMemory != null) input.put("contextMemory", contextMemory.context(request.getAuthorizedScope(),request.getInput()));
         input.put("chatId", request.getChatContext() != null ? request.getChatContext().getChatId() : null);
         if (request.getResolvedAttachments() != null && !request.getResolvedAttachments().isEmpty()) {

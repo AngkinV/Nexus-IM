@@ -5,6 +5,7 @@ See `agent开发文档/Agent 设计说明（推理、工具、记忆、安全）
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -214,7 +215,13 @@ def _apply_embedding_preset(s: "Settings") -> None:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    s = Settings()
+    audit = os.environ.get("NEXUS_AUDIT_MODE") == "true"
+    s = Settings(_env_file=None) if audit else Settings()
+    if audit:
+        # Never substitute mock output for missing account credentials.
+        s.use_real_model = True
+        if s.openai_api_key or s.embedding_api_key or s.embedding_provider:
+            raise ValueError("Audit server model credentials must remain unconfigured")
     if s.engine.strip().lower() != SUPPORTED_ENGINE:
         raise ValueError(
             f"ENGINE={s.engine!r} is no longer supported: the hand-written loop was removed. "

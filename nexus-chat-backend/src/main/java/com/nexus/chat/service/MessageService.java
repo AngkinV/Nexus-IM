@@ -53,25 +53,60 @@ public class MessageService {
     private final MessageDeliveryStatusRepository messageDeliveryStatusRepository;
     private final MessageEditHistoryRepository messageEditHistoryRepository;
     private final FileAccessService fileAccessService;
+    private final MessageRevisionService revisions;
+    private final MessagePublicationService publication;
+    private final com.nexus.chat.repository.ChatRepository chatRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private ContactInteractionPolicy interactionPolicy;
 
     /**
      * Send a message with sequence number and client message ID for deduplication.
      * Phase 3: Full reliability support.
      */
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO sendMessage(Long chatId, Long senderId, String content, Message.MessageType messageType,
             String fileUrl, String clientMsgId) {
         return sendMessage(chatId, senderId, content, messageType, fileUrl, clientMsgId, null);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO sendMessage(Long chatId, Long senderId, String content, Message.MessageType messageType,
             String fileUrl, String clientMsgId, Long replyToMessageId) {
+        revisions.lock();
         // Verify sender is a member
         if (!chatMemberRepository.existsByChatIdAndUserId(chatId, senderId)) {
             throw new BusinessException("error.chat.not.member");
         }
 
+        com.nexus.chat.model.Chat destination = chatRepository.findById(chatId)
+                .orElseThrow(() -> new BusinessException("error.chat.not.found"));
+        if (destination.getType() == com.nexus.chat.model.Chat.ChatType.direct) {
+            for (ChatMember member : chatMemberRepository.findByChatId(chatId)) {
+                if (!senderId.equals(member.getUserId())) interactionPolicy.requireAllowed(senderId, member.getUserId());
+            }
+        }
+        if (messageType == null) messageType = Message.MessageType.text;
+        if (content != null) {
+            com.nexus.chat.config.MessageValidationInterceptor.validateTextContent(content);
+            content = com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(content);
+        }
+        if (messageType == Message.MessageType.text || messageType == Message.MessageType.emoji) {
+            // Markup-only drafts cannot bypass the non-empty text contract.
+            if (content == null || content.isBlank()) throw new BusinessException("error.message.content.required");
+        }
+        String fingerprint = requestFingerprint(chatId, content, messageType, fileUrl, replyToMessageId);
+        if (clientMsgId != null && !clientMsgId.isBlank()) {
+            if (clientMsgId.length() > 128) throw new BusinessException("error.message.duplicate");
+            java.util.Optional<Message> existing = messageRepository.findRequest(senderId, clientMsgId);
+            if (existing.isPresent()) {
+                requireMatchingRequest(existing.get(), fingerprint);
+                MessageDTO original = mapToDTO(existing.get(), senderId);
+                publication.sent(original, true);
+                return original;
+            }
+        }
+        if (fileUrl != null) com.nexus.chat.config.MessageValidationInterceptor.validateUrl(fileUrl);
         fileUrl = fileAccessService.authorizeAttachment(fileUrl, senderId);
 
         if (replyToMessageId != null) {
@@ -82,16 +117,8 @@ public class MessageService {
             }
         }
 
-        // Deduplication: check if message with this clientMsgId already exists
-        if (clientMsgId != null && !clientMsgId.isEmpty()) {
-            if (messageRepository.existsByClientMessageId(clientMsgId)) {
-                log.warn("重复消息被拒绝: clientMsgId={}", clientMsgId);
-                throw new BusinessException("error.message.duplicate");
-            }
-        }
-
-        // Generate sequence number atomically
-        long sequenceNumber = messageSequenceService.nextSequenceNumber(chatId);
+        // Global transactional clock is held until commit, including max-sequence allocation.
+        long sequenceNumber = messageRepository.maxSequence(chatId) + 1;
 
         // Create message
         Message message = new Message();
@@ -100,7 +127,13 @@ public class MessageService {
         message.setContent(content);
         message.setMessageType(messageType);
         message.setFileUrl(fileUrl);
-        message.setClientMessageId(clientMsgId);
+        message.setClientRequestId(clientMsgId == null || clientMsgId.isBlank() ? null : clientMsgId);
+        message.setClientRequestFingerprint(message.getClientRequestId() == null ? null : fingerprint);
+        // Fixed 36-byte namespace fits the historical global UNIQUE column unchanged.
+        message.setClientMessageId(message.getClientRequestId() == null ? null
+                : java.util.UUID.nameUUIDFromBytes((senderId + ":" + clientMsgId)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+        message.setRevision(revisions.advance());
         message.setSequenceNumber(sequenceNumber);
         message.setReplyToMessageId(replyToMessageId);
 
@@ -129,7 +162,51 @@ public class MessageService {
         // Batch increment unread count for all members except sender (1 query)
         chatMemberRepository.incrementUnreadForOthers(chatId, senderId);
 
-        return mapToDTO(savedMessage, senderId);
+        chatRepository.findById(chatId).ifPresent(chat -> {
+            chat.setLastMessageAt(LocalDateTime.now());
+            chatRepository.save(chat);
+        });
+        MessageDTO dto = mapToDTO(savedMessage, senderId);
+        publication.sent(dto, false);
+        return dto;
+    }
+
+    private void requireMatchingRequest(Message existing, String incoming) {
+        String expected = existing.getClientRequestFingerprint();
+        if (expected == null) {
+            // Old rows have no immutable fingerprint. Recover original text only from
+            // actual edit evidence; never guess recalled content or silently overwrite.
+            if (Boolean.TRUE.equals(existing.getIsRecalled())) {
+                throw new BusinessException("error.message.request.conflict");
+            }
+            String originalContent = existing.getContent();
+            if (Boolean.TRUE.equals(existing.getIsEdited())) {
+                List<MessageEditHistory> edits = messageEditHistoryRepository
+                        .findByMessageIdOrderByEditedAtAsc(existing.getId());
+                if (edits.isEmpty()) throw new BusinessException("error.message.request.conflict");
+                originalContent = edits.get(0).getPreviousContent();
+            }
+            if (originalContent != null) originalContent =
+                    com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(originalContent);
+            expected = requestFingerprint(existing.getChatId(), originalContent, existing.getMessageType(),
+                    existing.getFileUrl(), existing.getReplyToMessageId());
+        }
+        if (!expected.equals(incoming)) throw new BusinessException("error.message.request.conflict");
+    }
+
+    private String requestFingerprint(Long chatId, String content, Message.MessageType type,
+                                      String fileUrl, Long replyToMessageId) {
+        StringBuilder encoded = new StringBuilder("request-v1;");
+        for (Object field : new Object[]{chatId, content, type, fileUrl, replyToMessageId}) {
+            if (field == null) encoded.append("-;");
+            else { String value = field.toString(); encoded.append(value.length()).append(':').append(value).append(';'); }
+        }
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(encoded.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("Required request digest unavailable", impossible);
+        }
     }
 
     public List<MessageDTO> getChatMessages(Long chatId, Long userId, int page, int size) {
@@ -138,18 +215,20 @@ public class MessageService {
             throw new BusinessException("error.chat.not.member");
         }
 
-        Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").ascending());
+        if (page < 0 || page > 10000 || size < 1 || size > 200) throw new IllegalArgumentException("Invalid history page");
+        Pageable pageable = PageRequest.of(page, size, Sort.by("id").descending());
         Page<Message> messages = messageRepository.findByChatId(chatId, pageable);
-
-        return messages.stream()
-                .map(message -> mapToDTO(message, userId))
-                .collect(Collectors.toList());
+        List<MessageDTO> result = messages.stream().map(message -> mapToDTO(message, userId)).collect(Collectors.toList());
+        java.util.Collections.reverse(result);
+        return result;
     }
 
     public List<MessageDTO> searchMessages(Long chatId, Long userId, String query, int page, int size) {
         if (!chatMemberRepository.existsByChatIdAndUserId(chatId, userId)) {
             throw new BusinessException("error.chat.not.member");
         }
+        if (page < 0 || page > 10000 || size < 1 || size > 200 || (query != null && query.length() > 1000))
+            throw new IllegalArgumentException("Invalid search page");
         String normalized = query == null ? "" : query.trim();
         if (normalized.isBlank()) {
             return List.of();
@@ -170,12 +249,17 @@ public class MessageService {
         return mapToDTO(message, userId);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO editMessage(Long messageId, Long userId, String content) {
+        revisions.lock();
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new BusinessException("error.message.not_found"));
         if (!message.getSenderId().equals(userId)) {
             throw new BusinessException("error.message.edit.forbidden");
+        }
+        // Editing is a current chat write, not a privilege retained after leaving.
+        if (!chatMemberRepository.existsByChatIdAndUserId(message.getChatId(), userId)) {
+            throw new BusinessException("error.chat.not.member");
         }
         if (Boolean.TRUE.equals(message.getIsRecalled())) {
             throw new BusinessException("error.message.recalled");
@@ -193,6 +277,8 @@ public class MessageService {
             return mapToDTO(message, userId);
         }
 
+        com.nexus.chat.config.MessageValidationInterceptor.validateTextContent(content);
+        content = com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(content);
         MessageEditHistory history = new MessageEditHistory();
         history.setMessageId(message.getId());
         history.setChatId(message.getChatId());
@@ -201,14 +287,18 @@ public class MessageService {
         history.setNewContent(content);
         messageEditHistoryRepository.save(history);
 
+        message.setRevision(revisions.advance());
         message.setContent(content);
         message.setIsEdited(true);
         message.setEditedAt(LocalDateTime.now());
-        return mapToDTO(messageRepository.save(message), userId);
+        MessageDTO dto = mapToDTO(messageRepository.save(message), userId);
+        publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_EDITED, dto);
+        return dto;
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO recallMessage(Long messageId, Long userId) {
+        revisions.lock();
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new BusinessException("error.message.not_found"));
         if (!message.getSenderId().equals(userId)) {
@@ -220,20 +310,25 @@ public class MessageService {
         if (!isWithinWindow(message.getCreatedAt(), RECALL_WINDOW_MINUTES)) {
             throw new BusinessException("error.message.recall.expired");
         }
+        message.setRevision(revisions.advance());
         message.setContent("");
         message.setFileUrl(null);
         message.setIsRecalled(true);
         message.setRecalledAt(LocalDateTime.now());
-        return mapToDTO(messageRepository.save(message), userId);
+        MessageDTO dto = mapToDTO(messageRepository.save(message), userId);
+        publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_RECALLED, dto);
+        return dto;
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public List<MessageReactionDTO> toggleReaction(Long messageId, Long userId, String emoji) {
+        revisions.lock();
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new BusinessException("error.message.not_found"));
         if (!chatMemberRepository.existsByChatIdAndUserId(message.getChatId(), userId)) {
             throw new BusinessException("error.chat.not.member");
         }
+        message.setRevision(revisions.advance());
         String normalized = normalizeEmoji(emoji);
         messageReactionRepository.findByMessageIdAndUserIdAndEmoji(messageId, userId, normalized)
                 .ifPresentOrElse(
@@ -247,12 +342,23 @@ public class MessageService {
                             messageReactionRepository.save(reaction);
                         }
                 );
-        return reactionSummary(messageId, userId);
+        List<MessageReactionDTO> summary = reactionSummary(messageId, userId);
+        publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_REACTION_UPDATED,
+            java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "reactions", summary));
+        return summary;
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public boolean markMessageDelivered(Long messageId, Long userId) {
-        return messageDeliveryStatusRepository.markDelivered(messageId, userId, LocalDateTime.now()) > 0;
+        revisions.lock();
+        Message message = requireMemberMessage(messageId, userId);
+        boolean changed = messageDeliveryStatusRepository.markDelivered(messageId, userId, LocalDateTime.now()) > 0;
+        if (changed) {
+            message.setRevision(revisions.advance());
+            publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_DELIVERED,
+                java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "userId", userId));
+        }
+        return changed;
     }
 
     public List<MessageEditHistoryDTO> getEditHistory(Long messageId, Long userId) {
@@ -273,13 +379,18 @@ public class MessageService {
                 .collect(Collectors.toList());
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void markMessageAsRead(Long messageId, Long userId) {
+        revisions.lock();
+        Message authorized = requireMemberMessage(messageId, userId);
         MessageReadStatus readStatus = messageReadStatusRepository
                 .findByMessageIdAndUserId(messageId, userId)
                 .orElseThrow(() -> new RuntimeException("Read status not found"));
 
         if (!readStatus.getIsRead()) {
+            authorized.setRevision(revisions.advance());
+            publication.event(authorized.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_READ,
+                java.util.Map.of("messageId", messageId, "chatId", authorized.getChatId(), "userId", userId));
             readStatus.setIsRead(true);
             readStatus.setReadAt(LocalDateTime.now());
             messageReadStatusRepository.save(readStatus);
@@ -298,13 +409,84 @@ public class MessageService {
         }
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void markChatMessagesAsRead(Long chatId, Long userId) {
-        // Bulk mark all unread messages as read in 1 query (was 2000+ queries for 1000 messages)
-        messageReadStatusRepository.bulkMarkAsRead(chatId, userId, LocalDateTime.now());
-
-        // Reset unread count in 1 query (was find + set + save)
+        revisions.lock();
+        if (!chatMemberRepository.existsByChatIdAndUserId(chatId, userId)) throw new BusinessException("error.chat.not.member");
+        int changed = messageReadStatusRepository.bulkMarkAsRead(chatId, userId, LocalDateTime.now());
         chatMemberRepository.resetUnreadCount(chatId, userId);
+        if (changed > 0) {
+            long revision = revisions.advance();
+            for (Message message : messageRepository.findByChatIdOrderByCreatedAtAsc(chatId)) {
+                message.setRevision(revision);
+            }
+            publication.event(chatId, com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_READ,
+                java.util.Map.of("chatId", chatId, "userId", userId, "messageId", "all"));
+        }
+    }
+
+    public record BoundedDelta(long upperRevision, long nextRevision, long nextId,
+                               boolean hasMore, List<MessageDTO> messages, List<Long> chatIds) {}
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public BoundedDelta getBoundedDelta(Long userId, long after, long afterId, Long upper, int limit) {
+        long current = revisions.current();
+        long watermark = upper == null ? current : upper;
+        if (after < 0 || afterId < 0 || watermark < after || watermark > current || limit < 1 || limit > 200)
+            throw new IllegalArgumentException("Invalid sync cursor");
+        List<Long> chats = chatMemberRepository.findByUserId(userId).stream().map(ChatMember::getChatId).toList();
+        List<Message> rows = chats.isEmpty() ? List.of() : messageRepository.boundedDelta(chats, after, afterId,
+                watermark, org.springframework.data.domain.PageRequest.of(0, limit + 1));
+        boolean more = rows.size() > limit;
+        List<Message> page = rows.subList(0, Math.min(limit, rows.size()));
+        Message last = page.isEmpty() ? null : page.get(page.size() - 1);
+        return new BoundedDelta(watermark, more ? last.getRevision() : watermark,
+                more ? last.getId() : 0, more, page.stream().map(m -> mapToDTO(m, userId)).toList(), chats);
+    }
+
+    public record HistoryWindow(List<MessageDTO> messages, boolean hasMore, Long nextBeforeId) {}
+
+    @Transactional(readOnly = true)
+    public HistoryWindow getHistoryWindow(Long chat, Long user, Long before, int size) {
+        if (!chatMemberRepository.existsByChatIdAndUserId(chat, user)) throw new BusinessException("error.chat.not.member");
+        if (size < 1 || size > 200 || (before != null && before <= 0)) throw new IllegalArgumentException("Invalid history window");
+        List<Message> rows = messageRepository.olderWindow(chat, before, org.springframework.data.domain.PageRequest.of(0, size + 1));
+        boolean more = rows.size() > size;
+        List<Message> page = new java.util.ArrayList<>(rows.subList(0, Math.min(size, rows.size())));
+        Long next = page.isEmpty() ? null : page.get(page.size() - 1).getId();
+        java.util.Collections.reverse(page);
+        return new HistoryWindow(page.stream().map(m -> mapToDTO(m, user)).toList(), more, next);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MessageDTO> getAround(Long chat, Long user, Long anchor, int size) {
+        Message target = requireMemberMessage(anchor, user);
+        if (!chat.equals(target.getChatId()) || size < 1 || size > 200) throw new IllegalArgumentException("Invalid anchor");
+        List<Message> rows = new java.util.ArrayList<>();
+        if (size > 1) rows.addAll(messageRepository.olderWindow(chat, anchor,
+                org.springframework.data.domain.PageRequest.of(0, size / 2)));
+        rows.addAll(messageRepository.newerWindow(chat, anchor,
+                org.springframework.data.domain.PageRequest.of(0, size - size / 2)));
+        rows.sort(java.util.Comparator.comparing(Message::getId));
+        return rows.stream().map(m -> mapToDTO(m, user)).toList();
+    }
+
+    public record RevisionDelta(long revision, List<MessageDTO> messages) {}
+
+    /** Snapshot cursor and DTOs together. Do not paginate by revision alone: one
+     * transaction can update multiple messages at the same revision.
+     */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public RevisionDelta getRevisionDelta(Long userId, long after) {
+        BoundedDelta delta = getBoundedDelta(userId, after, 0, null, 200);
+        if (delta.hasMore()) throw new IllegalArgumentException("Use bounded revision pagination for more than 200 changes");
+        return new RevisionDelta(delta.upperRevision(), delta.messages());
+    }
+
+    private Message requireMemberMessage(Long id, Long user) {
+        Message message = messageRepository.findById(id).orElseThrow(() -> new BusinessException("error.message.not_found"));
+        if (!chatMemberRepository.existsByChatIdAndUserId(message.getChatId(), user)) throw new BusinessException("error.chat.not.member");
+        return message;
     }
 
     private String normalizeEmoji(String emoji) {
@@ -333,23 +515,31 @@ public class MessageService {
                 .collect(Collectors.toList());
     }
 
+    private String safeContent(String content) {
+        return content == null ? null : com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(content);
+    }
+
     private MessageDTO mapToDTO(Message message) {
         return mapToDTO(message, null);
     }
 
-    private MessageDTO mapToDTO(Message message, Long viewerUserId) {
+    public MessageDTO mapToDTO(Message message, Long viewerUserId) {
         User sender = userRepository.findById(message.getSenderId()).orElse(null);
 
         MessageDTO dto = new MessageDTO();
         dto.setId(message.getId());
         dto.setChatId(message.getChatId());
         dto.setSenderId(message.getSenderId());
-        dto.setContent(message.getContent());
+        dto.setContent(Boolean.TRUE.equals(message.getIsRecalled()) ? "" : safeContent(message.getContent()));
         dto.setMessageType(message.getMessageType());
         dto.setFileUrl(message.getFileUrl());
         dto.setCreatedAt(message.getCreatedAt());
         dto.setSequenceNumber(message.getSequenceNumber());
-        dto.setClientMsgId(message.getClientMessageId());
+        dto.setClientMsgId(message.getClientRequestId() != null ? message.getClientRequestId() : message.getClientMessageId());
+        dto.setRevision(message.getRevision());
+        dto.setIsRead(viewerUserId != null && (viewerUserId.equals(message.getSenderId()) ||
+            messageReadStatusRepository.findByMessageIdAndUserId(message.getId(), viewerUserId)
+                .map(r -> Boolean.TRUE.equals(r.getIsRead())).orElse(false)));
         dto.setReplyToMessageId(message.getReplyToMessageId());
         dto.setIsEdited(Boolean.TRUE.equals(message.getIsEdited()));
         dto.setEditedAt(message.getEditedAt());
@@ -378,12 +568,12 @@ public class MessageService {
                 .count());
 
         if (message.getReplyToMessageId() != null) {
-            messageRepository.findById(message.getReplyToMessageId()).ifPresent(reply -> {
+            messageRepository.findById(message.getReplyToMessageId()).filter(reply -> message.getChatId().equals(reply.getChatId())).ifPresent(reply -> {
                 MessageDTO replyDto = new MessageDTO();
                 replyDto.setId(reply.getId());
                 replyDto.setChatId(reply.getChatId());
                 replyDto.setSenderId(reply.getSenderId());
-                replyDto.setContent(Boolean.TRUE.equals(reply.getIsRecalled()) ? "" : reply.getContent());
+                replyDto.setContent(Boolean.TRUE.equals(reply.getIsRecalled()) ? "" : safeContent(reply.getContent()));
                 replyDto.setMessageType(reply.getMessageType());
                 replyDto.setIsRecalled(Boolean.TRUE.equals(reply.getIsRecalled()));
                 replyDto.setCreatedAt(reply.getCreatedAt());

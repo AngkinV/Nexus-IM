@@ -76,14 +76,15 @@ async def ingest_document(
     a fresh chunk batch with new chunk ids — `delete_document` removes the
     old chunks first, so the public path stays consistent.
 
-    Provider handling: when ``provider`` is the embedding credential forwarded
-    by Java's KnowledgeGatewayService, its ``apiKey``/``baseUrl`` win over
-    server-side env defaults. When ``provider`` is None the standard
-    embedding-settings fallback chain in get_embeddings() applies.
+    Provider handling: ``provider`` must be the account embedding credential
+    forwarded by Java's KnowledgeGatewayService, with an explicit KB model.
+    Missing account configuration is rejected; server defaults are not used.
     """
     if not kb_id or not doc_id or not file_path or not file_type:
         raise IngestionError("kb_id / doc_id / file_path / file_type are all required")
 
+    if not provider or not provider.get("apiKey") or not provider.get("baseUrl") or not embedding_model:
+        raise IngestionError("unconfigured: bind the KB account embedding credential and model")
     api_key = provider.get("apiKey") if provider else None
     base_url = provider.get("baseUrl") if provider else None
     # Caller-supplied model (KB row) wins; fall back to provider's default
@@ -96,7 +97,7 @@ async def ingest_document(
         raise IngestionError(
             f"no embedding API key resolvable (model={info['model']}, "
             f"base_url={info['baseUrl']}). Bind a purpose=embedding credential "
-            f"to the knowledge base, or set EMBEDDING_API_KEY on the Python service."
+            f"to the knowledge base. Server embedding defaults are not used."
         )
 
     try:

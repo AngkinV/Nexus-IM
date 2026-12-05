@@ -4,7 +4,7 @@
  * Used by stores for offline-first reads and write-through caching.
  */
 import Dexie from 'dexie'
-import db from './db'
+import { getCacheDatabase } from './db'
 
 // Errors that indicate IndexedDB itself is unusable (private mode, blocked
 // storage, corrupted DB, quota exhausted, etc). When we see one of these we
@@ -77,12 +77,14 @@ const offlineStore = {
    * @returns {Promise<Array>}
    */
   async getMessages(chatId, limit = 50, offset = 0) {
+    const db = getCacheDatabase()
     return safeRead(() => db.messages
       .where('[chatId+createdAt]')
       .between([chatId, Dexie.minKey], [chatId, Dexie.maxKey])
+      .reverse()
       .offset(offset)
       .limit(limit)
-      .toArray(), [])
+      .toArray().then(rows => rows.reverse()), [])
   },
 
   /**
@@ -90,8 +92,9 @@ const offlineStore = {
    * @param {Object} message
    */
   async saveMessage(message) {
+    const db = getCacheDatabase()
     if (!message || !message.chatId) return
-    await safeWrite(async () => {
+    await safeWrite(() => db.transaction('rw', db.messages, async () => {
       // If message has a server id, check for existing
       if (message.id) {
         const existing = await db.messages.where('id').equals(message.id).first()
@@ -103,7 +106,7 @@ const offlineStore = {
 
       // If message has clientMsgId, check for optimistic duplicate
       if (message.clientMsgId) {
-        const existing = await db.messages.where('clientMsgId').equals(message.clientMsgId).first()
+        const existing = await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first()
         if (existing) {
           await db.messages.update(existing.localId, { ...existing, ...message })
           return
@@ -111,7 +114,7 @@ const offlineStore = {
       }
 
       await db.messages.add(message)
-    })
+    }))
   },
 
   /**
@@ -119,8 +122,16 @@ const offlineStore = {
    * @param {Array} messages
    */
   async saveMessages(messages) {
+    const db = getCacheDatabase()
     if (!messages || messages.length === 0) return
-    await safeWrite(() => db.messages.bulkPut(messages))
+    await safeWrite(() => db.transaction('rw', db.messages, async () => {
+      for (const message of messages) {
+        const existing = await db.messages.where('id').equals(message.id).first() ||
+          (message.clientMsgId ? await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first() : null)
+        if (existing) await db.messages.update(existing.localId, message)
+        else await db.messages.add(message)
+      }
+    }))
   },
 
   /**
@@ -129,6 +140,7 @@ const offlineStore = {
    * @returns {Promise<string|null>}
    */
   async getLatestMessageTime(chatId) {
+    const db = getCacheDatabase()
     const msgs = await safeRead(() => db.messages
       .where('chatId')
       .equals(chatId)
@@ -142,6 +154,7 @@ const offlineStore = {
    * @param {number} chatId
    */
   async clearChatMessages(chatId) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.messages.where('chatId').equals(chatId).delete())
   },
 
@@ -152,6 +165,7 @@ const offlineStore = {
    * @returns {Promise<Array>}
    */
   async getChats() {
+    const db = getCacheDatabase()
     return safeRead(() => db.chats.orderBy('lastMessageAt').reverse().toArray(), [])
   },
 
@@ -160,6 +174,7 @@ const offlineStore = {
    * @param {Object} chat
    */
   async saveChat(chat) {
+    const db = getCacheDatabase()
     if (!chat || !chat.id) return
     await safeWrite(() => db.chats.put(chat))
   },
@@ -169,6 +184,7 @@ const offlineStore = {
    * @param {Array} chats
    */
   async saveChats(chats) {
+    const db = getCacheDatabase()
     if (!chats || chats.length === 0) return
     await safeWrite(() => db.chats.bulkPut(chats))
   },
@@ -178,9 +194,11 @@ const offlineStore = {
    * @param {number} chatId
    */
   async deleteChat(chatId) {
+    const db = getCacheDatabase()
     await safeWrite(async () => {
       await db.chats.delete(chatId)
       await db.messages.where('chatId').equals(chatId).delete()
+      await db.pendingMessages.where('chatId').equals(chatId).delete()
     })
   },
 
@@ -191,6 +209,7 @@ const offlineStore = {
    * @returns {Promise<Array>}
    */
   async getContacts() {
+    const db = getCacheDatabase()
     return safeRead(() => db.contacts.toArray(), [])
   },
 
@@ -199,6 +218,7 @@ const offlineStore = {
    * @param {Array} contacts
    */
   async saveContacts(contacts) {
+    const db = getCacheDatabase()
     if (!contacts || contacts.length === 0) return
     await safeWrite(() => db.contacts.bulkPut(contacts))
   },
@@ -208,6 +228,7 @@ const offlineStore = {
    * @param {number} contactId
    */
   async removeContact(contactId) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.contacts.delete(contactId))
   },
 
@@ -217,6 +238,7 @@ const offlineStore = {
    * @param {boolean} isOnline
    */
   async updateContactStatus(contactId, isOnline) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.contacts.update(contactId, { isOnline }))
   },
 
@@ -227,9 +249,14 @@ const offlineStore = {
    * @param {Object} pendingMsg - { chatId, content, messageType, fileUrl, clientMsgId, createdAt, status }
    */
   async queuePendingMessage(pendingMsg) {
+    const db = getCacheDatabase()
     pendingMsg.status = 'pending'
     pendingMsg.createdAt = pendingMsg.createdAt || new Date().toISOString()
-    return safeRead(() => db.pendingMessages.add(pendingMsg), null)
+    return safeRead(async () => {
+      const existing = await db.pendingMessages.filter(m => m.clientMsgId === pendingMsg.clientMsgId).first()
+      if (existing) return existing.id
+      return db.pendingMessages.add({ ...pendingMsg })
+    }, null)
   },
 
   /**
@@ -237,7 +264,8 @@ const offlineStore = {
    * @returns {Promise<Array>}
    */
   async getPendingMessages() {
-    return safeRead(() => db.pendingMessages.where('status').equals('pending').toArray(), [])
+    const db = getCacheDatabase()
+    return safeRead(() => db.pendingMessages.filter(m => m.status !== 'sent').toArray(), [])
   },
 
   /**
@@ -245,6 +273,7 @@ const offlineStore = {
    * @param {number} id - local pending message id
    */
   async markPendingAsSent(id) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.pendingMessages.update(id, { status: 'sent' }))
   },
 
@@ -253,6 +282,7 @@ const offlineStore = {
    * @param {number} id
    */
   async removePendingMessage(id) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.pendingMessages.delete(id))
   },
 
@@ -260,7 +290,43 @@ const offlineStore = {
    * Remove all sent pending messages.
    */
   async clearSentPending() {
+    const db = getCacheDatabase()
     await safeWrite(() => db.pendingMessages.where('status').equals('sent').delete())
+  },
+
+  async applyRevisionPage(page) {
+    const db = getCacheDatabase()
+    if (dbDisabled) throw new Error('Durable sync unavailable')
+    // The cursor may only advance in the same transaction as the final page.
+    await db.transaction('rw', db.messages, db.chats, db.contacts, db.pendingMessages, db.syncMeta, async () => {
+      for (const id of page.removedChatIds) {
+        await db.chats.delete(id)
+        await db.messages.where('chatId').equals(id).delete()
+        await db.pendingMessages.where('chatId').equals(id).delete()
+      }
+      for (const id of page.removedContactIds) await db.contacts.delete(id)
+      for (const message of page.messages) {
+        const existing = await db.messages.where('id').equals(message.id).first() ||
+          (message.clientMsgId ? await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first() : null)
+        if (existing) await db.messages.update(existing.localId, { ...message, failed: false, status: 'sent' })
+        else await db.messages.add(message)
+        if (message.isSelf && message.clientMsgId) await db.pendingMessages.filter(m => m.clientMsgId === message.clientMsgId).delete()
+      }
+      if (page.chats.length) await db.chats.bulkPut(page.chats)
+      if (page.contacts.length) await db.contacts.bulkPut(page.contacts)
+      if (page.complete) await db.syncMeta.put({ key: 'revision', timestamp: String(page.revision) })
+    })
+  },
+
+  async updatePendingState(clientMsgId, status) {
+    const db = getCacheDatabase()
+    if (!['pending', 'sending', 'failed'].includes(status)) throw new Error('Invalid outbox state')
+    await safeWrite(() => db.pendingMessages.filter(m => m.clientMsgId === clientMsgId).modify({ status }))
+  },
+
+  async acknowledgePending(clientMsgId) {
+    const db = getCacheDatabase()
+    await safeWrite(() => db.pendingMessages.filter(m => m.clientMsgId === clientMsgId).delete())
   },
 
   // ==================== Sync Metadata ====================
@@ -271,6 +337,7 @@ const offlineStore = {
    * @returns {Promise<string|null>}
    */
   async getLastSyncTime(type) {
+    const db = getCacheDatabase()
     const meta = await safeRead(() => db.syncMeta.get(type), null)
     return meta ? meta.timestamp : null
   },
@@ -281,6 +348,7 @@ const offlineStore = {
    * @param {string} timestamp - ISO string
    */
   async setLastSyncTime(type, timestamp) {
+    const db = getCacheDatabase()
     await safeWrite(() => db.syncMeta.put({ key: type, timestamp }))
   },
 
@@ -290,6 +358,7 @@ const offlineStore = {
    * Clear all data (on logout).
    */
   async clearAll() {
+    const db = getCacheDatabase()
     await safeWrite(async () => {
       await db.messages.clear()
       await db.chats.clear()

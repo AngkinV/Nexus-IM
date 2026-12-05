@@ -15,7 +15,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.LinkedHashSet;
+import java.util.Objects;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -34,47 +39,18 @@ public class GroupService {
     private final SimpMessagingTemplate messagingTemplate;
     private final FileAccessService fileAccessService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ContactInteractionPolicy interactionPolicy;
+
     /**
      * Create a new group
      */
     @Transactional
     public GroupDTO createGroup(Long creatorId, CreateGroupRequest request) {
-        // Create group chat
-        Chat chat = new Chat();
-        chat.setType(Chat.ChatType.group);
-        chat.setName(request.getName());
-        chat.setDescription(request.getDescription());
-        chat.setAvatarUrl(fileAccessService.authorizeAvatar(request.getAvatar(), creatorId));
-        chat.setIsPrivate(request.getIsPrivate() != null ? request.getIsPrivate() : false);
-        chat.setCreatedBy(creatorId);
-        chat.setMemberCount(1); // Creator is the first member
-        Chat savedChat = chatRepository.save(chat);
-
-        // Add creator as owner
-        ChatMember creatorMember = new ChatMember();
-        creatorMember.setChatId(savedChat.getId());
-        creatorMember.setUserId(creatorId);
-        creatorMember.setRole(ChatMember.MemberRole.owner);
-        creatorMember.setIsAdmin(true);
-        chatMemberRepository.save(creatorMember);
-
-        // Add other members
-        if (request.getMemberIds() != null) {
-            for (Long memberId : new java.util.LinkedHashSet<>(request.getMemberIds())) {
-                if (!memberId.equals(creatorId)) {
-                    userRepository.findById(memberId).orElseThrow(() -> new BusinessException("error.user.not.found"));
-                    ChatMember member = new ChatMember();
-                    member.setChatId(savedChat.getId());
-                    member.setUserId(memberId);
-                    member.setRole(ChatMember.MemberRole.member);
-                    member.setIsAdmin(false);
-                    chatMemberRepository.save(member);
-                }
-            }
-            // Update member count
-            savedChat.setMemberCount((int) chatMemberRepository.countByChatId(savedChat.getId()));
-            chatRepository.save(savedChat);
-        }
+        List<Long> otherMemberIds = GroupCreationRules.validate(creatorId, request, userRepository);
+        for (Long target : otherMemberIds) interactionPolicy.requireAllowed(creatorId, target);
+        Chat savedChat = GroupCreationRules.persist(creatorId, request, otherMemberIds,
+                chatRepository, chatMemberRepository, fileAccessService);
 
         GroupDTO groupDTO = mapToGroupDTO(savedChat);
 
@@ -116,7 +92,7 @@ public class GroupService {
         ChatMember member = chatMemberRepository.findByChatIdAndUserId(groupId, userId)
                 .orElseThrow(() -> new BusinessException("error.chat.not.member"));
 
-        if (!member.getIsAdmin()) {
+        if (!canManage(chat, member)) {
             throw new BusinessException("error.group.admin.required");
         }
 
@@ -178,10 +154,15 @@ public class GroupService {
         ChatMember adminMember = chatMemberRepository.findByChatIdAndUserId(groupId, userId)
                 .orElseThrow(() -> new BusinessException("error.chat.not.member"));
 
-        if (!adminMember.getIsAdmin()) {
+        if (!canManage(chat, adminMember)) {
             throw new BusinessException("error.group.admin.add.member");
         }
 
+        // Validate actor-target pairs before any write; unrelated member blocks do not veto a shared group.
+        for (Long target : userIds) {
+            if (!chatMemberRepository.existsByChatIdAndUserId(groupId, target))
+                interactionPolicy.requireAllowed(userId, target);
+        }
         for (Long newUserId : userIds) {
             if (!chatMemberRepository.existsByChatIdAndUserId(groupId, newUserId)) {
                 // Verify user exists
@@ -225,7 +206,7 @@ public class GroupService {
         ChatMember adminMember = chatMemberRepository.findByChatIdAndUserId(groupId, adminUserId)
                 .orElseThrow(() -> new BusinessException("error.chat.not.member"));
 
-        if (!adminMember.getIsAdmin()) {
+        if (!canManage(chat, adminMember)) {
             throw new BusinessException("error.group.admin.remove.member");
         }
 
@@ -279,17 +260,31 @@ public class GroupService {
      * Get group members with role information
      */
     public List<GroupMemberDTO> getGroupMembers(Long groupId) {
-        List<ChatMember> members = chatMemberRepository.findByChatId(groupId);
+        Chat chat = chatRepository.findById(groupId)
+                .orElseThrow(() -> new BusinessException("error.group.not.found"));
+        if (chat.getType() != Chat.ChatType.group) {
+            throw new BusinessException("error.group.not.group.chat");
+        }
+        return getGroupMembers(chat);
+    }
+
+    private List<GroupMemberDTO> getGroupMembers(Chat chat) {
+        List<ChatMember> members = chatMemberRepository.findByChatId(chat.getId());
+        if (members.isEmpty()) return List.of();
+        Set<Long> ids = members.stream().map(ChatMember::getUserId).collect(Collectors.toSet());
+        Map<Long, User> users = userRepository.findAllByIdIn(ids).stream()
+                .collect(Collectors.toMap(User::getId, u -> u));
+        Map<Long, PresenceService.VisiblePresence> visible = presenceService.getVisiblePresence(ids);
         return members.stream()
-                .map(member -> {
-                    User user = userRepository.findById(member.getUserId()).orElse(null);
-                    if (user != null) {
-                        return mapToGroupMemberDTO(user, member);
-                    }
-                    return null;
-                })
-                .filter(m -> m != null)
+                .filter(member -> users.containsKey(member.getUserId()))
+                .map(member -> mapToGroupMemberDTO(users.get(member.getUserId()), member, chat,
+                        visible.get(member.getUserId())))
                 .collect(Collectors.toList());
+    }
+
+    private boolean canManage(Chat chat, ChatMember member) {
+        return (chat.getCreatedBy() != null && Objects.equals(chat.getCreatedBy(), member.getUserId()))
+                || Boolean.TRUE.equals(member.getIsAdmin());
     }
 
     /**
@@ -380,15 +375,37 @@ public class GroupService {
      */
     public List<GroupDTO> getUserGroups(Long userId) {
         List<Chat> groups = chatRepository.findUserGroups(userId);
-        return groups.stream()
-                .map(this::mapToGroupDTO)
-                .collect(Collectors.toList());
+        if (groups.isEmpty()) return List.of();
+        List<Long> groupIds = groups.stream().map(Chat::getId).toList();
+        List<ChatMember> allMembers = chatMemberRepository.findByChatIdIn(groupIds);
+        Map<Long, List<ChatMember>> membersByGroup = allMembers.stream()
+                .collect(Collectors.groupingBy(ChatMember::getChatId));
+        Set<Long> ids = allMembers.stream().map(ChatMember::getUserId).collect(Collectors.toSet());
+        Map<Long, User> users = ids.isEmpty() ? Map.of() : userRepository.findAllByIdIn(ids).stream()
+                .collect(Collectors.toMap(User::getId, u -> u));
+        Map<Long, PresenceService.VisiblePresence> visible = presenceService.getVisiblePresence(ids);
+        Map<Long, Message> latest = messageRepository.findLastMessagesByChatIds(groupIds).stream()
+                .collect(Collectors.toMap(Message::getChatId, message -> message,
+                        (left, right) -> left.getId() > right.getId() ? left : right));
+        return groups.stream().map(chat -> {
+            List<GroupMemberDTO> members = membersByGroup.getOrDefault(chat.getId(), List.of()).stream()
+                    .filter(member -> users.containsKey(member.getUserId()))
+                    .map(member -> mapToGroupMemberDTO(users.get(member.getUserId()), member, chat,
+                            visible.get(member.getUserId())))
+                    .toList();
+            return mapToGroupDTO(chat, members, latest.get(chat.getId()));
+        }).toList();
     }
 
     /**
      * Map Chat to GroupDTO
      */
     private GroupDTO mapToGroupDTO(Chat chat) {
+        return mapToGroupDTO(chat, getGroupMembers(chat),
+                messageRepository.findFirstByChatIdOrderByCreatedAtDesc(chat.getId()).orElse(null));
+    }
+
+    private GroupDTO mapToGroupDTO(Chat chat, List<GroupMemberDTO> members, Message lastMsg) {
         GroupDTO dto = new GroupDTO();
         dto.setId(chat.getId());
         dto.setName(chat.getName());
@@ -399,19 +416,11 @@ public class GroupService {
         dto.setCreatorId(chat.getCreatedBy());
         dto.setMemberCount(chat.getMemberCount());
         dto.setCreatedAt(chat.getCreatedAt());
-
-        // Get members
-        List<GroupMemberDTO> members = getGroupMembers(chat.getId());
         dto.setMembers(members);
-
-        // Get last message
-        List<Message> messages = messageRepository.findByChatIdOrderByCreatedAtDesc(chat.getId());
-        if (!messages.isEmpty()) {
-            Message lastMsg = messages.get(0);
-            dto.setLastMessage(lastMsg.getContent());
+        if (lastMsg != null) {
+            dto.setLastMessage(Boolean.TRUE.equals(lastMsg.getIsRecalled()) ? "" : lastMsg.getContent());
             dto.setLastMessageTime(lastMsg.getCreatedAt());
         }
-
         return dto;
     }
 
@@ -431,17 +440,18 @@ public class GroupService {
     /**
      * Map User and ChatMember to GroupMemberDTO
      */
-    private GroupMemberDTO mapToGroupMemberDTO(User user, ChatMember member) {
+    private GroupMemberDTO mapToGroupMemberDTO(User user, ChatMember member, Chat chat,
+                                               PresenceService.VisiblePresence visible) {
+        // createdBy is the owner authority, including legacy rows written as role=member.
+        // A stale role=owner on somebody else must not invent a second owner.
+        boolean owner = chat.getCreatedBy() != null && Objects.equals(chat.getCreatedBy(), member.getUserId());
+        boolean admin = owner || Boolean.TRUE.equals(member.getIsAdmin());
+        String role = owner ? ChatMember.MemberRole.owner.name()
+                : admin ? ChatMember.MemberRole.admin.name() : ChatMember.MemberRole.member.name();
         return new GroupMemberDTO(
-                user.getId(),
-                user.getUsername(),
-                user.getNickname(),
-                user.getAvatarUrl(),
-                presenceService.getVisibleStatus(user.getId()),
-                member.getRole().name(),
-                member.getIsAdmin(),
-                member.getJoinedAt(),
-                presenceService.getVisibleLastSeen(user.getId()));
+                user.getId(), user.getUsername(), user.getNickname(), user.getAvatarUrl(),
+                visible == null ? null : visible.online(), role, admin, member.getJoinedAt(),
+                visible == null ? null : visible.lastSeen());
     }
 
     /**
@@ -451,13 +461,24 @@ public class GroupService {
         WebSocketMessage wsMessage = new WebSocketMessage(
                 WebSocketMessage.MessageType.valueOf(eventType.replace(":", "_").replace("-", "_").toUpperCase()),
                 payload);
-        java.util.Set<Long> recipients = chatMemberRepository.findByChatId(groupId).stream()
-                .map(ChatMember::getUserId).collect(Collectors.toSet());
-        // A removed member must learn to remove this group from their local list.
+        // Snapshot the audience before deletion, but never publish uncommitted success.
+        Set<Long> recipients = chatMemberRepository.findByChatId(groupId).stream()
+                .map(ChatMember::getUserId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
         if ("group:member-left".equals(eventType) && payload instanceof Map<?, ?> data
-                && data.get("memberId") instanceof Long removedId) recipients.add(removedId);
-        for (Long recipient : recipients) {
-            redisMessageRelay.sendToUser(recipient, "/topic/user." + recipient + ".contacts", wsMessage);
+                && data.get("memberId") instanceof Number removedId) recipients.add(removedId.longValue());
+        Runnable publish = () -> {
+            for (Long recipient : recipients) {
+                // The frontend consumes GROUP_* on this actual subscribed channel.
+                redisMessageRelay.sendToUser(recipient, "/topic/user." + recipient + ".messages", wsMessage);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { publish.run(); }
+            });
+        } else {
+            publish.run();
         }
     }
 

@@ -124,7 +124,8 @@ public class CompanionMemoryEngine {
     @Transactional
     public List<CompanionMessage> history(TavernSession session, int tokenBudget) {
         if (session == null) return List.of();
-        long barrier = Optional.ofNullable(session.getSummaryResetThroughId()).orElse(0L);
+        long barrier = Math.max(Optional.ofNullable(session.getSummaryResetThroughId()).orElse(0L),
+                Optional.ofNullable(sessions.forgetBarrier(session.getUserId(), session.getRoleId())).orElse(0L));
         List<CompanionMessage> recent = new ArrayList<>();
         int budget = tokenBudget;
         boolean full = false;
@@ -161,10 +162,20 @@ public class CompanionMemoryEngine {
         return recent;
     }
 
+    public record MutationReceipt(String operation, List<Long> memoryIds, long remainingActive,
+                                  long contextBarrierThroughId, int invalidatedSessionCount,
+                                  boolean archiveDeleted, String contextPolicy) {}
+
     @Transactional
-    public void forget(Long owner, CompanionMemory row) {
+    public MutationReceipt forget(Long owner, CompanionMemory row) {
+        if (!Objects.equals(owner, row.getUserId()) || Boolean.TRUE.equals(row.getDeleted()))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"Memory not found");
         row.setDeleted(true); row.setContent(""); row.setEmbeddingVector(null); row.setEmbeddingRevision(null); memories.save(row);
-        invalidate(owner, row.getRoleId());
+        Long barrier = Math.max(Optional.ofNullable(sessions.forgetBarrier(owner,row.getRoleId())).orElse(0L),
+                messages.findLatestForRole(owner,row.getRoleId()).map(CompanionMessage::getId).orElse(0L));
+        int affected = sessions.invalidateSummaries(owner,row.getRoleId(),barrier);
+        return new MutationReceipt("forget_independent_memory",List.of(row.getId()),
+                memories.countActive(owner,row.getRoleId()),barrier,affected,false,"role_wide_old_context_quarantine");
     }
     @Transactional
     public CompanionMemory correct(Long owner,Long id,String content) {
@@ -182,7 +193,8 @@ public class CompanionMemoryEngine {
     @Transactional
     public void forgetAll(Long owner, Long role) { memories.forgetAll(owner, role); invalidate(owner, role); }
     private void invalidate(Long owner, Long role) {
-        Long barrier = messages.findLatestForRole(owner, role).map(CompanionMessage::getId).orElse(0L);
+        Long barrier = Math.max(Optional.ofNullable(sessions.forgetBarrier(owner,role)).orElse(0L),
+                messages.findLatestForRole(owner, role).map(CompanionMessage::getId).orElse(0L));
         // Archive is preserved; earlier raw context is quarantined to prevent forgotten facts being re-summarized.
         sessions.invalidateSummaries(owner, role, barrier);
     }

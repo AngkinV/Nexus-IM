@@ -21,6 +21,8 @@ class AuthServiceRegistrationTest {
     final UserRepository users = mock(UserRepository.class);
     final VerificationCodeService emailCodes = mock(VerificationCodeService.class);
     final InviteCodeRepository invites = mock(InviteCodeRepository.class);
+    final SecurityService security = mock(SecurityService.class);
+    final JwtTokenProvider jwt = mock(JwtTokenProvider.class);
 
     AuthService service(boolean inviteRequired, boolean emailCodeRequired) {
         when(users.save(any(User.class))).thenAnswer(call -> {
@@ -28,8 +30,10 @@ class AuthServiceRegistrationTest {
             user.setId(1L);
             return user;
         });
-        return new AuthService(users, mock(PasswordEncoder.class), mock(JwtTokenProvider.class), emailCodes,
-                mock(SecurityService.class), mock(FileAccessService.class),
+        when(security.recordSuccessfulLogin(1L, "ip", "agent")).thenReturn("synthetic-registration-sid");
+        when(jwt.generateToken(1L, "synthetic", "synthetic-registration-sid")).thenReturn("synthetic-signed-token");
+        return new AuthService(users, mock(PasswordEncoder.class), jwt, emailCodes,
+                security, mock(FileAccessService.class),
                 new RegistrationPolicy(invites, inviteRequired, emailCodeRequired), new LoginThrottle(0, 15));
     }
 
@@ -56,6 +60,7 @@ class AuthServiceRegistrationTest {
         when(emailCodes.verifyCode("synthetic@example.test", "123456", CodeType.REGISTER)).thenReturn(true);
         assertEquals("synthetic", service.register(request("123456", null), "ip", "agent").getUsername());
         verify(users).save(any());
+        verify(jwt).generateToken(1L, "synthetic", "synthetic-registration-sid");
         verifyNoInteractions(invites);
         assertFalse(service.registrationPolicy().inviteRequired());
         assertTrue(service.registrationPolicy().emailCodeRequired());
@@ -76,6 +81,7 @@ class AuthServiceRegistrationTest {
         assertEquals("synthetic", service.register(request(null, "good-code"), "ip", "agent").getUsername());
         verify(invites, times(1)).consume(eq(InviteCode.hash("GOOD-CODE")), any());
         verify(users).save(any());
+        verify(jwt).generateToken(1L, "synthetic", "synthetic-registration-sid");
         verifyNoInteractions(emailCodes);
         assertTrue(service.registrationPolicy().inviteRequired());
         assertFalse(service.registrationPolicy().emailCodeRequired());

@@ -64,7 +64,7 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             log.warn("WebSocket JWT token 无效");
             throw new MessageDeliveryException("Invalid JWT token");
         }
-        if (sessionRegistry.enforced() && !jwtTokenProvider.hasCurrentSessionPolicy(token)) {
+        if (sessionRegistry.requiresCurrentSessionPolicy() && !jwtTokenProvider.hasCurrentSessionPolicy(token)) {
             sessionRegistry.closeSession(accessor.getSessionId(), "session_revoked");
             throw new MessageDeliveryException("Login session policy changed; sign in again");
         }

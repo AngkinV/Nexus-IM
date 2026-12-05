@@ -6,10 +6,17 @@
     <div class="shell-column">
       <TopBar @open-command="openPalette" />
       <div class="shell-panes">
-        <LeftPanel class="panel-left" />
+        <LeftPanel
+          class="panel-left"
+          :inert="isMobile && mobileMiddleVisible"
+          :aria-hidden="isMobile && mobileMiddleVisible || undefined"
+        />
         <RoleChatView
           v-if="activeView === 'companion' && companionStore.activeRole"
           class="panel-middle"
+          :class="{ 'mobile-active': mobileMiddleVisible }"
+          :inert="isMobile && !mobileMiddleVisible"
+          :aria-hidden="isMobile && !mobileMiddleVisible || undefined"
           @back="closeRoleChat"
           @go-ai="openAiAssistant"
           @mood="tavernMood = $event"
@@ -25,7 +32,9 @@
         <MiddlePanel
           v-else
           class="panel-middle"
-          :class="{ 'mobile-active': isMobile && chatStore.activeChat }"
+          :class="{ 'mobile-active': mobileMiddleVisible }"
+          :inert="isMobile && !mobileMiddleVisible"
+          :aria-hidden="isMobile && !mobileMiddleVisible || undefined"
           @open-new-chat="handleOpenNewChat"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
@@ -51,7 +60,7 @@
 
     <!-- Mobile overlay for right panel -->
     <div
-      v-if="isMobile && showRightPanel"
+      v-if="isMobile && showRightPanel && !isAiChat"
       class="mobile-overlay"
       @click="toggleRightPanel"
     ></div>
@@ -65,7 +74,7 @@
 </template>
 
 <script setup>
-import { ref, provide, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, inject, provide, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent } from '@/router/navigation'
 import NavRail from '@/components/layout/NavRail.vue'
@@ -113,8 +122,14 @@ onUnmounted(() => { mainAlive = false; navigationIntent.invalidate() })
 // The existing /main route carries its module; a remount must not reset it.
 const activeView = computed(() => readMainState(route.query).view)
 const width = ref(window.innerWidth)
-const isMobile = computed(() => width.value <= 768)
-const handleResize = () => { width.value = window.innerWidth }
+// App is authoritative in production; isolated mounts still need a real viewport fallback.
+const readPhoneViewport = () => window.innerWidth <= 768 || Boolean(window.matchMedia?.('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)')?.matches)
+const fallbackMobile = ref(readPhoneViewport())
+const isMobile = inject('isMobile', fallbackMobile)
+const handleResize = () => {
+  width.value = window.innerWidth
+  fallbackMobile.value = readPhoneViewport()
+}
 const compactWorkbench = computed(() => activeView.value === 'ai' && !isMobile.value && width.value <= 1024)
 
 // ── Dual collapse (design: 200px<->64px dock, 320px<->44px blade) ───────────
@@ -141,20 +156,28 @@ function paneFold(key) {
 }
 const navCollapsed = paneFold(NAV_COLLAPSE_KEY)
 const listCollapsed = paneFold(LIST_COLLAPSE_KEY)
-const toggleNav = () => { navCollapsed.value = !navCollapsed.value }
+const toggleNav = () => {
+  if (isMobile.value) return
+  navCollapsed.value = !navCollapsed.value
+}
 const toggleList = () => {
-  if (isMobile.value && activeView.value === 'ai') chatStore.clearActiveChat()
-  else listCollapsed.value = !listCollapsed.value
+  if (isMobile.value) return returnToMobileList()
+  listCollapsed.value = !listCollapsed.value
 }
 
 // One keystroke into a clean canvas: collapse both, or restore both.
 const toggleCinematic = () => {
+  if (isMobile.value) return
   const collapsing = !(navCollapsed.value && listCollapsed.value)
   navCollapsed.value = collapsing
   listCollapsed.value = collapsing
 }
 
 const showRightPanel = ref(false)
+const mobileRoleChatOpen = ref(false)
+watch(isMobile, mobile => {
+  if (mobile && activeView.value === 'companion' && companionStore.activeRole) mobileRoleChatOpen.value = true
+})
 // The on-screen companion is a shortcut into the same place the nav goes, so
 // there is exactly one way in and one source of truth for "where am I".
 const openRoleChat = () => setActiveView('companion')
@@ -215,6 +238,8 @@ onMounted(() => applyViewEffects(activeView.value))
 
 const setActiveView = (view) => {
   if (!mainAlive || route.name !== 'Main') return
+  mobileRoleChatOpen.value = false
+  showRightPanel.value = false
   if (view === 'companion') {
     if (activeView.value !== 'companion' && tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) return
     const intent = navigationIntent.capture()
@@ -238,6 +263,25 @@ const setActiveView = (view) => {
 
 // Is the AI assistant currently selected? Used to hide the right info panel for the virtual chat.
 const isAiChat = computed(() => chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID || chatStore.activeChat?.type === 'AI')
+const mobileMiddleVisible = computed(() => {
+  if (!isMobile.value) return false
+  if (activeView.value === 'companion') return mobileRoleChatOpen.value && !!companionStore.activeRole
+  if (activeView.value === 'ai') return isAiChat.value
+  return activeView.value === 'chats' && !!chatStore.activeChat
+})
+const returnToMobileList = () => {
+  showRightPanel.value = false
+  if (activeView.value === 'companion') {
+    mobileRoleChatOpen.value = false
+    return
+  }
+  chatStore.clearActiveChat()
+}
+provide('mobileMiddleVisible', mobileMiddleVisible)
+provide('returnToMobileList', returnToMobileList)
+provide('openRoleConversation', () => {
+  if (mainAlive && route.name === 'Main' && activeView.value === 'companion') mobileRoleChatOpen.value = true
+})
 
 // ── Entering the tavern ──────────────────────────────────────────────────────
 // The entrance plays where characters actually are: the companion roles. The AI
@@ -431,6 +475,9 @@ const handleGlobalKeydown = (event) => {
 const toggleRightPanel = () => {
   showRightPanel.value = !showRightPanel.value
 }
+const messageLocation = ref(null)
+provide('messageLocation', messageLocation)
+provide('locateMessage', message => { messageLocation.value = { ...message, request: Date.now() } })
 provide('toggleRightPanel', toggleRightPanel)
 provide('showRightPanel', showRightPanel)
 provide('isMobile', isMobile)
@@ -567,7 +614,7 @@ onMounted(async () => {
       try {
         await syncService.flushPendingMessages((msg) => {
           return websocket.sendMessage(
-            msg.chatId, msg.senderId, msg.content, msg.messageType, msg.fileUrl
+            msg.chatId, msg.senderId, msg.content, msg.messageType, msg.fileUrl, msg.replyToMessageId, msg.clientMsgId
           ).promise
         }, userId, currentRun)
       } catch (error) {
@@ -590,8 +637,10 @@ onUnmounted(() => {
 <style scoped>
 .main-layout {
   display: flex;
-  width: 100vw;
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
   background: #131316;
   overflow: hidden;
   position: relative;
@@ -661,6 +710,10 @@ onUnmounted(() => {
 /* Dark Mode */
 /* Tablet breakpoint */
 @media (max-width: 1024px) {
+  .panel-middle {
+    min-width: 0;
+  }
+
   .panel-right {
     width: 280px;
     min-width: 260px;
@@ -668,9 +721,30 @@ onUnmounted(() => {
 }
 
 /* Mobile breakpoint */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .main-layout {
+    --composer-bottom-inset: 0px;
+    --mobile-nav-inset: 16px;
+    --mobile-nav-gap: 4px;
     position: relative;
+    flex-direction: column-reverse;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .shell-column {
+    height: auto;
+    min-height: 0;
+    width: 100%;
+  }
+
+  .panel-nav {
+    width: calc(100% - 2 * var(--mobile-nav-inset));
+    max-width: 520px;
+    height: auto;
+    align-self: center;
+    margin: 8px var(--mobile-nav-inset) max(10px, env(safe-area-inset-bottom, 0px));
   }
 
   .panel-left {
@@ -689,30 +763,41 @@ onUnmounted(() => {
     min-width: unset;
     z-index: 20;
     transform: translateX(100%);
+    visibility: hidden;
+    pointer-events: none;
     transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     background: #131316;
   }
 
   .panel-middle.mobile-active {
-    transform: translateX(0);
+    transform: none;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .panel-right {
     position: fixed;
     right: 0;
     top: 0;
-    bottom: 0;
+    bottom: auto;
+    height: var(--app-height);
     width: 85%;
     max-width: 320px;
     min-width: unset;
     z-index: 100;
     transform: translateX(100%);
+    visibility: hidden;
+    pointer-events: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     box-shadow: -4px 0 20px rgba(0, 0, 0, 0.15);
   }
 
   .panel-right:not(.collapsed) {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .panel-right.collapsed {
@@ -722,6 +807,13 @@ onUnmounted(() => {
 
   .panel-right {
     box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-middle,
+  .panel-right {
+    transition: none;
   }
 }
 
@@ -737,7 +829,7 @@ onUnmounted(() => {
   display: none;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .mobile-overlay {
     display: block;
     position: fixed;

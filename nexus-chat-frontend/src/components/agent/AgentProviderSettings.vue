@@ -11,9 +11,9 @@
     v-model="visibleModel"
     :title="$t('agent.providers.title')"
     width="min(900px, 94vw)"
-    draggable
-    overflow
-    :modal="false"
+    :draggable="!isMobile"
+    :overflow="!isMobile"
+    :modal="isMobile"
     :close-on-click-modal="false"
     :z-index="10010"
     append-to-body
@@ -104,12 +104,13 @@
     :close-on-click-modal="false"
     :z-index="10020"
     append-to-body
-    draggable
+    :draggable="!isMobile"
+    class="provider-form-dialog"
   >
-    <el-form :model="form" label-width="110px" label-position="left" :disabled="saving">
+    <el-form :model="form" :label-width="isMobile ? '100%' : '110px'" :label-position="isMobile ? 'top' : 'left'" :disabled="saving">
       <el-form-item :label="$t('agent.providers.preset')">
         <el-select
-          v-model="form.preset" filterable :teleported="false" :aria-label="$t('agent.providers.preset')"
+          v-model="form.preset" filterable :teleported="isMobile" popper-class="provider-form-select" :aria-label="$t('agent.providers.preset')"
           :placeholder="$t('agent.providers.searchVendors')" @change="applyPreset"
         >
           <el-option-group v-for="group in presetGroups" :key="group.key" :label="$t(`agent.providers.group.${group.key}`)">
@@ -172,7 +173,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
@@ -202,6 +203,7 @@ const visibleModel = computed({
 const { t } = useI18n()
 const store = useAgentProvidersStore()
 const agentStore = useAgentStore()
+const isMobile = inject('isMobile', ref(false))
 
 const activeTab = ref(props.initialPurpose) // 'chat' | 'embedding'
 watch(() => props.visible, open => { if(open) activeTab.value=props.initialPurpose })
@@ -523,6 +525,31 @@ function testOne(row) {
   color: var(--tg-text-secondary);
   margin-top: 4px;
 }
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .provider-toolbar,
+  .provider-filter {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .provider-help,
+  .provider-search {
+    flex-basis: 100%;
+  }
+
+  .provider-api-format {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .provider-api-format :deep(.el-radio-button__inner) {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    white-space: normal;
+  }
+}
 </style>
 
 <style>
@@ -536,5 +563,10 @@ function testOne(row) {
 .el-overlay-message-box:has(.provider-confirm-on-top),
 .el-overlay:has(.provider-confirm-on-top) {
   z-index: 20000 !important;
+}
+
+.el-popper.provider-form-select,
+.el-popper.provider-model-options {
+  z-index: 10030 !important;
 }
 </style>
