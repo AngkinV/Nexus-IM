@@ -11,6 +11,7 @@ const deferred = () => {
   return { promise, resolve, reject }
 }
 const model = name => ({ fileName: `${name}.vrm`, fileUrl: `/models/${name}.vrm`, size: 30, type: 'vrm' })
+const ownPortrait = { fileName: 'uploaded.png', fileUrl: '/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000001', owned: true }
 
 before(async () => {
   server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
@@ -158,31 +159,29 @@ test('invitation passes a trimmed custom name and rejects invalid names without 
 })
 
 test('declining a 3D model sends none and carries the chosen portrait', async () => {
-  const portrait = { fileName: 'portrait-2.svg', fileUrl: '/portraits/portrait-2.svg' }
   let payload
-  store.fetchInvitePortraits = async () => [portrait]
+  store.fetchInvitePortraits = async () => [ownPortrait]
   store.inviteGuest = async (...args) => { payload = args; return { id: 99, kind: 'guest' } }
   await flow.open()
-  assert.deepEqual(flow.portraits.value, [portrait])
+  assert.deepEqual(flow.portraits.value, [ownPortrait])
   flow.selectedUrl.value = 'none'
   assert.equal(flow.declinesModel.value, true)
   assert.equal(flow.canConfirm.value, true)
-  // With no portrait chosen the server picks a built-in one by her id.
+  // No chosen upload leaves the portrait empty.
   await flow.confirm()
   assert.deepEqual(payload, [7, 'rain-fireplace', 'none', null, null])
 
   await flow.open()
   flow.selectedUrl.value = 'none'
-  flow.selectedPortraitUrl.value = portrait.fileUrl
+  flow.selectedPortraitUrl.value = ownPortrait.fileUrl
   assert.equal(flow.canConfirm.value, true)
   await flow.confirm()
-  assert.deepEqual(payload, [7, 'rain-fireplace', 'none', null, '/portraits/portrait-2.svg'])
+  assert.deepEqual(payload, [7, 'rain-fireplace', 'none', null, ownPortrait.fileUrl])
 })
 
 test('a portrait that is not in the list cannot be submitted, and a chosen model carries no portrait', async () => {
-  const portrait = { fileName: 'portrait-2.svg', fileUrl: '/portraits/portrait-2.svg' }
   let payload
-  store.fetchInvitePortraits = async () => [portrait]
+  store.fetchInvitePortraits = async () => [ownPortrait]
   store.inviteGuest = async (...args) => { payload = args; return { id: 99, kind: 'guest' } }
   await flow.open()
   flow.selectedUrl.value = 'none'
@@ -192,10 +191,35 @@ test('a portrait that is not in the list cannot be submitted, and a chosen model
 
   // Choosing a 3D model again drops the portrait: it only applies without one.
   flow.selectedUrl.value = '/models/a.vrm'
-  flow.selectedPortraitUrl.value = portrait.fileUrl
+  flow.selectedPortraitUrl.value = ownPortrait.fileUrl
   assert.equal(flow.canConfirm.value, true)
   await flow.confirm()
   assert.deepEqual(payload, [7, 'rain-fireplace', '/models/a.vrm', null, null])
+})
+
+test('legacy, unowned and external portrait rows cannot be offered or submitted', async () => {
+  const refused = [
+    { fileName: 'legacy.svg', fileUrl: '/portraits/portrait-1.svg', owned: false },
+    { fileName: 'legacy.png', fileUrl: '/portraits/face.png', owned: true },
+    { ...ownPortrait, fileUrl: '/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000002', owned: false },
+    { ...ownPortrait, fileUrl: `https://external.invalid${ownPortrait.fileUrl}` },
+    { ...ownPortrait, fileUrl: `${ownPortrait.fileUrl}/../other` }
+  ]
+  store.fetchInvitePortraits = async () => [ownPortrait, ...refused, null]
+  await flow.open()
+  assert.deepEqual(flow.portraits.value, [ownPortrait])
+  flow.selectedUrl.value = 'none'
+  for (const portrait of refused) {
+    flow.selectedPortraitUrl.value = portrait.fileUrl
+    assert.equal(flow.canConfirm.value, false)
+    assert.equal(await flow.confirm(), null)
+  }
+  assert.deepEqual(selected, [])
+  store.fetchInvitePortraits = async () => refused
+  await flow.open()
+  flow.selectedUrl.value = 'none'
+  assert.deepEqual(flow.portraits.value, [])
+  assert.equal(flow.canConfirm.value, true)
 })
 
 test('unconfirmed or wrong-kind response does not claim a successful invitation', async () => {

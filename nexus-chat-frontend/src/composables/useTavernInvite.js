@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { tavernModelSupported } from '@/components/companion/modelAssetType'
+import { portraitIsPrivate } from '@/components/companion/rolePortrait'
 
 /** Request-local UI state; no new persisted preference or store. */
 export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () => {}, onError = () => {}, onUnknown = () => {} }) {
@@ -9,8 +10,7 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
   const error = ref(null)
   const selectedUrl = ref(null)
   const portraits = ref([])
-  // The portrait a guest wears when no 3D model was chosen. Null lets the
-  // client pick a built-in one by her id.
+  // Null leaves the guest without a portrait when no 3D model was chosen.
   const selectedPortraitUrl = ref(null)
   const name = ref('')
   const nameValid = computed(() => !name.value || (name.value.trim().length > 0 &&
@@ -41,8 +41,8 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
     }
   }, { flush: 'sync' })
 
-  // "No 3D model" is a choice, not an absence: the guest is seated with a
-  // portrait instead. Any other selection is a model that must still be listed.
+  // A guest can be seated without a model or portrait. A chosen asset must
+  // still be in the account's current library.
   const NO_MODEL = 'none'
   const declinesModel = computed(() => selectedUrl.value === NO_MODEL)
   const canConfirm = computed(() => visible.value && !loading.value && !error.value && nameValid.value &&
@@ -72,7 +72,7 @@ export function useTavernInvite({ store, getUserId, getSceneKey, onSuccess = () 
       if (!Array.isArray(list)) throw new Error('Invalid model list response')
       if (!Array.isArray(portraitList)) throw new Error('Invalid portrait list response')
       models.value = list.filter(tavernModelSupported)
-      portraits.value = portraitList
+      portraits.value = portraitList.filter(portrait => portrait?.owned === true && portraitIsPrivate(portrait.fileUrl))
     } catch (cause) {
       if (owned(request) && version === pickerVersion && visible.value) error.value = cause
     } finally {

@@ -1078,8 +1078,11 @@
     "portrait": "2D 立绘",
     "portraitHelp": "没有 3D 建模时显示这张立绘。支持 PNG / JPG / WebP，单张不超过 8 MB。",
     "portraitLibrary": "立绘库",
-    "portraitBuiltIn": "内置",
     "portraitUpload": "上传立绘",
+    "portraitClear": "清除立绘",
+    "portraitLibraryEmpty": "暂无上传的立绘，请使用上方「上传立绘」添加图片。",
+    "portraitEmpty": "尚未选择立绘。请在「设置 → 角色与模型」上传并选择图片。",
+    "portraitImageFailed": "立绘加载失败。请在「设置 → 角色与模型」上传或重新选择图片。",
     "portraitFileInvalid": "请选择 PNG / JPG / WebP 图片",
     "portraitApplied": "立绘已应用",
     "portraitSwitched": "立绘已切换",
@@ -1089,8 +1092,7 @@
     "portraitInUse": "使用中",
     "portraitDeleteConfirm": "确定删除立绘「{name}」？",
     "portraitLoadFailed": "立绘列表读取失败，请重试；空列表不代表服务器没有数据。",
-    "portraitAuto": "自动（按角色分配内置立绘）",
-    "modelCleared": "已改为使用立绘"
+    "modelCleared": "3D 建模已清除"
   },
   "agent": {
     "title": "AI 助手",

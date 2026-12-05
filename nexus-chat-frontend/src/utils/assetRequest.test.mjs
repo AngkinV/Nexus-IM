@@ -18,7 +18,7 @@ test('private routes require login and unsupported schemes are rejected', () => 
   assert.throws(() => assetRequest('javascript:void(0)', backend, 'test-only-credential'))
   assert.throws(() => assetRequest('file:///etc/passwd', backend, 'test-only-credential'))
 })
-test('an uploaded portrait is a private asset; a built-in one is public', () => {
+test('uploaded portraits receive authentication; legacy public paths receive no credential', () => {
   const privatePortrait = assetRequest(`/api/companion/user-assets/file/portrait/${id}`, backend, 'test-only-credential')
   assert.equal(privatePortrait.url, backend + `/api/companion/user-assets/file/portrait/${id}`)
   assert.deepEqual(privatePortrait.headers, { Authorization: 'Bearer test-only-credential' })

@@ -106,8 +106,8 @@ public class TavernSessionController {
      * invite_in_progress while this account's previous invite is still running;
      * 500 model_catalog_unavailable when the models directory cannot be read.
      *
-     * {@code portraitUrl} is optional: a built-in portrait
-     * ("/portraits/x.svg") or one from {@code GET /companion/user-assets/portraits}.
+     * {@code portraitUrl} is optional: an uploaded image from this account's
+     * {@code GET /companion/user-assets/portraits}. Omit it to leave the portrait empty.
      * A portrait that is not bindable is refused with 400 portrait_not_found.
      */
     @PostMapping("/roles/invite")

@@ -18,7 +18,7 @@ public class CompanionRoleDTO {
     private String avatarUrl;
     private String modelUrl;
     private String modelType;
-    /** The 2D portrait worn when no 3D model is on stage; null means none was chosen. */
+    /** The account's uploaded 2D portrait, shown without a 3D model; null means none was chosen. */
     private String portraitUrl;
     private Boolean active;
     /** "regular" (常驻) or "guest" (过客, met in one evening). */

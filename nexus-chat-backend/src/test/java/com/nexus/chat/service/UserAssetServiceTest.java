@@ -27,7 +27,6 @@ class UserAssetServiceTest {
         ReflectionTestUtils.setField(service, "rootDir", directory.resolve("owned").toString());
         ReflectionTestUtils.setField(service, "builtInModelsDir", directory.resolve("builtins").toString());
         ReflectionTestUtils.setField(service, "builtInMotionsConfig", directory.resolve("motions.json").toString());
-        ReflectionTestUtils.setField(service, "builtInPortraitsDir", directory.resolve("portraits").toString());
         return service;
     }
     MockMultipartFile motion() {
@@ -96,8 +95,11 @@ class UserAssetServiceTest {
         assertNotNull(javax.imageio.ImageIO.read(assets.file(7L, "portrait", id).toFile()));
         // Another account neither sees it nor can read its bytes.
         assertEquals(0, assets.listOwnPortraits(8L).size());
+        assertEquals(0, assets.listPortraits(8L).size());
         assertThrows(ResponseStatusException.class, () -> assets.file(8L, "portrait", id));
         assertEquals(1, assets.listOwnPortraits(7L).size());
+        assertEquals(assets.listOwnPortraits(7L), assets.listPortraits(7L));
+        assertEquals(true, assets.listPortraits(7L).get(0).get("owned"));
     }
 
     @Test void onlyRealPicturesWithAnAcceptedExtensionBecomePortraits() {
@@ -123,27 +125,26 @@ class UserAssetServiceTest {
         assertThrows(ResponseStatusException.class, () -> assets.file(7L, "portrait", id));
     }
 
-    @Test void builtInPortraitsAreListedOnlyWhenDeployedAndBindableOnlyInTheirOwnForm() throws Exception {
+    @Test void legacyPortraitFilesAreNeitherListedNorBindableEvenWhenPresent() throws Exception {
         Path portraits = directory.resolve("portraits");
         Files.createDirectories(portraits);
         Files.writeString(portraits.resolve("portrait-1.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        Files.writeString(portraits.resolve("portrait-2.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        Files.writeString(portraits.resolve("portrait-3.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        Files.write(portraits.resolve("face.png"), png());
         Files.writeString(portraits.resolve("notes.txt"), "not a portrait");
         assets = newService();
 
-        assertEquals(java.util.List.of("portrait-1.svg"), assets.builtInPortraitNames());
-        var listed = assets.listPortraits(7L);
-        assertEquals(1, listed.size());
-        assertEquals("/portraits/portrait-1.svg", listed.get(0).get("fileUrl"));
-        assertEquals(false, listed.get(0).get("owned"));
-
-        assertEquals("/portraits/portrait-1.svg", assets.resolvePortraitUrl(7L, "portrait-1.svg"));
-        assertEquals("/portraits/portrait-1.svg", assets.resolvePortraitUrl(7L, "/portraits/portrait-1.svg"));
+        assertTrue(assets.listPortraits(7L).isEmpty());
+        assertTrue(assets.listPortraits(8L).isEmpty());
         // Clearing is a choice, not a failure.
         assertNull(assets.resolvePortraitUrl(7L, ""));
         assertNull(assets.resolvePortraitUrl(7L, null));
         // Anything else is refused rather than stored: traversal, a remote URL, a file that is not there.
-        for (String refused : new String[]{"/portraits/../secret.svg", "/portraits/missing.svg",
-                "https://example.invalid/a.png", "/portraits/notes.txt", "/portraits/a%2Fb.svg"}) {
+        for (String refused : new String[]{"portrait-1.svg", "/portraits/portrait-1.svg",
+                "/portraits/portrait-2.svg", "/portraits/portrait-3.svg", "/portraits/face.png",
+                "/portraits/../secret.svg", "/portraits/missing.svg", "https://example.invalid/a.png",
+                "/portraits/notes.txt", "/portraits/a%2Fb.svg"}) {
             var failure = assertThrows(ResponseStatusException.class, () -> assets.resolvePortraitUrl(7L, refused));
             assertEquals(400, failure.getStatusCode().value());
             assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, failure.getReason());
@@ -154,11 +155,56 @@ class UserAssetServiceTest {
         String id = (String) assets.upload(7L, "portrait", portrait("face.png", png())).get("id");
         String url = UserAssetService.PORTRAIT_URL_PREFIX + id;
         assertEquals(url, assets.resolvePortraitUrl(7L, url));
+        assertEquals(url, assets.resolvePortraitUrl(7L, "  " + url + "  "));
         var failure = assertThrows(ResponseStatusException.class, () -> assets.resolvePortraitUrl(8L, url));
+        assertEquals(400, failure.getStatusCode().value());
         assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, failure.getReason());
         // The id of a model or motion is not a portrait, whatever the prefix is edited into.
         var other = assertThrows(ResponseStatusException.class,
                 () -> assets.resolvePortraitUrl(7L, UserAssetService.MODEL_URL_PREFIX + id));
         assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, other.getReason());
+        String motionId = (String) assets.upload(7L, "motion", motion()).get("id");
+        assertThrows(ResponseStatusException.class,
+                () -> assets.resolvePortraitUrl(7L, UserAssetService.PORTRAIT_URL_PREFIX + motionId));
+        for (String refused : new String[]{id, url + "/../other", url + "?download=1", url + "%2Fother",
+                UserAssetService.PORTRAIT_URL_PREFIX + "not-an-id"}) {
+            var refusal = assertThrows(ResponseStatusException.class, () -> assets.resolvePortraitUrl(7L, refused));
+            assertEquals(400, refusal.getStatusCode().value());
+            assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, refusal.getReason());
+        }
+    }
+
+    @Test void aMissingUploadedFileIsNeitherListedNorBindable() throws Exception {
+        var present = assets.upload(7L, "portrait", portrait("present.png", png()));
+        var missing = assets.upload(7L, "portrait", portrait("missing.png", png()));
+        Files.delete(assets.file(7L, "portrait", (String) missing.get("id")));
+
+        // The upload holds a Long size; a manifest read parses small JSON
+        // numbers as Integer. Compare the complete serialized payload, including
+        // ids, metadata and size, at the actual JSON transport boundary.
+        var mapper = new ObjectMapper();
+        assertEquals(mapper.readTree(mapper.writeValueAsString(java.util.List.of(present))),
+                mapper.readTree(mapper.writeValueAsString(assets.listPortraits(7L))));
+        var refusal = assertThrows(ResponseStatusException.class,
+                () -> assets.resolvePortraitUrl(7L, (String) missing.get("fileUrl")));
+        assertEquals(400, refusal.getStatusCode().value());
+        assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, refusal.getReason());
+        assertArrayEquals(png(), Files.readAllBytes(assets.file(7L, "portrait", (String) present.get("id"))));
+    }
+
+    @Test void aSymlinkPortraitCannotExposeAFileOutsideTheAccountLibrary() throws Exception {
+        var uploaded = assets.upload(7L, "portrait", portrait("face.png", png()));
+        Path path = assets.file(7L, "portrait", (String) uploaded.get("id"));
+        Path outside = directory.resolve("outside.png");
+        Files.write(outside, png());
+        Files.delete(path);
+        Files.createSymbolicLink(path, outside);
+
+        assertTrue(assets.listPortraits(7L).isEmpty());
+        var refusal = assertThrows(ResponseStatusException.class,
+                () -> assets.resolvePortraitUrl(7L, (String) uploaded.get("fileUrl")));
+        assertEquals(400, refusal.getStatusCode().value());
+        assertEquals(UserAssetService.PORTRAIT_NOT_FOUND, refusal.getReason());
+        assertArrayEquals(png(), Files.readAllBytes(outside));
     }
 }

@@ -407,14 +407,15 @@ class TavernSessionServiceTest {
     void decliningAModelSeatsTheGuestWithAPortraitAndNeverPicksAModel() throws Exception {
         offlinePersona(USER);
         savingAssignsAnId();
-        when(library.resolvePortraitUrl(USER, "/portraits/portrait-2.svg")).thenReturn("/portraits/portrait-2.svg");
+        String portrait = UserAssetService.PORTRAIT_URL_PREFIX + "00000000-0000-0000-0000-000000000001";
+        when(library.resolvePortraitUrl(USER, portrait)).thenReturn(portrait);
 
         var invited = service.inviteRole(USER, SCENE, TavernSessionService.NO_MODEL,
-                "/portraits/portrait-2.svg", null);
+                portrait, null);
 
         assertNull(invited.getModelUrl());
         assertNull(invited.getModelType());
-        assertEquals("/portraits/portrait-2.svg", invited.getPortraitUrl());
+        assertEquals(portrait, invited.getPortraitUrl());
         // Declining is a decision: nothing is substituted for it, and no model is paid for.
         verify(modelAssets, never()).pickForGuest(any());
         verify(modelAssets, never()).requireStageAsset(any());
@@ -422,13 +423,14 @@ class TavernSessionServiceTest {
     }
 
     @Test
-    void decliningAModelWithoutAPortraitLeavesTheBuiltInChoiceToTheClient() throws Exception {
+    void decliningAModelWithoutAPortraitLeavesBothAssetsEmpty() throws Exception {
         offlinePersona(USER);
         savingAssignsAnId();
 
         var invited = service.inviteRole(USER, SCENE, TavernSessionService.NO_MODEL, null, null);
 
         assertNull(invited.getModelUrl());
+        assertNull(invited.getModelType());
         assertNull(invited.getPortraitUrl());
         verify(library).resolvePortraitUrl(USER, null);
         verify(modelAssets, never()).pickForGuest(any());

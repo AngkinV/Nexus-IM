@@ -95,27 +95,19 @@
         </div>
 
         <div class="role-actions">
-          <button class="role-btn" type="button" :disabled="savingPortrait" @click="portraitFileInput?.click()">
+          <el-button class="role-btn" :disabled="savingPortrait" @click="portraitFileInput?.click()">
             {{ $t('companion.portraitUpload') }}
-          </button>
+          </el-button>
+          <el-button class="role-btn" :disabled="savingPortrait || !activeRole.portraitUrl" @click="switchPortrait(null)">
+            {{ $t('companion.portraitClear') }}
+          </el-button>
         </div>
         <p class="role-help">{{ $t('companion.portraitHelp') }}</p>
         <input ref="portraitFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="role-hidden-input" @change="onPortraitFile" />
 
         <p v-if="portraitError" class="role-help">{{ $t('companion.portraitLoadFailed') }}</p>
-        <div class="role-list">
-          <div
-            class="role-row"
-            :class="{ 'is-active': !activeRole.portraitUrl }"
-            role="button"
-            :aria-disabled="savingPortrait"
-            :tabindex="savingPortrait ? -1 : 0"
-            @click="switchPortrait(null)"
-            @keydown.enter="switchPortrait(null)"
-          >
-            <span class="role-row-name">{{ $t('companion.portraitAuto') }}</span>
-            <span v-if="!activeRole.portraitUrl" class="role-chip">{{ $t('companion.portraitInUse') }}</span>
-          </div>
+        <el-empty v-else-if="!portraitRows.length" :image-size="40" :description="$t('companion.portraitLibraryEmpty')" />
+        <div v-if="portraitRows.length" class="role-list">
           <div
             v-for="portrait in portraitRows"
             :key="portrait.fileUrl"
@@ -127,12 +119,10 @@
             @click="switchPortrait(portrait)"
             @keydown.enter="switchPortrait(portrait)"
           >
-            <img :key="portrait.image.url" class="role-row-thumb" :src="portrait.image.url" alt="" @error="portrait.image.onError" />
+            <img :key="portrait.image.url" class="role-row-thumb" :src="portrait.image.url" alt="" v-on="{ error: portrait.image.onError }" />
             <span class="role-row-name">{{ portrait.fileName }}</span>
-            <span v-if="!portrait.owned" class="role-chip">{{ $t('companion.portraitBuiltIn') }}</span>
             <span v-if="portrait.fileUrl === activeRole.portraitUrl" class="role-chip">{{ $t('companion.portraitInUse') }}</span>
             <button
-              v-if="portrait.owned"
               class="role-row-remove"
               type="button"
               :title="$t('companion.delete')"
@@ -218,6 +208,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { userAPI, companionAPI } from '@/services/api'
 import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import { usePortraitImages } from '@/composables/usePortraitImages'
+import { portraitIsPrivate } from './rolePortrait'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import { useRoleModelTarget } from '@/composables/useRoleModelTarget'
 
@@ -342,7 +333,7 @@ async function loadPortraits(ctx = context()) {
     const response = await userAPI.getSettingPortraits(ctx)
     if (!current(ctx)) return
     if (!Array.isArray(response.data)) throw new Error('Invalid portrait library response')
-    portraits.value = response.data
+    portraits.value = response.data.filter(portrait => portrait?.owned === true && portraitIsPrivate(portrait.fileUrl))
     portraitError.value = false
   } catch (error) {
     // A read failure is not an empty library: say so instead of showing none.
@@ -359,7 +350,7 @@ async function applyRoleModel(payload, ctx = context()) {
   await companionStore.updateRole(ctx.owner, ctx.roleId, payload)
 }
 
-// An empty modelUrl clears the 3D model, so the character wears her portrait.
+// An empty modelUrl clears the 3D model; a selected upload can then be shown.
 async function clearRoleModel() {
   const ctx = context()
   if (savingModel.value || !current(ctx, true) || !activeRole.value?.modelUrl) return
@@ -376,16 +367,15 @@ async function clearRoleModel() {
   }
 }
 
-// The portrait is stored on the role the same way the model is; an empty
-// string means "no choice", and a built-in one is picked by her id.
+// An empty string clears the portrait without assigning another image.
 async function applyRolePortrait(url, ctx = context()) {
   if (!current(ctx, true)) throw new Error('Account or role changed')
-  await companionStore.updateRole(ctx.owner, ctx.roleId, { portraitUrl: url || '' })
+  await companionStore.updateRole(ctx.owner, ctx.roleId, { portraitUrl: url })
 }
 
 async function switchPortrait(portrait) {
   const ctx = context()
-  const url = portrait?.fileUrl || ''
+  const url = portrait ? portrait.fileUrl : ''
   if (savingPortrait.value || !current(ctx, true)) return
   if (url === (activeRole.value?.portraitUrl || '')) return
   savingPortrait.value = true
@@ -414,7 +404,7 @@ async function onPortraitFile(event) {
     const upload = await userAPI.uploadSettingAsset('portrait', file, ctx)
     if (!current(ctx, true)) return
     const fileUrl = upload.data?.fileUrl
-    if (!fileUrl) throw new Error('Missing fileUrl')
+    if (!portraitIsPrivate(fileUrl)) throw new Error('Invalid portrait upload response')
     await applyRolePortrait(fileUrl, ctx)
     if (!current(ctx, true)) return
     await loadPortraits(ctx)
@@ -443,7 +433,7 @@ async function removePortrait(portrait) {
     if (!current(ctx)) return
     await userAPI.deleteSettingPortrait(portrait.id, ctx)
     if (!current(ctx)) return
-    // A deleted portrait cannot stay worn: fall back to a built-in one.
+    // A deleted portrait cannot stay assigned to the role.
     if (activeRole.value?.portraitUrl === portrait.fileUrl) await applyRolePortrait('', ctx)
     if (!current(ctx)) return
     await loadPortraits(ctx)
@@ -826,7 +816,7 @@ async function removeMotion(motion) {
   border-radius: 4px;
   border: 1px solid rgba(68, 71, 72, 0.4);
   object-fit: cover;
-  object-position: center 18%;
+  object-position: center;
 }
 
 .role-rename {

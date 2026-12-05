@@ -14,9 +14,10 @@ import java.nio.file.*;
 import java.util.*;
 
 /**
- * The authenticated user's model/motion library. Files and metadata live on
- * the server, outside the frontend's public/build directories. Built-in assets
- * are read-only; legacy shared uploads with no trustworthy owner are not claimed.
+ * The authenticated user's model, motion and portrait library. Files and metadata live on
+ * the server, outside the frontend's public/build directories. Built-in models
+ * and motions are read-only; portraits are private uploads. Legacy shared uploads
+ * with no trustworthy owner are not claimed.
  * File ids are stable across display-name edits, so renaming cannot break roles.
  */
 @Service
@@ -31,16 +32,12 @@ public class UserAssetService {
     private String builtInModelNames;
     @Value("${companion.assets.motions-config:../nexus-chat-frontend/public/motions/motions.json}")
     private String builtInMotionsConfig;
-    @Value("${companion.assets.portraits-dir:../nexus-chat-frontend/public/portraits}")
-    private String builtInPortraitsDir;
 
     /** How a model of an account's own library is referenced, e.g. by a role that wears it. */
     public static final String MODEL_URL_PREFIX = "/api/companion/user-assets/file/model/";
     /** The same, for a 2D portrait of this account's own library. */
     public static final String PORTRAIT_URL_PREFIX = "/api/companion/user-assets/file/portrait/";
-    /** How a portrait shipped with the app is referenced, e.g. by a role that wears it. */
-    public static final String BUILT_IN_PORTRAIT_PREFIX = "/portraits/";
-    /** 400: the requested portrait is neither a deployed built-in nor one this account holds. */
+    /** 400: the requested portrait is not a private image this account currently holds. */
     public static final String PORTRAIT_NOT_FOUND = "portrait_not_found";
 
     /** The id inside a reference to a model of this library, or null when the reference is not one. */
@@ -67,13 +64,6 @@ public class UserAssetService {
      */
     private static final Map<String, String> PORTRAIT_TYPES = Map.of(
             ".png", "image/png", ".jpg", "image/jpeg", ".jpeg", "image/jpeg", ".webp", "image/webp");
-    /** What the app itself may ship: the raster formats plus SVG, which only built-ins may use. */
-    private static final Set<String> BUILT_IN_PORTRAIT_EXTENSIONS = Set.of(".png", ".jpg", ".jpeg", ".webp", ".svg");
-    /** The extension of a file name, lower-cased and including the dot; empty when it has none. */
-    private static String portraitExtensionOf(String name) {
-        int dot = name.lastIndexOf('.');
-        return dot < 0 ? "" : name.substring(dot).toLowerCase(Locale.ROOT);
-    }
     // A fixed stripe array avoids retaining one lock forever for every user id.
     private final Object[] locks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
     private Object lock(Long owner) { return locks[Math.floorMod(owner.hashCode(), locks.length)]; }
@@ -128,7 +118,7 @@ public class UserAssetService {
 
     /**
      * Only the portraits this account imported itself, and only those whose file
-     * is really there. For callers that already list the built-in ones themselves.
+     * is really there.
      */
     public List<Map<String, Object>> listOwnPortraits(Long owner) throws IOException {
         synchronized (lock(owner)) {
@@ -152,87 +142,32 @@ public class UserAssetService {
         }
     }
 
-    /**
-     * Every portrait this account may put on a character: the built-in ones
-     * shipped with the app, then the ones this account imported itself.
-     *
-     * The built-in directory is read from disk, so a portrait that is not
-     * deployed is simply not offered — the list never claims one that is missing.
-     * A directory that cannot be read is an error, never an empty list.
-     */
+    /** Only this account's uploaded portraits whose files are still present. */
     public List<Map<String, Object>> listPortraits(Long owner) throws IOException {
-        synchronized (lock(owner)) {
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (String name : builtInPortraitNames()) {
-                result.add(new LinkedHashMap<>(Map.of(
-                        "fileName", name, "fileUrl", BUILT_IN_PORTRAIT_PREFIX + name, "owned", false)));
-            }
-            for (var entry : read(owner)) if ("portrait".equals(entry.get("kind"))) result.add(view(entry));
-            return result;
-        }
-    }
-
-    /**
-     * The built-in portraits that are really deployed, by file name.
-     *
-     * Built-ins ship with the app, so they may be SVG: they are part of the
-     * frontend's own public directory, never anything an account uploaded. The
-     * upload path stays restricted to raster formats.
-     */
-    public List<String> builtInPortraitNames() throws IOException {
-        Path builtIn = Paths.get(builtInPortraitsDir).toAbsolutePath().normalize();
-        if (!Files.isDirectory(builtIn)) return List.of();
-        try (var files = Files.list(builtIn)) {
-            return files.filter(p -> Files.isRegularFile(p) && !Files.isSymbolicLink(p)
-                            && BUILT_IN_PORTRAIT_EXTENSIONS.contains(portraitExtensionOf(p.getFileName().toString())))
-                    .map(p -> p.getFileName().toString()).sorted().toList();
-        }
-    }
-
-    /**
-     * Whether a reference names a built-in portrait that is really deployed, and
-     * returns it in the one form it is stored in. Null for anything else: an
-     * account's own portrait, a path that escapes the directory, or a file that
-     * is not there.
-     */
-    public String canonicalBuiltInPortrait(String url) throws IOException {
-        if (url == null) return null;
-        String trimmed = url.trim();
-        String name = trimmed.startsWith(BUILT_IN_PORTRAIT_PREFIX)
-                ? trimmed.substring(BUILT_IN_PORTRAIT_PREFIX.length()) : trimmed;
-        if (name.isEmpty() || name.contains("..")) return null;
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c < 0x20 || c == 0x7F || "/\\%:?#".indexOf(c) >= 0) return null;
-        }
-        if (!BUILT_IN_PORTRAIT_EXTENSIONS.contains(portraitExtensionOf(name))) return null;
-        return builtInPortraitNames().contains(name) ? BUILT_IN_PORTRAIT_PREFIX + name : null;
+        return listOwnPortraits(owner);
     }
 
     /**
      * The one form a portrait reference is stored in, or null when the reference
      * clears the choice.
      *
-     * A portrait is bindable when it is a built-in that is really deployed, or one
-     * this account holds in its own library — never because it merely looks like a
-     * path. Anything else is a 400, and a library that cannot be read is a 500:
+     * A portrait is bindable only when this account holds its uploaded file in
+     * its own library. Anything else is a 400, and a library that cannot be read is a 500:
      * "not there" and "could not look" are different answers.
      */
     public String resolvePortraitUrl(Long owner, String requested) throws IOException {
         if (requested == null) return null;
         String trimmed = requested.trim();
         if (trimmed.isEmpty()) return null;
-        if (trimmed.startsWith(PORTRAIT_URL_PREFIX)) {
-            try {
-                file(owner, "portrait", trimmed.substring(PORTRAIT_URL_PREFIX.length()));
-            } catch (ResponseStatusException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
-            }
-            return trimmed;
+        if (!trimmed.startsWith(PORTRAIT_URL_PREFIX)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
         }
-        String canonical = canonicalBuiltInPortrait(trimmed);
-        if (canonical == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
-        return canonical;
+        try {
+            file(owner, "portrait", trimmed.substring(PORTRAIT_URL_PREFIX.length()));
+        } catch (ResponseStatusException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, PORTRAIT_NOT_FOUND);
+        }
+        return trimmed;
     }
 
     public List<Map<String, Object>> listModels(Long owner) throws IOException {

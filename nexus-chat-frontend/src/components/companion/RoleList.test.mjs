@@ -112,6 +112,7 @@ async function mount({ roles = seats(), locale = 'en' } = {}) {
   app.provide('toggleList', () => calls.push(['list']))
   app.use(createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false }))
   for (const [name,tag] of [['ElInput','input'],['ElForm','form'],['ElFormItem','label']]) app.component(name,{inheritAttrs:false,setup:(_, {slots,attrs})=>()=>h(tag,attrs,slots.default?.())})
+  app.component('ElEmpty', { props: ['description'], inheritAttrs: false, setup: (props, { attrs }) => () => h('div', attrs, props.description) })
   app.mount(host); apps.push(app); await paint()
 
   function walk(node, result = []) {
@@ -267,35 +268,75 @@ test('a row is one real button beside its actions, never a button inside a butto
   assert.deepEqual(v.calls.filter(call => call[0] === 'select'), [['select', 7, 1]])
 })
 
-test('the invitation thumbnail fetches its private bytes with authentication and releases them when the picker closes', async t => {
-  const requests = [], flight = Promise.withResolvers()
+test('the invitation offers only private uploads and isolates thumbnail errors across token changes and picker closure', async t => {
+  const requests = []
   const revoke = t.mock.method(URL, 'revokeObjectURL')
-  t.mock.method(globalThis, 'fetch', (url, options) => { requests.push({ url, options }); return flight.promise })
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const flight = Promise.withResolvers()
+    requests.push({ url, options, ...flight })
+    return flight.promise
+  })
   const v = await mount()
   const source = '/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000001'
   stores.companion.fetchInviteModels = async () => []
   stores.companion.fetchInvitePortraits = async () => [
     { fileName: 'private.png', fileUrl: source, owned: true },
-    { fileName: 'built-in.svg', fileUrl: '/portraits/portrait-1.svg', owned: false }
+    { fileName: 'built-in.svg', fileUrl: '/portraits/portrait-1.svg', owned: false },
+    { fileName: 'legacy.png', fileUrl: '/portraits/legacy.png', owned: true },
+    { fileName: 'unowned.png', fileUrl: source.replace(/1$/, '2'), owned: false },
+    { fileName: 'external.png', fileUrl: `https://external.invalid${source}`, owned: true }
   ]
   await v.press(v.nodes('button').find(n => n.props.title === en.companion.seats.inviteHint))
   assert.equal(requests.length, 0)
   await v.press(v.nodes('button').find(n => v.textOf(n).includes('No 3D model')))
   const thumbnails = () => v.nodes('img').filter(n => n.props.class === 'invite-portrait-thumb')
-  assert.equal(thumbnails().length, 2)
+  assert.equal(thumbnails().length, 1)
   assert.equal(thumbnails()[0].props.src, null)
-  assert.equal(thumbnails()[1].props.src, '/portraits/portrait-1.svg')
+  assert.doesNotMatch(v.text(), /built-in\.svg|legacy\.png|unowned\.png|external\.png|Assign a built-in portrait/)
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, 'https://synthetic.invalid' + source)
   assert.deepEqual(requests[0].options.headers, { Authorization: 'Bearer synthetic-list-session' })
   assert.equal(requests[0].options.redirect, 'error')
-  flight.resolve(new Response(new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')], { type: 'image/png' })))
+  const response = () => new Response(new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')], { type: 'image/png' }))
+  requests[0].resolve(response())
   await v.paint()
-  const url = thumbnails()[0].props.src
+  const old = thumbnails()[0], url = old.props.src
   assert.match(url, /^blob:/)
-  v.nodes('dialog')[0].props['onUpdate:modelValue'](false)
+  stores.user.token = 'synthetic-list-session-refreshed'
   await v.paint()
   assert.equal(requests[0].options.signal.aborted, true)
+  assert.equal(thumbnails()[0].props.src, null)
   assert.deepEqual(revoke.mock.calls.map(call => call.arguments), [[url]])
+  assert.deepEqual(requests[1].options.headers, { Authorization: 'Bearer synthetic-list-session-refreshed' })
+  requests[1].resolve(response())
+  await v.paint()
+  const current = thumbnails()[0].props.src
+  assert.match(current, /^blob:/)
+  assert.notEqual(current, url)
+  old.props.onError()
+  await v.paint()
+  assert.equal(thumbnails()[0].props.src, current)
+  v.nodes('dialog')[0].props['onUpdate:modelValue'](false)
+  await v.paint()
+  assert.equal(requests[1].options.signal.aborted, true)
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments), [[url], [current]])
   assert.equal(thumbnails().length, 0)
+})
+
+test('empty and legacy-only invitation libraries explain where to upload without loading a picture', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('An empty portrait library must make no image request'))
+  for (const locale of ['en', 'zh']) {
+    for (const list of [[], [{ fileName: 'built-in.svg', fileUrl: '/portraits/portrait-2.svg', owned: false }]]) {
+      const v = await mount({ locale })
+      stores.companion.fetchInviteModels = async () => []
+      stores.companion.fetchInvitePortraits = async () => list
+      await v.press(v.nodes('button').find(n => n.props.title === (locale === 'en' ? en : zh).companion.seats.inviteHint))
+      await v.press(v.nodes('button').find(n => v.textOf(n).includes(locale === 'en' ? 'No 3D model' : '不使用 3D 建模')))
+      assert.equal(v.nodes('img').some(n => n.props.class === 'invite-portrait-thumb'), false)
+      assert.match(v.text(), locale === 'en' ? /No uploaded portraits.*Settings → Roles & Models/ : /暂无上传的立绘.*设置 → 角色与模型/)
+      assert.match(v.text(), locale === 'en' ? /No portrait for now/ : /暂不使用立绘/)
+      assert.doesNotMatch(v.text(), /built-in\.svg|Assign a built-in portrait|自动分配内置立绘/)
+    }
+  }
+  assert.equal(fetch.mock.calls.length, 0)
 })

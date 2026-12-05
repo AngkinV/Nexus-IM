@@ -35,7 +35,8 @@
       >
         <span class="role-mini-visual" aria-hidden="true">
           <img v-if="portraitUrl && !portraitFailed" :key="portraitUrl" class="role-mini-portrait" :src="portraitUrl" alt="" v-on="{ error: portraitImage?.onError }" />
-          <span v-else ref="miniHoloHost" class="role-mini-canvas"></span>
+          <span v-else-if="hasStageModel" ref="miniHoloHost" class="role-mini-canvas"></span>
+          <span v-else class="material-symbols-outlined">{{ portraitFailed ? 'broken_image' : 'image' }}</span>
           <span class="role-mini-radar"></span>
           <!-- Lit only while an evening is actually open. -->
           <span v-if="activeSession" class="role-mini-node"></span>
@@ -127,18 +128,22 @@
     >
       <div class="role-stage-frame">
         <div class="role-stage-glow" aria-hidden="true"></div>
-        <!-- The room: the open scene, the character on stage, and the state she
-             last reported. Drawn by tavernStage.js; nothing in it is preset.
-             A character with no 3D model wears her 2D portrait here instead —
-             no WebGL context is opened for her at all. -->
-        <div v-show="!portraitSource || portraitFailed" ref="stageHost" class="role-stage-canvas" aria-hidden="true"></div>
+        <!-- Only an explicitly assigned 3D model opens a WebGL stage. -->
+        <div v-if="hasStageModel" ref="stageHost" class="role-stage-canvas" aria-hidden="true"></div>
         <img
-          v-if="portraitUrl && !portraitFailed"
+          v-else-if="portraitUrl && !portraitFailed"
           :key="portraitUrl"
           class="role-stage-portrait"
           :src="portraitUrl"
           :alt="activeRole?.name || $t('companion.defaultName')"
           v-on="{ error: portraitImage?.onError }"
+        />
+        <el-empty
+          v-else
+          class="role-stage-empty"
+          role="status"
+          :image-size="40"
+          :description="$t(portraitFailed ? 'companion.portraitImageFailed' : portraitSource ? 'common.loading' : 'companion.portraitEmpty')"
         />
         <span class="role-stage-corner is-tl" aria-hidden="true"></span>
         <span class="role-stage-corner is-tr" aria-hidden="true"></span>
@@ -647,7 +652,8 @@ const miniHoloHost = ref(null)
 const orbitRef = ref(null)
 const stageCollapsed = ref(false)
 const actorStatus = ref('none')
-const portraitSource = computed(() => characterModelSource(activeRole.value) ? null : characterPortrait(activeRole.value))
+const hasStageModel = computed(() => !!characterModelSource(activeRole.value))
+const portraitSource = computed(() => hasStageModel.value ? null : characterPortrait(activeRole.value))
 const portraitImages = usePortraitImages({
   getSources: () => portraitSource.value ? [portraitSource.value] : [],
   getIdentity: () => [userStore.currentUser?.id, userStore.token, companionStore.ownerEpoch, activeRoleId.value, companionStore.selectionEpoch],
@@ -894,12 +900,9 @@ window.addEventListener('resize', onViewport)
 
 let stagesAlive = true
 let stagesGeneration = 0
-// A character wearing a portrait needs no WebGL context: her picture is drawn
-// by the browser. The stage is only mounted for one who has a 3D model, or
-// whose picture failed to load.
-const portraitOnStage = () => !!portraitSource.value && !portraitFailed.value
+// Missing or failed portraits remain image states; only a model needs WebGL.
 function mountStages() {
-  if (!stagesAlive || !stageVisible.value || portraitOnStage()) return
+  if (!stagesAlive || !stageVisible.value || !hasStageModel.value) return
   try {
   if (stageHost.value && !stage) {
     stage = mountTavernStage(stageHost.value, {
@@ -945,13 +948,15 @@ watch(() => [activeRole.value?.id, activeRole.value?.name, activeRole.value?.mod
   stage?.setCharacter(activeRole.value)
   mini?.setCharacter(activeRole.value)
 })
-// Switching between a 3D model and a portrait — or a portrait that failed to
-// load — changes whether the stage is needed at all.
-watch(portraitOnStage, async (wearingPortrait) => {
+// The conditional canvas hosts must exist before a model is mounted. A sync
+// watcher can run before Vue queues its DOM update, so nextTick alone may still
+// see the old empty-state hosts. Post-flush keeps model/portrait switches real.
+watch(hasStageModel, async (hasModel) => {
   if (!stagesAlive) return
   const generation = ++stagesGeneration
-  if (wearingPortrait) {
+  if (!hasModel) {
     teardownStages()
+    actorStatus.value = 'none'
     return
   }
   await nextTick()
@@ -960,7 +965,7 @@ watch(portraitOnStage, async (wearingPortrait) => {
   stage?.setCharacter(activeRole.value)
   mini?.setCharacter(activeRole.value)
   stage?.setScene(sceneKey.value)
-})
+}, { flush: 'post' })
 watch(sceneKey, (key) => stage?.setScene(key))
 watch(stageState, (state) => {
   if (state) stage?.setState(state, stageMeta.value)
@@ -1290,6 +1295,7 @@ function stop() {
   height: 100%;
   border-radius: inherit;
   object-fit: cover;
+  object-position: center;
 }
 
 .role-mini-radar {
@@ -1615,19 +1621,21 @@ function stop() {
   mask-image: linear-gradient(to right, #000 78%, transparent);
 }
 
-/* Her 2D portrait takes the room's place when no 3D model is on stage, and
-   melts into the panel the same way the room does. */
 .role-stage-portrait {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+  inset: 0;
   z-index: 1;
-  width: 58%;
-  object-fit: cover;
-  object-position: center 18%;
-  -webkit-mask-image: linear-gradient(to right, #000 78%, transparent);
-  mask-image: linear-gradient(to right, #000 78%, transparent);
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+}
+
+.role-stage-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 48px 16px 16px;
 }
 
 .role-stage-corner {
@@ -1860,8 +1868,7 @@ function stop() {
     display: none;
   }
 
-  .role-stage-canvas,
-  .role-stage-portrait {
+  .role-stage-canvas {
     width: 100%;
     -webkit-mask-image: none;
     mask-image: none;

@@ -30,13 +30,14 @@ export function roleEntryFixture() {
   const api = { getRoles: async () => ({ data: roles.value }), getSettingModels: async () => ({ data: [] }),
     getSettingMotions: async () => ({ data: { motions: [] } }), getSettingPortraits: async () => ({ data: [] }) }
   const stage = { setCharacter() {}, setScene() {}, setState() {}, clearState() {}, setSpeaking() {},
-    setWaiting() {}, setListening() {}, setReducedMotion() {}, hush() {}, speak() {}, destroy() {}, dispose() {} }
+    setWaiting() {}, setListening() {}, setReducedMotion() {}, hush() {}, speak() {}, destroy() { stageDestroys += 1 }, dispose() {} }
   // Counting stage creation, not reads: a character wearing a portrait must
   // open no WebGL stage at all.
-  let stageMounts = 0
+  let stageMounts = 0, stageDestroys = 0
   const counted = () => { stageMounts += 1; return stage }
   const host = { companion, user, settings, api, characterModelSource, calls, warnings,
     stageMounts: () => stageMounts,
+    stageDestroys: () => stageDestroys,
     stage: { create: counted },
     message: { success() {}, warning: value => warnings.push(value), error: value => warnings.push(value) },
     messageBox: { prompt: async () => ({ value: '合成改名' }), confirm: async () => true } }
