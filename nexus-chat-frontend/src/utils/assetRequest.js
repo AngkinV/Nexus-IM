@@ -7,7 +7,7 @@ export function assetRequest(url, serverBase, token) {
   const base = new URL(serverBase)
   const target = new URL(url, base)
   if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Unsupported asset URL')
-  const privatePath = /^\/api\/companion\/user-assets\/file\/(model|motion)\/[a-f0-9-]{36}$/.test(target.pathname)
+  const privatePath = /^\/api\/companion\/user-assets\/file\/(model|motion|portrait)\/[a-f0-9-]{36}$/.test(target.pathname)
   const privateAsset = target.origin === base.origin && privatePath
   if (privateAsset && !token) throw new Error('Sign in before loading private assets')
   return {

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800" role="img" aria-label="内置立绘：雨夜门廊">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16222b"/>
+      <stop offset="1" stop-color="#0b0f13"/>
+    </linearGradient>
+    <radialGradient id="door3" cx="0.5" cy="0.42" r="0.6">
+      <stop offset="0" stop-color="#ffd59a" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#ffd59a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hair3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a4a44"/>
+      <stop offset="1" stop-color="#251d1b"/>
+    </linearGradient>
+    <linearGradient id="coat3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4750"/>
+      <stop offset="1" stop-color="#1c252b"/>
+    </linearGradient>
+    <linearGradient id="skin3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f5dccb"/>
+      <stop offset="1" stop-color="#d3a892"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="600" height="800" fill="url(#bg3)"/>
+  <rect width="600" height="800" fill="url(#door3)"/>
+
+  <!-- door frame -->
+  <g opacity="0.6">
+    <rect x="170" y="90" width="260" height="560" rx="10" fill="#27333c"/>
+    <rect x="190" y="112" width="104" height="200" fill="#3d4c57"/>
+    <rect x="306" y="112" width="104" height="200" fill="#35434d"/>
+    <rect x="190" y="326" width="104" height="300" fill="#35434d"/>
+    <rect x="306" y="326" width="104" height="300" fill="#2d3a43"/>
+  </g>
+
+  <!-- rain -->
+  <g stroke="#bcd6e6" stroke-width="2.5" stroke-linecap="round" opacity="0.32">
+    <path d="M70 60 L52 130 M130 110 L112 180 M60 240 L42 310 M120 300 L102 370 M500 70 L482 140 M560 130 L542 200 M510 260 L492 330 M566 330 L548 400 M90 460 L72 530 M530 470 L512 540"/>
+  </g>
+
+  <!-- body / coat -->
+  <path d="M130 800 C136 646 200 560 300 544 C400 560 464 646 470 800 Z" fill="url(#coat3)"/>
+  <path d="M252 556 L300 640 L348 556" fill="none" stroke="#0f1519" stroke-width="10" stroke-linecap="round"/>
+  <path d="M300 544 L278 630 L300 668 L322 630 Z" fill="#d8dde0"/>
+
+  <!-- scarf -->
+  <path d="M224 512 Q300 580 376 512 L384 566 Q300 628 216 566 Z" fill="#a8513f"/>
+  <path d="M336 560 L372 690 L340 700 L308 574 Z" fill="#a8513f"/>
+
+  <!-- neck -->
+  <path d="M276 484 L276 548 Q300 566 324 548 L324 484 Z" fill="#dcae97"/>
+
+  <!-- head -->
+  <path d="M214 340 C214 258 386 258 386 340 C386 426 350 478 300 478 C250 478 214 426 214 340 Z" fill="url(#skin3)"/>
+
+  <!-- hair -->
+  <path d="M198 348 C190 236 250 184 300 184 C350 184 410 236 402 348 C392 300 368 268 332 258 C314 302 270 322 234 312 C216 322 204 336 198 348 Z" fill="url(#hair3)"/>
+  <path d="M200 336 C190 396 198 452 220 492 C216 444 218 400 228 366 Z" fill="url(#hair3)"/>
+  <path d="M400 336 C410 396 402 452 380 492 C384 444 382 400 372 366 Z" fill="url(#hair3)"/>
+
+  <!-- face -->
+  <g fill="#33272a">
+    <ellipse cx="264" cy="360" rx="13" ry="15"/>
+    <ellipse cx="336" cy="360" rx="13" ry="15"/>
+  </g>
+  <g fill="#ffffff" opacity="0.85">
+    <circle cx="269" cy="355" r="4"/>
+    <circle cx="341" cy="355" r="4"/>
+  </g>
+  <path d="M248 332 Q264 322 280 332" fill="none" stroke="#4a3a38" stroke-width="4" stroke-linecap="round"/>
+  <path d="M320 332 Q336 322 352 332" fill="none" stroke="#4a3a38" stroke-width="4" stroke-linecap="round"/>
+  <path d="M286 408 Q300 416 314 408" fill="none" stroke="#8a5148" stroke-width="5" stroke-linecap="round"/>
+  <g fill="#f0a48c" opacity="0.28">
+    <ellipse cx="240" cy="396" rx="18" ry="10"/>
+    <ellipse cx="360" cy="396" rx="18" ry="10"/>
+  </g>
+
+  <!-- umbrella edge -->
+  <path d="M40 150 Q300 30 560 150 Q430 120 300 132 Q170 120 40 150 Z" fill="#1f2a31"/>
+  <path d="M300 132 L300 620" stroke="#2a373f" stroke-width="8"/>
+</svg>

@@ -52,16 +52,19 @@ class TavernSessionServiceTest {
     private final SimpleTransactionStatus transaction = new SimpleTransactionStatus();
     private final CompanionConversationGuard guard = new CompanionConversationGuard();
     private final CompanionModelAssetCatalog modelAssets = mock(CompanionModelAssetCatalog.class);
+    private final UserAssetService library = mock(UserAssetService.class);
     private TavernSessionService service;
     private CompanionRole role;
     private TavernSession session;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(transaction);
         service = new TavernSessionService(sessions, roles, messages, memories, resolver, model,
                 fallback, conversations, statuses, transactionManager, guard, modelAssets,
-                mock(UserAssetService.class));
+                library);
+        // A portrait is optional; by default the library is asked and has none chosen.
+        when(library.resolvePortraitUrl(any(), any())).thenReturn(null);
         role = new CompanionRole();
         role.setId(ROLE);
         role.setUserId(USER);
@@ -398,6 +401,49 @@ class TavernSessionServiceTest {
         assertEquals("vrm", invited.getModelType());
         verify(modelAssets, never()).pickForGuest(any());
         verify(roles, never()).findByUserIdOrderByIdAsc(any());
+    }
+
+    @Test
+    void decliningAModelSeatsTheGuestWithAPortraitAndNeverPicksAModel() throws Exception {
+        offlinePersona(USER);
+        savingAssignsAnId();
+        when(library.resolvePortraitUrl(USER, "/portraits/portrait-2.svg")).thenReturn("/portraits/portrait-2.svg");
+
+        var invited = service.inviteRole(USER, SCENE, TavernSessionService.NO_MODEL,
+                "/portraits/portrait-2.svg", null);
+
+        assertNull(invited.getModelUrl());
+        assertNull(invited.getModelType());
+        assertEquals("/portraits/portrait-2.svg", invited.getPortraitUrl());
+        // Declining is a decision: nothing is substituted for it, and no model is paid for.
+        verify(modelAssets, never()).pickForGuest(any());
+        verify(modelAssets, never()).requireStageAsset(any());
+        verify(roles, never()).findByUserIdOrderByIdAsc(any());
+    }
+
+    @Test
+    void decliningAModelWithoutAPortraitLeavesTheBuiltInChoiceToTheClient() throws Exception {
+        offlinePersona(USER);
+        savingAssignsAnId();
+
+        var invited = service.inviteRole(USER, SCENE, TavernSessionService.NO_MODEL, null, null);
+
+        assertNull(invited.getModelUrl());
+        assertNull(invited.getPortraitUrl());
+        verify(library).resolvePortraitUrl(USER, null);
+        verify(modelAssets, never()).pickForGuest(any());
+    }
+
+    @Test
+    void aPortraitThatCannotBeBoundFailsBeforeTheModelCallAndWritesNothing() throws Exception {
+        var refusal = new ResponseStatusException(HttpStatus.BAD_REQUEST, UserAssetService.PORTRAIT_NOT_FOUND);
+        when(library.resolvePortraitUrl(USER, "/portraits/missing.svg")).thenThrow(refusal);
+
+        assertSame(refusal, assertThrows(ResponseStatusException.class,
+                () -> service.inviteRole(USER, SCENE, TavernSessionService.NO_MODEL, "/portraits/missing.svg", null)));
+
+        verifyNoInteractions(resolver, model, transactionManager, roles, statuses);
+        assertInviteGuardReleased();
     }
 
     @ParameterizedTest

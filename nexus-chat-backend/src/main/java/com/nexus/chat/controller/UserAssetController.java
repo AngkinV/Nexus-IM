@@ -31,6 +31,11 @@ public class UserAssetController {
     public Map<String, Object> motions() throws IOException {
         return assets.listMotions(CurrentUser.require());
     }
+    /** The built-in portraits and the ones this account imported itself. */
+    @GetMapping("/portraits")
+    public List<Map<String, Object>> portraits() throws IOException {
+        return assets.listPortraits(CurrentUser.require());
+    }
     @PostMapping("/{kind}")
     public Map<String, Object> upload(@PathVariable String kind, @RequestParam("file") MultipartFile file) throws IOException {
         return assets.upload(CurrentUser.require(), kind, file);
@@ -45,11 +50,19 @@ public class UserAssetController {
         assets.deleteMotion(CurrentUser.require(), id);
         return ResponseEntity.noContent().build();
     }
+    @DeleteMapping("/portrait/{id}")
+    public ResponseEntity<Void> deletePortrait(@PathVariable String id) throws IOException {
+        assets.deletePortrait(CurrentUser.require(), id);
+        return ResponseEntity.noContent().build();
+    }
     @GetMapping("/file/{kind}/{id}")
     public ResponseEntity<Resource> file(@PathVariable String kind, @PathVariable String id) throws IOException {
         Path path = assets.file(CurrentUser.require(), kind, id);
+        // A portrait is a picture the browser renders in place, so it needs its
+        // real image type — never the octet-stream a model or motion is served as.
+        String portraitType = "portrait".equals(kind) ? assets.portraitContentType(path) : null;
         return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .contentType(portraitType == null ? MediaType.APPLICATION_OCTET_STREAM : MediaType.parseMediaType(portraitType))
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(new FileSystemResource(path));

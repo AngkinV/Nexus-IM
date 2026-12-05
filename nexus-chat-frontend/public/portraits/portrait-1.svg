@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800" role="img" aria-label="内置立绘：窗边暖光">
+  <defs>
+    <linearGradient id="bg1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2420"/>
+      <stop offset="1" stop-color="#121013"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.32" cy="0.3" r="0.6">
+      <stop offset="0" stop-color="#f2c078" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#f2c078" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hair1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a2f2a"/>
+      <stop offset="1" stop-color="#1d1716"/>
+    </linearGradient>
+    <linearGradient id="coat1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9c7ad"/>
+      <stop offset="1" stop-color="#8a765f"/>
+    </linearGradient>
+    <linearGradient id="skin1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6dcc4"/>
+      <stop offset="1" stop-color="#dcae8f"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="600" height="800" fill="url(#bg1)"/>
+  <rect width="600" height="800" fill="url(#glow1)"/>
+
+  <!-- window frame and rain -->
+  <g opacity="0.55">
+    <rect x="46" y="70" width="200" height="300" rx="6" fill="#4a3d33"/>
+    <rect x="58" y="82" width="84" height="134" fill="#7c6a58"/>
+    <rect x="150" y="82" width="84" height="134" fill="#6d5c4c"/>
+    <rect x="58" y="224" width="84" height="134" fill="#6d5c4c"/>
+    <rect x="150" y="224" width="84" height="134" fill="#5d4e41"/>
+  </g>
+  <g stroke="#e9d7b8" stroke-width="2" stroke-linecap="round" opacity="0.3">
+    <path d="M78 96 L70 126 M112 108 L104 138 M168 92 L160 122 M202 120 L194 150 M90 240 L82 270 M186 246 L178 276 M130 300 L122 330"/>
+  </g>
+
+  <!-- counter -->
+  <rect x="0" y="640" width="600" height="160" fill="#231c18"/>
+  <rect x="0" y="640" width="600" height="10" fill="#3a2f28"/>
+
+  <!-- body -->
+  <path d="M150 800 C150 640 210 540 300 520 C390 540 450 640 450 800 Z" fill="url(#coat1)"/>
+  <path d="M300 520 L270 640 L300 700 L330 640 Z" fill="#f3e7d4"/>
+  <path d="M262 532 L300 610 L338 532" fill="none" stroke="#7a6652" stroke-width="4"/>
+
+  <!-- neck -->
+  <path d="M272 470 L272 540 Q300 560 328 540 L328 470 Z" fill="#e2b79a"/>
+
+  <!-- head -->
+  <path d="M210 330 C210 250 390 250 390 330 C390 420 350 470 300 470 C250 470 210 420 210 330 Z" fill="url(#skin1)"/>
+
+  <!-- hair -->
+  <path d="M196 340 C190 230 250 176 300 176 C350 176 410 230 404 340 C396 300 372 262 336 250 C318 300 268 316 232 300 C216 312 204 326 196 340 Z" fill="url(#hair1)"/>
+  <path d="M196 330 C184 400 196 470 216 520 C214 460 216 410 226 372 Z" fill="url(#hair1)"/>
+  <path d="M404 330 C416 400 404 470 384 520 C386 460 384 410 374 372 Z" fill="url(#hair1)"/>
+
+  <!-- face -->
+  <g fill="#3a2a24">
+    <ellipse cx="262" cy="352" rx="13" ry="16"/>
+    <ellipse cx="338" cy="352" rx="13" ry="16"/>
+  </g>
+  <g fill="#ffffff" opacity="0.85">
+    <circle cx="267" cy="346" r="4"/>
+    <circle cx="343" cy="346" r="4"/>
+  </g>
+  <path d="M246 322 Q262 312 278 322" fill="none" stroke="#5a463c" stroke-width="4" stroke-linecap="round"/>
+  <path d="M322 322 Q338 312 354 322" fill="none" stroke="#5a463c" stroke-width="4" stroke-linecap="round"/>
+  <path d="M282 402 Q300 414 318 402" fill="none" stroke="#8a4f43" stroke-width="5" stroke-linecap="round"/>
+  <g fill="#f0a48c" opacity="0.35">
+    <ellipse cx="238" cy="390" rx="20" ry="11"/>
+    <ellipse cx="362" cy="390" rx="20" ry="11"/>
+  </g>
+
+  <!-- cup -->
+  <g>
+    <ellipse cx="470" cy="648" rx="52" ry="12" fill="#d8d2c6" opacity="0.9"/>
+    <path d="M428 620 L512 620 L504 660 Q470 674 436 660 Z" fill="#efe7da"/>
+    <path d="M512 628 Q540 632 528 652" fill="none" stroke="#efe7da" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <g fill="none" stroke="#f3e7d4" stroke-width="4" stroke-linecap="round" opacity="0.4">
+    <path d="M452 604 Q444 586 454 570"/>
+    <path d="M478 600 Q470 582 480 564"/>
+    <path d="M500 606 Q494 590 502 574"/>
+  </g>
+</svg>

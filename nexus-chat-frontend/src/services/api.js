@@ -115,6 +115,7 @@ export const userAPI = {
     // Settings' user-owned model/motion library. Built-in files are read-only.
     getSettingModels: (ctx) => apiClient.get('/companion/user-assets/models', { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
     getSettingMotions: (ctx) => apiClient.get('/companion/user-assets/motions', { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
+    getSettingPortraits: (ctx) => apiClient.get('/companion/user-assets/portraits', { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
     uploadSettingAsset: (kind, file, ctx) => {
         const body = new FormData()
         body.append('file', file)
@@ -123,6 +124,7 @@ export const userAPI = {
     renameSettingAsset: (kind, id, name, ctx) =>
         apiClient.put(`/companion/user-assets/${kind}/${encodeURIComponent(id)}/name`, { name }, { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
     deleteSettingMotion: (id, ctx) => apiClient.delete(`/companion/user-assets/motion/${encodeURIComponent(id)}`, { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
+    deleteSettingPortrait: (id, ctx) => apiClient.delete(`/companion/user-assets/portrait/${encodeURIComponent(id)}`, { _settingsOwner: ctx?.owner, _settingsSession: ctx?.session }),
 
     /** Merge semantics: omitted fields are left untouched server-side. */
     updatePreferences: (id, prefs) => apiClient.put(`/users/${id}/preferences`, prefs),
@@ -380,9 +382,10 @@ export const companionAPI = {
 
     // Inviting and closing both end in a model call. Cap the wait on the client
     // too, so a hung provider can never leave the UI spinning forever.
-    // modelUrl is optional: omit it and the tavern picks a model nobody wears.
-    inviteGuest: (userId, sceneKey, modelUrl = null, name = null) =>
-        apiClient.post('/tavern/roles/invite', { sceneKey, modelUrl, name }, { params: { userId }, timeout: 12000 }),
+    // modelUrl is optional: omit it and the tavern picks a model nobody wears;
+    // 'none' seats the guest with no 3D model, so she wears portraitUrl instead.
+    inviteGuest: (userId, sceneKey, modelUrl = null, name = null, portraitUrl = null) =>
+        apiClient.post('/tavern/roles/invite', { sceneKey, modelUrl, portraitUrl, name }, { params: { userId }, timeout: 12000 }),
 
     // The models a guest can wear — the same catalogue the settings panel lists.
     inviteModels: (userId) =>

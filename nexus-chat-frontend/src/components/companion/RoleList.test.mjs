@@ -31,14 +31,20 @@ before(async () => {
         const { descriptor } = parse(await readFile(path, 'utf8'), { filename: path })
         return { contents: compileScript(descriptor, { id: 'role-list', inlineTemplate: true }).content, resolveDir: here }
       })
-      b.onResolve({ filter: /^@\/stores\/|^element-plus$/ }, ({ path }) => ({ path, namespace: 'boundary' }))
-      // Plain modules behind the alias (roleText, tavernScenes, useTavernInvite) are the real files.
-      b.onResolve({ filter: /^@\/(components|composables)\// }, ({ path }) => ({ path: resolve(src, `${path.slice(2)}.js`) }))
+      b.onResolve({ filter: /^@\/stores\/|^@\/services\/runtimeConfig$|^element-plus$/ }, ({ path }) => ({ path, namespace: 'boundary' }))
+      // Plain modules behind the alias (roleText, tavernScenes, useTavernInvite,
+      // runtimeConfig, assetRequest) are the real files.
+      b.onResolve({ filter: /^@\/(components|composables|services|utils)\// }, ({ path }) => ({ path: resolve(src, `${path.slice(2)}.js`) }))
       b.onLoad({ filter: /.*/, namespace: 'boundary' }, ({ path }) => {
+        // The backend origin is synthetic; asset URL and request logic stay real.
+        if (path.endsWith('runtimeConfig')) return { contents: 'export const SERVER_BASE_URL="https://synthetic.invalid"' }
         if (path === 'element-plus') {
-          return { contents: `const quiet = { name: 'ElStub', inheritAttrs: false, render: () => null }
-            export const ElButton = quiet, ElDialog = quiet
-            export const ElMessage = { success() {}, error() {}, warning() {} }, ElMessageBox = { confirm: async () => {} }` }
+          return { contents: `import { h } from 'vue'
+            const quiet = { name: 'ElStub', inheritAttrs: false, render: () => null }
+            export const ElButton = quiet
+            export const ElDialog = { name: 'ElDialog', props: ['modelValue'], inheritAttrs: false,
+              setup: (props, { slots, attrs }) => () => props.modelValue ? h('dialog', attrs, [slots.default?.(), slots.footer?.()]) : null }
+            export const ElMessage = { success() {}, error() {}, warning() {} }, ElMessageBox = { confirm: async () => {} }`, resolveDir: src }
         }
         const name = path.split('/').at(-1)
         return { contents: `export function use${name[0].toUpperCase() + name.slice(1)}Store(){return globalThis.roleListTestStores.${name}}` }
@@ -99,7 +105,7 @@ async function mount({ roles = seats(), locale = 'en' } = {}) {
       async fetchRoles(userId) { calls.push(['fetch', userId]) },
       async clearConversation(userId, roleId) { calls.push(['clear', userId, roleId]) }
     }),
-    user: reactive({ currentUser: { id: 7 } }),
+    user: reactive({ currentUser: { id: 7 }, token: 'synthetic-list-session' }),
     settings: { format: () => '' }
   }
   const root = h(View), app = renderer.createApp({ render: () => root }), host = new Host('main')
@@ -128,7 +134,7 @@ async function mount({ roles = seats(), locale = 'en' } = {}) {
       title: preview.props.title ?? null, current: node.props['aria-current'] === 'true' }
   })
   return {
-    calls, paint, nodes, press, input, rows, host,
+    calls, paint, nodes, press, input, rows, host, textOf: text,
     names: () => rows().map(row => row.name),
     shown: () => rows().map(row => [row.name, row.text, row.title]),
     async type(value) { input().props['onUpdate:modelValue'](value); await paint() },
@@ -259,4 +265,37 @@ test('a row is one real button beside its actions, never a button inside a butto
   await v.press(adopt[0])
   assert.deepEqual(v.calls.filter(call => call[0] === 'adopt'), [['adopt', 7, 4]])
   assert.deepEqual(v.calls.filter(call => call[0] === 'select'), [['select', 7, 1]])
+})
+
+test('the invitation thumbnail fetches its private bytes with authentication and releases them when the picker closes', async t => {
+  const requests = [], flight = Promise.withResolvers()
+  const revoke = t.mock.method(URL, 'revokeObjectURL')
+  t.mock.method(globalThis, 'fetch', (url, options) => { requests.push({ url, options }); return flight.promise })
+  const v = await mount()
+  const source = '/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000001'
+  stores.companion.fetchInviteModels = async () => []
+  stores.companion.fetchInvitePortraits = async () => [
+    { fileName: 'private.png', fileUrl: source, owned: true },
+    { fileName: 'built-in.svg', fileUrl: '/portraits/portrait-1.svg', owned: false }
+  ]
+  await v.press(v.nodes('button').find(n => n.props.title === en.companion.seats.inviteHint))
+  assert.equal(requests.length, 0)
+  await v.press(v.nodes('button').find(n => v.textOf(n).includes('No 3D model')))
+  const thumbnails = () => v.nodes('img').filter(n => n.props.class === 'invite-portrait-thumb')
+  assert.equal(thumbnails().length, 2)
+  assert.equal(thumbnails()[0].props.src, null)
+  assert.equal(thumbnails()[1].props.src, '/portraits/portrait-1.svg')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, 'https://synthetic.invalid' + source)
+  assert.deepEqual(requests[0].options.headers, { Authorization: 'Bearer synthetic-list-session' })
+  assert.equal(requests[0].options.redirect, 'error')
+  flight.resolve(new Response(new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')], { type: 'image/png' })))
+  await v.paint()
+  const url = thumbnails()[0].props.src
+  assert.match(url, /^blob:/)
+  v.nodes('dialog')[0].props['onUpdate:modelValue'](false)
+  await v.paint()
+  assert.equal(requests[0].options.signal.aborted, true)
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments), [[url]])
+  assert.equal(thumbnails().length, 0)
 })

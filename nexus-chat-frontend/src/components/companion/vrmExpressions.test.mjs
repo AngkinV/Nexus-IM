@@ -55,10 +55,13 @@ test('VRM 1 expressions are supported without inventing missing morphs', () => {
   assert.deepEqual(bindings.sad, [['sad', 1]])
 })
 
-test('unbound guests remain silhouettes and existing VRM assignments take precedence', () => {
+test('unbound characters have no default model and existing VRM assignments take precedence', () => {
   assert.equal(characterModelSource(null), null)
   assert.equal(characterModelSource({ kind: 'guest' }), null)
-  assert.equal(characterModelSource({ kind: 'resident' }), '/models/SpringSnow.vrm')
+  assert.equal(characterModelSource({ kind: 'resident' }), null)
+  assert.equal(characterModelSource({ kind: 'regular' }), null)
+  assert.equal(characterModelSource({ kind: 'regular', modelUrl: '' }), null)
+  assert.equal(characterModelSource({}), null)
   assert.equal(characterModelSource({ kind: 'guest', modelUrl: '/models/custom.vrm' }), '/models/custom.vrm')
   assert.equal(characterModelSource({ modelUrl: '/files/123', modelType: 'vrm' }), '/files/123')
   assert.equal(characterModelSource({ modelUrl: '/models/actor.glb', modelType: 'gltf' }), null)

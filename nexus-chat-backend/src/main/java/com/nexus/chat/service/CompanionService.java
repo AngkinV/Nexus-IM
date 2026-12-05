@@ -197,6 +197,18 @@ public class CompanionService {
             }
         }
 
+        // The 2D portrait she wears when no model is on stage. Empty string clears
+        // the choice; null leaves it alone (older clients never send it).
+        String portraitUrl = role.getPortraitUrl();
+        if (update.getPortraitUrl() != null) {
+            try {
+                portraitUrl = userAssetService.resolvePortraitUrl(userId, update.getPortraitUrl());
+            } catch (java.io.IOException e) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                        CompanionModelAssetCatalog.CATALOG_UNAVAILABLE);
+            }
+        }
+
         if (update.getName() != null) role.setName(new CompanionRoleName(update.getName()).value());
         if (update.getTraits() != null) role.setTraits(JsonUtil.toJson(update.getTraits()));
         if (update.getTone() != null) role.setTone(update.getTone());
@@ -209,6 +221,7 @@ public class CompanionService {
             role.setModelUrl(shapeUrl);
             role.setModelType(shapeType);
         }
+        if (update.getPortraitUrl() != null) role.setPortraitUrl(portraitUrl);
         if (update.getActive() != null) role.setActive(update.getActive());
 
         roleRepository.save(role);
@@ -1068,6 +1081,7 @@ public class CompanionService {
                 role.getAvatarUrl(),
                 role.getModelUrl(),
                 role.getModelType(),
+                role.getPortraitUrl(),
                 role.getActive(),
                 role.getKind() == null ? CompanionRole.Kind.regular.name() : role.getKind().name(),
                 lastMessage == null ? null

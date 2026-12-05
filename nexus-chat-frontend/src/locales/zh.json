@@ -388,7 +388,7 @@
     "encryptionTurnedOff": "已关闭本地加密",
     "resetConfirm": "将恢复界面、通知与渲染偏好的默认值。语言、本地加密、角色绑定和隐私设置保持不变。",
     "roleLoadFailed": "无法读取角色设置，不能使用本地旧数据代替。",
-    "skillsConversationHint": "Skills 和人格请在对应角色对话的「Skills / 人格」工具行管理。",
+    "skillsConversationHint": "Skills 和人格请在对应角色对话顶部的「Skills / 人格」按钮管理。",
     "assetLoadFailed": "模型或动作库读取失败，请重试；空列表不代表服务器没有数据。",
     "sessionUnverified": "未能验证登录状态，设置暂不可修改。请重试或重新登录；本地占位令牌不能代替真实登录。",
     "roleManageHint": "管理当前账号的角色与模型"
@@ -1074,7 +1074,23 @@
       "greetingPlaceholder": "每一场开始时她先说的话。留空则等你先开口。",
       "save": "保存角色卡",
       "saved": "角色卡已保存"
-    }
+    },
+    "portrait": "2D 立绘",
+    "portraitHelp": "没有 3D 建模时显示这张立绘。支持 PNG / JPG / WebP，单张不超过 8 MB。",
+    "portraitLibrary": "立绘库",
+    "portraitBuiltIn": "内置",
+    "portraitUpload": "上传立绘",
+    "portraitFileInvalid": "请选择 PNG / JPG / WebP 图片",
+    "portraitApplied": "立绘已应用",
+    "portraitSwitched": "立绘已切换",
+    "portraitSaveFailed": "立绘保存失败，请重试",
+    "portraitRemoved": "立绘已移除",
+    "portraitRemoveFailed": "立绘删除失败，请重试",
+    "portraitInUse": "使用中",
+    "portraitDeleteConfirm": "确定删除立绘「{name}」？",
+    "portraitLoadFailed": "立绘列表读取失败，请重试；空列表不代表服务器没有数据。",
+    "portraitAuto": "自动（按角色分配内置立绘）",
+    "modelCleared": "已改为使用立绘"
   },
   "agent": {
     "title": "AI 助手",

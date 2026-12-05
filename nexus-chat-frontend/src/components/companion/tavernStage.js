@@ -121,7 +121,7 @@ const lerp = (from, to, t) => from + (to - from) * t
 
 export function characterModelSource(character) {
   if (!character) return null
-  const url = character.modelUrl || (character.kind === 'guest' ? null : '/models/SpringSnow.vrm')
+  const url = character.modelUrl
   if (!url || (character.modelType && character.modelType !== 'vrm')) return null
   if (!character.modelType && !/\.vrm(?:[?#]|$)/i.test(url)) return null
   return url

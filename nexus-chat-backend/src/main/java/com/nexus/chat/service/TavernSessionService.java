@@ -46,6 +46,12 @@ public class TavernSessionService {
     private static final int CLOSING_HISTORY = 30;
     /** 409 reason while this account's previous invite has not finished. */
     public static final String INVITE_IN_PROGRESS = "invite_in_progress";
+    /**
+     * What a client sends as {@code modelUrl} to seat a guest with no 3D model at
+     * all, so she wears a 2D portrait. A blank or absent value still means "let
+     * the tavern pick a model", so older clients are unaffected.
+     */
+    public static final String NO_MODEL = "none";
 
     private final TavernSessionRepository sessionRepository;
     private final CompanionRoleRepository roleRepository;
@@ -324,6 +330,18 @@ public class TavernSessionService {
 
     public CompanionRole inviteRole(Long userId, String sceneKey, String requestedModelUrl,
                                     com.nexus.chat.dto.CompanionRoleName name) {
+        return inviteRole(userId, sceneKey, requestedModelUrl, null, name);
+    }
+
+    /**
+     * @param requestedPortraitUrl a portrait for a guest seated without a 3D
+     *                              model: a built-in one or one from the account's
+     *                              own library; null to let the built-in one be
+     *                              picked by her id
+     */
+    public CompanionRole inviteRole(Long userId, String sceneKey, String requestedModelUrl,
+                                    String requestedPortraitUrl,
+                                    com.nexus.chat.dto.CompanionRoleName name) {
         // One invite per account at a time: two tabs inviting together would read
         // the same "in use" set and seat the same face twice. In-process only,
         // like the conversation guard — it does not span several backend nodes.
@@ -331,17 +349,24 @@ public class TavernSessionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, INVITE_IN_PROGRESS);
         }
         try {
-            return inviteRoleLocked(userId, sceneKey, requestedModelUrl, name);
+            return inviteRoleLocked(userId, sceneKey, requestedModelUrl, requestedPortraitUrl, name);
         } finally {
             inviting.remove(userId);
         }
     }
 
     private CompanionRole inviteRoleLocked(Long userId, String sceneKey, String requestedModelUrl,
+                                          String requestedPortraitUrl,
                                           com.nexus.chat.dto.CompanionRoleName name) {
         // The disk first: a model that cannot be worn must fail the request
         // before a model call is paid for, not after.
         CompanionModelAssetCatalog.ModelAsset asset = resolveGuestModel(userId, requestedModelUrl);
+        String portraitUrl;
+        try {
+            portraitUrl = userAssetService.resolvePortraitUrl(userId, requestedPortraitUrl);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, CompanionModelAssetCatalog.CATALOG_UNAVAILABLE);
+        }
 
         // Model call next, outside any transaction — see the class comment.
         CompanionModelResolver.Resolved resolved = modelResolver.resolveForUser(userId);
@@ -359,6 +384,7 @@ public class TavernSessionService {
                 role.setModelUrl(asset.fileUrl());
                 role.setModelType(asset.type());
             }
+            role.setPortraitUrl(portraitUrl);
             if (generated != null) {
                 role.setName(generated.name());
                 role.setTraits(JsonUtil.toJson(splitTraits(generated.traits())));
@@ -396,11 +422,13 @@ public class TavernSessionService {
      * Which model a guest wears when they walk in.
      *
      * A model the user chose is either worn or refused with a 400 — never
-     * quietly swapped for another one. With no choice, the catalogue picks one
-     * that none of this user's visible characters is wearing, reusing one at
-     * random when they are all taken. The choice is made among the shared models
-     * and the ones this account imported itself. Null only when there is no stage-ready
-     * model, in which case the guest is invited as text only.
+     * quietly swapped for another one. {@link #NO_MODEL} means the guest is
+     * seated without any 3D model, so she wears a 2D portrait instead. With no
+     * choice at all, the catalogue picks one that none of this user's visible
+     * characters is wearing, reusing one at random when they are all taken. The
+     * choice is made among the shared models and the ones this account imported
+     * itself. Null only when there is no stage-ready model, in which case the
+     * guest is invited without one.
      *
      * "Worn" is compared by canonical URL, so a character stored with the bare
      * name "a.vrm" and one stored with "/models/a.vrm" count as the same model.
@@ -408,6 +436,7 @@ public class TavernSessionService {
      * not hold its model.
      */
     private CompanionModelAssetCatalog.ModelAsset resolveGuestModel(Long userId, String requestedModelUrl) {
+        if (NO_MODEL.equals(requestedModelUrl == null ? null : requestedModelUrl.trim())) return null;
         if (requestedModelUrl != null && !requestedModelUrl.isBlank()) {
             String ownId = UserAssetService.ownModelId(requestedModelUrl);
             if (ownId == null) return modelAssetCatalog.requireStageAsset(requestedModelUrl);
