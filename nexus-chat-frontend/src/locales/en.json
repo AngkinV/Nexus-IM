@@ -1078,8 +1078,11 @@
     "portrait": "2D portrait",
     "portraitHelp": "Shown when this character has no 3D model. PNG / JPG / WebP, up to 8 MB each.",
     "portraitLibrary": "Portrait library",
-    "portraitBuiltIn": "Built-in",
     "portraitUpload": "Upload portrait",
+    "portraitClear": "Clear portrait",
+    "portraitLibraryEmpty": "No uploaded portraits. Use Upload portrait above to add an image.",
+    "portraitEmpty": "No portrait selected. Upload and select an image in Settings → Roles & Models.",
+    "portraitImageFailed": "Could not load the portrait. Upload or select an image in Settings → Roles & Models.",
     "portraitFileInvalid": "Choose a PNG / JPG / WebP image",
     "portraitApplied": "Portrait applied",
     "portraitSwitched": "Portrait switched",
@@ -1089,8 +1092,7 @@
     "portraitInUse": "In use",
     "portraitDeleteConfirm": "Delete the portrait “{name}”?",
     "portraitLoadFailed": "Could not load the portrait list. Please retry; an empty list does not mean the server has none.",
-    "portraitAuto": "Automatic (a built-in portrait per character)",
-    "modelCleared": "Now using a portrait"
+    "modelCleared": "3D model cleared"
   },
   "agent": {
     "title": "AI Assistant",

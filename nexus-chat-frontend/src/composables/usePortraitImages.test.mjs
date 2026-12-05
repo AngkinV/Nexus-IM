@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope, nextTick, ref } from 'vue'
 import { usePortraitImages } from './usePortraitImages.js'
+import { characterPortrait } from '../components/companion/rolePortrait.js'
 
 const backend = 'https://synthetic.invalid'
 const first = '/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000001'
@@ -34,9 +35,9 @@ function fixture(t, initial = [first], account = [7, 'synthetic-session-a', 0]) 
   return { sources, identity, scope, images, requests, created, revoked }
 }
 
-test('private images use the current bearer request and real Blob URLs; public and external sources receive no credential', async t => {
-  const builtIn = '/portraits/portrait-1.svg', external = `https://external.invalid${first}`
-  const v = fixture(t, [first, first, builtIn, external])
+test('portrait sources discard legacy and external URLs; private images share authenticated Blob bytes', async t => {
+  const legacy = '/portraits/portrait-1.svg', external = `https://external.invalid${first}`
+  const v = fixture(t, [first, first, legacy, external].map(portraitUrl => characterPortrait({ portraitUrl })).filter(Boolean))
   assert.equal(v.requests.length, 1)
   assert.equal(v.requests[0].url, backend + first)
   assert.deepEqual(v.requests[0].options.headers, { Authorization: 'Bearer synthetic-session-a' })
@@ -44,8 +45,9 @@ test('private images use the current bearer request and real Blob URLs; public a
   assert.equal(v.requests[0].options.redirect, 'error')
   assert.equal(v.requests[0].options.cache, 'no-store')
   assert.equal(v.images.value.get(first).url, null)
-  assert.equal(v.images.value.get(builtIn).url, builtIn)
-  assert.equal(v.images.value.get(external).url, external)
+  assert.equal(v.images.value.size, 1)
+  assert.equal(v.images.value.has(legacy), false)
+  assert.equal(v.images.value.has(external), false)
   v.requests[0].resolve(response())
   await tick()
   assert.match(v.images.value.get(first).url, /^blob:/)

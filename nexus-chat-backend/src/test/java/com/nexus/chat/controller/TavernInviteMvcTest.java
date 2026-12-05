@@ -62,6 +62,9 @@ class TavernInviteMvcTest {
     private static final String INVITE = "/api/tavern/roles/invite";
     private static final String INVITE_MODELS = "/api/tavern/roles/models";
     private static final String SETTINGS_MODELS = "/api/companion/assets/models";
+    private static final String PORTRAITS = "/api/companion/user-assets/portraits";
+    private static final byte[] PORTRAIT_BYTES = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
 
     @TempDir
     Path modelsDir;
@@ -117,6 +120,7 @@ class TavernInviteMvcTest {
         mvc = MockMvcBuilders.standaloneSetup(
                         new TavernSessionController(sessionService, companionService, catalog),
                         new CompanionAssetController(new ObjectMapper(), catalog, roles, transactionManager),
+                        new UserAssetController(library),
                         new CompanionController(companionService, guard))
                 .setControllerAdvice(new GlobalExceptionHandler(new StaticMessageSource()))
                 .build();
@@ -125,6 +129,66 @@ class TavernInviteMvcTest {
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void portraitListAndBytesBelongOnlyToTheAuthenticatedAccountAndExcludeMissingFiles() throws Exception {
+        var own = library.upload(USER, "portrait", new org.springframework.mock.web.MockMultipartFile(
+                "file", "own.png", "image/png", PORTRAIT_BYTES));
+        var foreign = library.upload(8L, "portrait", new org.springframework.mock.web.MockMultipartFile(
+                "file", "foreign.png", "image/png", PORTRAIT_BYTES));
+        var missing = library.upload(USER, "portrait", new org.springframework.mock.web.MockMultipartFile(
+                "file", "missing.png", "image/png", PORTRAIT_BYTES));
+        Files.delete(library.file(USER, "portrait", (String) missing.get("id")));
+
+        mvc.perform(get(PORTRAITS).param("userId", "8")).andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].fileUrl").value(own.get("fileUrl")))
+                .andExpect(jsonPath("$[0].owned").value(true));
+        mvc.perform(get((String) own.get("fileUrl"))).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG))
+                .andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().bytes(PORTRAIT_BYTES));
+        mvc.perform(get((String) foreign.get("fileUrl"))).andExpect(status().isNotFound());
+        mvc.perform(get((String) missing.get("fileUrl"))).andExpect(status().isNotFound());
+        SecurityContextHolder.clearContext();
+        mvc.perform(get(PORTRAITS)).andExpect(status().isUnauthorized());
+        mvc.perform(get((String) own.get("fileUrl"))).andExpect(status().isUnauthorized());
+        verifyNoInteractions(resolver, model, roles, transactionManager);
+    }
+
+    @Test
+    void anInvitationWithoutAModelStoresOnlyTheChosenPrivateUpload() throws Exception {
+        var own = library.upload(USER, "portrait", new org.springframework.mock.web.MockMultipartFile(
+                "file", "own.png", "image/png", PORTRAIT_BYTES));
+        mvc.perform(invite(Map.of("modelUrl", TavernSessionService.NO_MODEL, "portraitUrl", own.get("fileUrl"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.portraitUrl").value(own.get("fileUrl")))
+                .andExpect(jsonPath("$.modelUrl").doesNotExist())
+                .andExpect(jsonPath("$.modelType").doesNotExist());
+        verifyNoInteractions(model);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/portraits/portrait-1.svg", "portrait-2.svg", "/portraits/portrait-3.svg",
+            "https://external.invalid/face.png", "/api/companion/user-assets/file/portrait/not-an-id",
+            "/api/companion/user-assets/file/portrait/00000000-0000-0000-0000-000000000001/../other"})
+    void aLegacyOrInvalidPortraitFailsBeforeAnyModelCallOrDatabaseWrite(String portrait) throws Exception {
+        mvc.perform(invite(Map.of("modelUrl", TavernSessionService.NO_MODEL, "portraitUrl", portrait)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(UserAssetService.PORTRAIT_NOT_FOUND));
+        verifyNoInteractions(resolver, model, roles, transactionManager);
+    }
+
+    @Test
+    void anInvitationCannotBindAnotherAccountsUploadedPortrait() throws Exception {
+        var foreign = library.upload(8L, "portrait", new org.springframework.mock.web.MockMultipartFile(
+                "file", "foreign.png", "image/png", PORTRAIT_BYTES));
+        mvc.perform(invite(Map.of("modelUrl", TavernSessionService.NO_MODEL, "portraitUrl", foreign.get("fileUrl"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(UserAssetService.PORTRAIT_NOT_FOUND));
+        verifyNoInteractions(resolver, model, roles, transactionManager);
     }
 
     @Test

@@ -335,9 +335,8 @@ public class TavernSessionService {
 
     /**
      * @param requestedPortraitUrl a portrait for a guest seated without a 3D
-     *                              model: a built-in one or one from the account's
-     *                              own library; null to let the built-in one be
-     *                              picked by her id
+     *                              model, uploaded to the account's own library;
+     *                              null leaves the portrait empty
      */
     public CompanionRole inviteRole(Long userId, String sceneKey, String requestedModelUrl,
                                     String requestedPortraitUrl,

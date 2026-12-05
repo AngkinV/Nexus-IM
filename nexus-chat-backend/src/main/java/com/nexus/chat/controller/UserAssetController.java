@@ -31,7 +31,7 @@ public class UserAssetController {
     public Map<String, Object> motions() throws IOException {
         return assets.listMotions(CurrentUser.require());
     }
-    /** The built-in portraits and the ones this account imported itself. */
+    /** Only this account's uploaded portraits whose files are still present. */
     @GetMapping("/portraits")
     public List<Map<String, Object>> portraits() throws IOException {
         return assets.listPortraits(CurrentUser.require());

@@ -1,34 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BUILT_IN_PORTRAITS, characterPortrait, portraitIsPrivate, portraitSource } from './rolePortrait.js'
+import { characterPortrait, portraitIsPrivate, portraitSource } from './rolePortrait.js'
 
 const id = '00000000-0000-0000-0000-000000000000'
 
-test('a stored portrait is used only when it is a reference this client can render', () => {
+test('only a stored private portrait route is accepted for rendering', () => {
   assert.equal(portraitSource({ portraitUrl: `/api/companion/user-assets/file/portrait/${id}` }), `/api/companion/user-assets/file/portrait/${id}`)
-  assert.equal(portraitSource({ portraitUrl: '/portraits/portrait-2.svg' }), '/portraits/portrait-2.svg')
+  assert.equal(portraitSource({ portraitUrl: `  /api/companion/user-assets/file/portrait/${id}  ` }), `/api/companion/user-assets/file/portrait/${id}`)
   for (const refused of [
+    '/portraits/portrait-1.svg', '/portraits/portrait-2.svg', '/portraits/portrait-3.svg', '/portraits/face.png',
     'https://example.invalid/a.png', '/portraits/../secret.svg', '/portraits/a/b.svg', 'javascript:alert(1)',
     `/api/companion/user-assets/file/model/${id}`, `/api/companion/user-assets/file/portrait/${id}/../other`,
+    `/api/companion/user-assets/file/portrait/${id}?download=1`, `/api/companion/user-assets/file/portrait/${id}%2Fother`,
     '/api/companion/user-assets/file/portrait/not-an-id', '', '   ', null, undefined, 42
   ]) {
     assert.equal(portraitSource({ portraitUrl: refused }), null, String(refused))
   }
 })
 
-test('a character with no stored portrait gets a built-in one, the same one every time', () => {
+test('missing and legacy portraits stay empty for every character id', () => {
   assert.equal(characterPortrait(null), null)
   for (const roleId of [1, 2, 3, 41, 0]) {
-    const first = characterPortrait({ id: roleId })
-    assert.ok(BUILT_IN_PORTRAITS.includes(first))
-    assert.equal(characterPortrait({ id: roleId }), first)
+    assert.equal(characterPortrait({ id: roleId }), null)
+    assert.equal(characterPortrait({ id: roleId, portraitUrl: '/portraits/portrait-3.svg' }), null)
+    assert.equal(characterPortrait({ id: roleId, portraitUrl: 'https://example.invalid/a.png' }), null)
+    assert.equal(characterPortrait({ id: roleId, portraitUrl: `/api/companion/user-assets/file/portrait/${id}` }), `/api/companion/user-assets/file/portrait/${id}`)
   }
-  // A stored portrait wins over the built-in fallback.
-  assert.equal(characterPortrait({ id: 7, portraitUrl: '/portraits/portrait-3.svg' }), '/portraits/portrait-3.svg')
 })
 
-test('only an uploaded portrait is private, so only it needs the account credential', () => {
+test('private portrait list entries require an exact string route', () => {
   assert.equal(portraitIsPrivate(`/api/companion/user-assets/file/portrait/${id}`), true)
-  assert.equal(portraitIsPrivate('/portraits/portrait-1.svg'), false)
-  assert.equal(portraitIsPrivate(null), false)
+  for (const refused of ['/portraits/portrait-1.svg', `https://example.invalid/api/companion/user-assets/file/portrait/${id}`,
+    `/api/companion/user-assets/file/portrait/${id}/../other`, null, undefined, 42]) {
+    assert.equal(portraitIsPrivate(refused), false)
+  }
 })

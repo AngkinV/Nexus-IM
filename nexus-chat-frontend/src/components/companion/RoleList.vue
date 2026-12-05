@@ -332,7 +332,7 @@
           </p>
         </template>
 
-        <!-- Declining a 3D model is a choice: she wears a 2D portrait instead. -->
+        <!-- A guest without a 3D model can use an uploaded portrait. -->
         <button
           class="invite-model-row"
           :class="{ 'is-active': declinesModel }"
@@ -358,9 +358,9 @@
             type="button"
             @click="chosenPortraitUrl = null"
           >
-            <span class="material-symbols-outlined text-[18px]">auto_awesome</span>
+            <span class="material-symbols-outlined text-[18px]">hide_image</span>
             <span class="min-w-0 flex-1 text-left">
-              <span class="block truncate">{{ localT('portraitAutomatic') }}</span>
+              <span class="block truncate">{{ localT('portraitNone') }}</span>
             </span>
             <span v-if="chosenPortraitUrl === null" class="material-symbols-outlined text-[16px]">check</span>
           </button>
@@ -374,13 +374,14 @@
             type="button"
             @click="chosenPortraitUrl = portrait.fileUrl"
           >
-            <img :key="portrait.image.url" class="invite-portrait-thumb" :src="portrait.image.url" alt="" @error="portrait.image.onError" />
+            <img :key="portrait.image.url" class="invite-portrait-thumb" :src="portrait.image.url" alt="" v-on="{ error: portrait.image.onError }" />
             <span class="min-w-0 flex-1 text-left">
               <span class="block truncate">{{ portrait.fileName }}</span>
             </span>
-            <span v-if="portrait.owned" class="invite-model-chip">{{ localT('ownModel') }}</span>
+            <span class="invite-model-chip">{{ localT('ownModel') }}</span>
             <span v-if="chosenPortraitUrl === portrait.fileUrl" class="material-symbols-outlined text-[16px]">check</span>
           </button>
+          <el-empty v-if="!invitePortraitRows.length && !pickerLoading && !pickerError" :image-size="40" :description="localT('noPortraitsYet')" />
         </div>
       </div>
 
@@ -491,8 +492,9 @@ const { t: localT } = useI18n({
       letTavernChooseHint: '优先选择未使用的形象（含我的建模），全部使用时允许复用',
       loadingModels: '正在读取建模…',
       noModelUsePortrait: '不使用 3D 建模，使用立绘',
-      noModelUsePortraitHint: '她会以 2D 立绘出现在舞台上',
-      portraitAutomatic: '自动分配内置立绘',
+      noModelUsePortraitHint: '选择已上传的立绘，也可以先以文字方式对话',
+      portraitNone: '暂不使用立绘',
+      noPortraitsYet: '暂无上传的立绘。请在「设置 → 角色与模型」上传图片。',
       noModelsYet: '暂无可用于酒馆的 VRM 建模。可在「设置 → 角色与模型」导入，也可以先以文字方式对话。',
       modelsLoadFailed: '建模列表读取失败，请重试；当前不能确认邀请。',
       retry: '重试',
@@ -529,8 +531,9 @@ const { t: localT } = useI18n({
       letTavernChooseHint: 'Prefers unused models, yours included; reuse is allowed when all are assigned',
       loadingModels: 'Reading models…',
       noModelUsePortrait: 'No 3D model — use a portrait',
-      noModelUsePortraitHint: 'She appears on stage as a 2D portrait',
-      portraitAutomatic: 'Assign a built-in portrait automatically',
+      noModelUsePortraitHint: 'Choose an uploaded portrait, or start a text-only conversation',
+      portraitNone: 'No portrait for now',
+      noPortraitsYet: 'No uploaded portraits. Upload an image in Settings → Roles & Models.',
       noModelsYet: 'No VRM models are available for the tavern. Import one in Settings → Roles & Models, or start a text-only conversation.',
       modelsLoadFailed: 'Could not load the model list. Retry before confirming the invitation.',
       retry: 'Retry',
@@ -688,7 +691,7 @@ const { models: inviteModels, portraits: invitePortraits, visible: pickerVisible
   selectedUrl: chosenModelUrl, selectedPortraitUrl: chosenPortraitUrl, declinesModel,
   canConfirm: canConfirmInvite,
   open: openInvitePicker, confirm: confirmInvite } = inviteFlow
-// The value that tells the server "no 3D model": she wears a portrait instead.
+// The value that tells the server "no 3D model"; a portrait remains optional.
 const NO_MODEL = 'none'
 const visiblePortraits = computed(() => pickerVisible.value && declinesModel.value ? invitePortraits.value : [])
 const portraitImages = usePortraitImages({
@@ -853,7 +856,7 @@ async function adopt(role) {
   border-radius: 6px;
   border: 1px solid var(--el-border-color);
   object-fit: cover;
-  object-position: center 18%;
+  object-position: center;
 }
 
 .invite-model-error {
