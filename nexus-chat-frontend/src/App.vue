@@ -8,7 +8,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import en from 'element-plus/es/locale/lang/en'
@@ -26,6 +26,18 @@ const settings = useSettingsStore()
 const { locale, t } = useI18n()
 const providers = useAgentProvidersStore()
 const stopProviderFeedback = installProviderTestFeedback(providers, t)
+const landscapePhone = window.matchMedia('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)')
+const isMobile = ref(window.innerWidth <= 768 || landscapePhone.matches)
+provide('isMobile', isMobile)
+const viewport = window.visualViewport
+const updateViewport = () => {
+  isMobile.value = window.innerWidth <= 768 || landscapePhone.matches
+  if (!isMobile.value || !viewport || viewport.scale !== 1) {
+    document.documentElement.style.removeProperty('--app-height')
+    return
+  }
+  document.documentElement.style.setProperty('--app-height', `${viewport.height}px`)
+}
 
 // Dock / taskbar badge. It lives at the app root, not on the settings screen:
 // unread counts change while the user is anywhere in the app, and signing out
@@ -57,6 +69,10 @@ watch(locale, (next) => {
 
 const onAudioGesture = () => { if (userStore.isLoggedIn && settings.soundEnabled) unlockAudio() }
 onMounted(() => {
+  updateViewport()
+  window.addEventListener('resize', updateViewport)
+  landscapePhone.addEventListener('change', updateViewport)
+  viewport?.addEventListener('resize', updateViewport)
   window.addEventListener('pointerdown', onAudioGesture, { passive: true })
   window.addEventListener('keydown', onAudioGesture)
   // Check if user is logged in
@@ -66,6 +82,10 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewport)
+  landscapePhone.removeEventListener('change', updateViewport)
+  viewport?.removeEventListener('resize', updateViewport)
+  document.documentElement.style.removeProperty('--app-height')
   stopProviderFeedback()
   window.removeEventListener('pointerdown', onAudioGesture)
   window.removeEventListener('keydown', onAudioGesture)
@@ -86,12 +106,22 @@ html, body {
   overflow: hidden;
 }
 
+:root {
+  --app-height: 100vh;
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --app-height: 100dvh;
+  }
+}
+
 #app {
   font-family: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: var(--app-height);
   overflow: hidden;
 }
 
@@ -101,6 +131,7 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  min-height: 0;
 }
 
 /* Ensure Element Plus message components appear correctly */

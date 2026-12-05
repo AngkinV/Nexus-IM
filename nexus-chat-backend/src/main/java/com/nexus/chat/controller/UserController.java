@@ -175,6 +175,8 @@ public class UserController {
             notifyProfileUpdate(id, avatarUrl, null);
 
             return ResponseEntity.ok(Map.of("avatarUrl", avatarUrl));
+        } catch (ResponseStatusException e) {
+            throw e; // Preserve quota 429/507 responses from decoded-byte admission.
         } catch (BusinessException e) {
             throw e; // carries the reason (wrong type, too large) to the client
         } catch (IOException | RuntimeException e) {
@@ -202,6 +204,8 @@ public class UserController {
             notifyProfileUpdate(id, avatarUrl, null);
 
             return ResponseEntity.ok(Map.of("avatarUrl", avatarUrl));
+        } catch (ResponseStatusException e) {
+            throw e; // Preserve quota 429/507 responses from decoded-byte admission.
         } catch (BusinessException e) {
             throw e; // carries the reason (wrong type, too large) to the client
         } catch (IOException | RuntimeException e) {

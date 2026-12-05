@@ -759,7 +759,7 @@ onMounted(async () => {
   .so-quote { display: none; }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .sec-grid-top { grid-template-columns: 1fr; }
 }
 </style>

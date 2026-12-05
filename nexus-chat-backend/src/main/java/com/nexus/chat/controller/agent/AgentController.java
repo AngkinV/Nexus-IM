@@ -51,6 +51,9 @@ public class AgentController {
     private com.nexus.chat.service.agent.scope.AgentScopeService scopeService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.MessageService messageService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.nexus.chat.service.agent.scope.AgentScopeResources scopeResources;
 
     @GetMapping("/scope/resources")
@@ -488,17 +491,24 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         checkChatMembershipIfPresent(userId, chatId);
 
-        Message message = new Message();
-        message.setChatId(chatId);
-        message.setSenderId(userId);
-        message.setMessageType(Message.MessageType.text);
-        message.setContent(request.getDraft());
-        Message saved = messageRepository.save(message);
+        if (request.getDraft() == null || request.getDraft().isBlank()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Reply draft must not be empty");
+        }
+        if (messageService == null) {
+            throw new AgentException(AgentErrorCode.AGENT_SYS_50001, "Message publication unavailable");
+        }
+        String requestId = request.getClientMsgId();
+        if (requestId == null || requestId.isBlank()) requestId = UUID.randomUUID().toString();
+        // Keep the authenticated actor and the same transactional pipeline as ordinary sends.
+        com.nexus.chat.dto.MessageDTO saved = messageService.sendMessage(chatId, userId, request.getDraft(),
+                Message.MessageType.text, null, requestId, request.getReplyToMessageId());
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("messageId", saved.getId());
-        data.put("chatId", chatId);
-        data.put("publishedAt", OffsetDateTime.now().toString());
+        data.put("chatId", saved.getChatId());
+        data.put("clientMsgId", saved.getClientMsgId());
+        data.put("message", saved);
+        data.put("publishedAt", saved.getCreatedAt() == null ? null : saved.getCreatedAt().toString());
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
     }
 

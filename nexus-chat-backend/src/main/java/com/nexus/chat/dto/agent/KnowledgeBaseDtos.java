@@ -110,6 +110,9 @@ public final class KnowledgeBaseDtos {
         private String status;
         private Integer chunkCount;
         private String errorMessage;
+        private int ingestionAttempt;
+        private String ingestionDeadline;
+        private String ingestionRetryAt;
         private String updatedAt;
     }
 

@@ -21,8 +21,13 @@ public class EmailService {
     @Value("${spring.mail.username}")
     private String fromEmail;
 
+    @Value("${nexus.audit.mail-disabled:false}")
+    private boolean auditMailDisabled;
+
     @Async
     public void sendVerificationCode(String toEmail, String code) {
+        // Audit is explicitly unconfigured; do not create/send mail or claim success.
+        if (auditMailDisabled) throw new IllegalStateException("SMTP unconfigured in audit profile");
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
@@ -68,7 +73,7 @@ public class EmailService {
                     </div>
                     <div class="content">
                         <p>您好！</p>
-                        <p>您正在注册 Nexus Chat 账号，请使用以下验证码完成验证：</p>
+                        <p>您正在进行 Nexus Chat 邮箱验证操作，请使用以下验证码完成验证：</p>
                         <div class="code-box">
                             <span class="code">{{CODE}}</span>
                         </div>

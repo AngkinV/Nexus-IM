@@ -15,6 +15,11 @@ import java.util.Optional;
 @Repository
 public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBase, Long> {
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select k from KnowledgeBase k where k.kbId = :kbId and k.userId = :userId")
+    Optional<KnowledgeBase> findOwnedForUpdate(@org.springframework.data.repository.query.Param("kbId") String kbId,
+                                            @org.springframework.data.repository.query.Param("userId") Long userId);
+
     Optional<KnowledgeBase> findByKbId(String kbId);
 
     Optional<KnowledgeBase> findByKbIdAndUserId(String kbId, Long userId);
@@ -22,6 +27,10 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBase, Lo
     List<KnowledgeBase> findByUserIdOrderByUpdatedAtDesc(Long userId);
 
     boolean existsByKbId(String kbId);
+
+    List<KnowledgeBase> findTop50ByDeletingTrueOrderByUpdatedAtAsc();
+
+    long countByUserIdAndDeletingFalse(Long userId);
 
     long countByUserId(Long userId);
 }

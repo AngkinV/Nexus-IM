@@ -41,7 +41,8 @@ async function setup() {
         '@/services/api': 'const { authAPI } = f; const userAPI = {}; const resolveFileUrl = x => x',
         '@/stores/chat': 'const useChatStore = () => f.chat',
         '@/stores/settings': 'const useSettingsStore = () => f.settings',
-        '@/services/offlineStore': 'const offlineStore = f.offlineStore'
+        '@/services/offlineStore': 'const offlineStore = f.offlineStore',
+        '@/services/db': 'const setCacheOwner = owner => { f.cacheOwner = owner }'
     })
     f.user = module.useUserStore()
     f.persist = (token, id = 1) => { localStorage.setItem('token', token); localStorage.setItem('user', JSON.stringify({ id })) }
@@ -66,6 +67,8 @@ async function ws(f) {
         '@/stores/settings': 'const useSettingsStore = () => f.settings',
         '@/utils/uiSound': 'const playMessageSound = () => {}; const playSendSound = () => {}; const playErrorSound = () => {}',
         '@/services/api': 'const resolveFileUrl = x => x',
+        './offlineStore': 'const offlineStore = f.offlineStore',
+        './api': 'const apiClient = { post: async () => ({ data: {} }), put: async () => ({ data: {} }) }',
         '@/services/runtimeConfig': "const WS_URL = 'https://fixture.invalid/ws'",
         '@/locales/i18n': 'const i18n = {}'
     })).default

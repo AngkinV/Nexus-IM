@@ -49,9 +49,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             if (jwtTokenProvider.validateToken(token)) {
                 String sessionToken = jwtTokenProvider.getSessionTokenFromToken(token);
 
-                // Public tokens must have been issued under fresh-sid semantics; legacy/local stays compatible.
+                // Public requires fresh-SID policy issuance; local still requires a real active owned SID.
                 Long userId = jwtTokenProvider.getUserIdFromToken(token);
-                if ((authValidator.enforced() && !jwtTokenProvider.hasCurrentSessionPolicy(token))
+                if ((authValidator.requiresCurrentSessionPolicy() && !jwtTokenProvider.hasCurrentSessionPolicy(token))
                         || !authValidator.active(userId, sessionToken)) {
                     log.debug("会话已被吊销, 拒绝请求: {}", request.getRequestURI());
                     response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

@@ -270,8 +270,46 @@ class AgentWorkspaceServiceTest {
         assertEquals(1, service.listAttachments(7L, "as_other").size());
     }
 
+    @Test
+    void syntheticWorkspaceQuotaFailHasNoBlobOrMetadataWrite() {
+        store.workspaceQuota.quotaFail = true;
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> upload("demo.txt", "payload"));
+        verify(store.workspaces, never()).saveAndFlush(any());
+        assertTrue(store.savedWorkspaces.isEmpty());
+        assertTrue(store.workspaceQuota.leases.isEmpty());
+    }
+
+    @Test
+    void syntheticUnknownCleanupRetainsMappingAndDeletedAttachmentCanRetry() {
+        String id = (String) upload("demo.txt", "payload").get("id");
+        store.workspaceQuota.unknownCleanup = true;
+        assertThrows(IllegalStateException.class, () -> service.deleteAttachment(7L, "as_test", id));
+        assertTrue(store.workspaceQuota.known(7L, "as_test", id));
+        assertFalse(store.workspaceQuota.known(8L, "as_test", id));
+        assertTrue(store.workspaceQuota.leases.keySet().stream().anyMatch(op -> !store.workspaceQuota.verified.contains(op)));
+        assertFalse(store.savedWorkspaces.get("as_test").getUploadBytes().containsKey(id));
+        store.workspaceQuota.unknownCleanup = false;
+        assertDoesNotThrow(() -> service.deleteAttachment(7L, "as_test", id));
+        assertTrue(service.listAttachments(7L, "as_test").isEmpty());
+    }
+
+    @Test
+    void syntheticDeletedWorkspaceRetryAndPayloadPlusMetadataPeak() {
+        upload("demo.txt", "你好");
+        var lease = store.workspaceQuota.leases.values().iterator().next();
+        assertEquals(6, lease.incoming());
+        assertTrue(lease.peak() > lease.incoming());
+        store.workspaceQuota.unknownCleanup = true;
+        assertThrows(IllegalStateException.class, () -> service.deleteSession(7L, "as_test"));
+        assertFalse(store.savedWorkspaces.containsKey("as_test"));
+        store.workspaceQuota.unknownCleanup = false;
+        assertDoesNotThrow(() -> service.deleteSession(7L, "as_test"));
+    }
+
     private AgentWorkspaceService workspaceService() {
-        return new AgentWorkspaceService(store.mapper, store.workspaces, store.sessions, runs, python);
+        AgentWorkspaceService result = new AgentWorkspaceService(store.mapper, store.workspaces, store.sessions, runs, python);
+        org.springframework.test.util.ReflectionTestUtils.setField(result, "quota", store.workspaceQuota);
+        return result;
     }
 
     private Map<String, Object> upload(String name, String text) {

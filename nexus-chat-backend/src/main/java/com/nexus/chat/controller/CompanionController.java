@@ -227,13 +227,12 @@ public class CompanionController {
     }
 
     @DeleteMapping("/memories/{id}")
-    public ResponseEntity<Void> deleteMemory(
+    public ResponseEntity<com.nexus.chat.service.CompanionMemoryEngine.MutationReceipt> deleteMemory(
             @PathVariable Long id,
             @RequestParam(name = "userId", required = false) Long claimedUserId) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            companionService.deleteMemory(userId, id);
-            return ResponseEntity.ok().build();
+            return ResponseEntity.ok(companionService.deleteMemory(userId, id));
         } catch (org.springframework.web.server.ResponseStatusException e) { throw e;
         } catch (Exception e) {
             log.error("Delete memory failed", e);
@@ -267,6 +266,8 @@ public class CompanionController {
         Long userId = CurrentUser.require(claimedUserId);
         try {
             return ResponseEntity.ok(companionService.generateInnerVoice(userId, roleId));
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Inner voice failed", e);
             return ResponseEntity.badRequest().build();

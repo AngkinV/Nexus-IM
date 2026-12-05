@@ -156,15 +156,36 @@ public final class CompanionPromptBuilder {
      * sound like them. Her past turns get their state marker put back so the
      * format she is asked for is the format she sees herself using.
      */
-    public static List<Map<String, String>> messages(Context ctx, List<CompanionMessage> history) {
-        List<Map<String, String>> messages = new ArrayList<>();
-        messages.add(Map.of("role", "system", "content", system(ctx)));
-        if (history == null) return messages;
+    /** Immutable provider-bound payload and its persisted raw-turn provenance.
+     * Assistant provenance is conversational context, never evidence of user facts.
+     */
+    public record Projection(List<Map<String, String>> messages, List<Long> rawMessageIds) {
+        public Projection {
+            messages = List.copyOf(messages);
+            rawMessageIds = List.copyOf(rawMessageIds);
+        }
+    }
 
-        for (CompanionMessage msg : history) {
+    public static List<Map<String, String>> messages(Context ctx, List<CompanionMessage> history) {
+        return project(ctx, history).messages();
+    }
+
+    public static Projection project(Context ctx, List<CompanionMessage> history) {
+        return project(ctx, history, Long.MAX_VALUE);
+    }
+
+    /** Fit history BEFORE freezing the transport payload and its receipt provenance. */
+    public static Projection project(Context ctx, List<CompanionMessage> history, long inputBudget) {
+        List<Map<String, String>> messages = new ArrayList<>();
+        // Keep one source slot per provider message, even for transient turns without an ID.
+        List<Long> sources = new ArrayList<>();
+        messages.add(Map.of("role", "system", "content", system(ctx)));
+        sources.add(null);
+        if (history != null) for (CompanionMessage msg : history) {
             String content = msg.getContent() == null ? "" : msg.getContent();
             if (msg.getSenderType() == CompanionMessage.SenderType.user) {
                 messages.add(Map.of("role", "user", "content", content));
+                sources.add(msg.getId());
                 continue;
             }
             if (Boolean.TRUE.equals(msg.getFallback()) || content.isBlank()) continue;
@@ -173,8 +194,20 @@ public final class CompanionPromptBuilder {
                 if (!marker.isEmpty()) content = marker + "\n" + content;
             }
             messages.add(Map.of("role", "assistant", "content", content));
+            sources.add(msg.getId());
         }
-        return messages;
+        long estimated = estimatedInputTokens(messages);
+        while (estimated > inputBudget && messages.size() > 2) {
+            do {
+                estimated -= CompanionService.estimateTokens(messages.remove(1).get("content")) + 8L;
+                sources.remove(1);
+            } while (messages.size() > 2 && !"user".equals(messages.get(1).get("role")));
+        }
+        return new Projection(messages, sources.stream().filter(java.util.Objects::nonNull).toList());
+    }
+
+    static long estimatedInputTokens(List<Map<String, String>> messages) {
+        return messages.stream().mapToLong(m -> CompanionService.estimateTokens(m.get("content")) + 8L).sum();
     }
 
     /** The evening as a plain transcript, for the one-shot utility prompts. */

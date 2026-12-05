@@ -1,11 +1,14 @@
 <template>
-  <div class="message-list" ref="listRef">
+  <div class="message-list" ref="listRef" @scroll="handleScroll">
+    <el-button v-if="pendingNew" class="new-message-notice" @click="scrollToBottom" aria-live="polite">{{ pendingNew }} ↓</el-button>
+    <div class="message-stream" ref="streamRef">
+    <el-button v-if="hasOlder" class="older-message-entry" :loading="loadingOlder" :disabled="loadingOlder" :aria-label="$t('historyLoadOlder')" @click="$emit('loadMore')">{{ $t('historyLoadOlder') }} ↑</el-button>
     <template v-for="(msg, i) in messages" :key="msg.id">
     <div v-if="startsNewDay(i)" class="date-divider">
       <span class="date-pill">{{ formatDayLabel(msg.timestamp) }}</span>
     </div>
     <div
-      class="message-wrapper"
+      class="message-wrapper" :data-message-id="msg.id"
       :class="{ 'sent': msg.isSelf, 'grouped': isGroupedWithPrev(i), 'picker-open': openPicker === msg.id }"
     >
       <!-- Avatar for received messages; no portrait → monochrome initial -->
@@ -29,11 +32,11 @@
           </span>
           <!-- Failed indicator (click to resend) -->
           <button v-else-if="msg.isSelf && msg.failed" class="failed-status" :title="$t('chat.clickToResend')" @click="$emit('resend', msg)">
-            <el-icon color="#f2b8b5" :size="16"><WarningFilled /></el-icon>
+            <el-icon :size="16"><WarningFilled /></el-icon>
           </button>
           <!-- Read status -->
           <span v-else-if="msg.isSelf" class="read-status">
-            <svg v-if="msg.read" class="check-icon read" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <svg v-if="msg.read || msg.readCount > 0" class="check-icon read" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <path d="M2 12l5 5L20 4M7 12l5 5L22 4" />
             </svg>
             <svg v-else class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -167,13 +170,14 @@
       </div>
     </div>
     </template>
+    </div>
 
   </div>
 </template>
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
-import { ref, onMounted, onBeforeUnmount, onUpdated, watch } from 'vue'
+import { ref, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { WarningFilled, Download, PictureFilled, Loading } from '@element-plus/icons-vue'
 import { SERVER_BASE_URL } from '@/services/runtimeConfig'
@@ -196,10 +200,13 @@ const props = defineProps({
   messages: {
     type: Array,
     default: () => []
-  }
+  },
+  chatId: { type: [String, Number], default: null },
+  hasOlder: { type: Boolean, default: false },
+  loadingOlder: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend'])
+const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend', 'loadMore'])
 
 const listRef = ref(null)
 const fileRevision = ref(0)
@@ -299,19 +306,93 @@ const canRecallMessage = (msg) => {
 }
 
 
-const scrollToBottom = () => {
-  if (listRef.value) {
-    listRef.value.scrollTop = listRef.value.scrollHeight
-  }
+const pendingNew = ref(0)
+const streamRef = ref(null)
+let followBottom = true
+let savedAnchor = null
+let resizeObserver = null
+let resizeFrame = null
+let scrollGeneration = 0
+let disposed = false
+const captureAnchor = () => {
+  const el = listRef.value
+  if (!el) return null
+  const top = el.getBoundingClientRect().top
+  const node = [...el.querySelectorAll('[data-message-id]')].find(n => n.getBoundingClientRect().bottom > top)
+  return node ? { id: node.dataset.messageId, offset: node.getBoundingClientRect().top - top } : null
 }
-
-onUpdated(() => {
+const restoreAnchor = anchor => {
+  const el = listRef.value
+  if (!el || !anchor) return
+  const node = [...el.querySelectorAll('[data-message-id]')].find(n => n.dataset.messageId === anchor.id)
+  if (node) el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset
+}
+const handleScroll = () => {
+  const el = listRef.value
+  if (!el) return
+  followBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  if (followBottom) pendingNew.value = 0
+  savedAnchor = captureAnchor()
+  if (el.scrollTop < 60 && !followBottom && props.hasOlder && !props.loadingOlder) emit('loadMore')
+}
+const scrollToBottom = () => {
+  if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
+  followBottom = true
+  pendingNew.value = 0
+  savedAnchor = captureAnchor()
+}
+watch(() => [props.chatId, ...props.messages.map(m => `${m.senderId}:${m.clientMsgId || m.id}`)], async (keys, oldKeys = []) => {
+  const generation = ++scrollGeneration
+  const changedChat = keys[0] !== oldKeys[0]
+  const oldIds = oldKeys.slice(1), ids = keys.slice(1)
+  const shouldFollow = followBottom || changedChat
+  const anchor = captureAnchor()
+  const lastOld = oldIds.length ? ids.indexOf(oldIds[oldIds.length - 1]) : -1
+  const appended = lastOld >= 0 ? props.messages.slice(lastOld + 1).filter(m => !oldIds.includes(`${m.senderId}:${m.clientMsgId || m.id}`)) : []
+  // Prepending self history is not a send. Only a new optimistic tail is.
+  const ownSend = appended.some(m => m.isSelf && m.status === 'sending')
+  await nextTick()
+  if (disposed || generation !== scrollGeneration) return
+  if (shouldFollow || !oldIds.length || ownSend) { scrollToBottom(); return }
+  restoreAnchor(anchor)
+  savedAnchor = captureAnchor()
+  pendingNew.value += appended.filter(m => !m.isSelf).length
+}, { flush: 'pre' })
+onMounted(() => {
   scrollToBottom()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      if (resizeFrame != null) cancelAnimationFrame(resizeFrame)
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = null
+        if (disposed) return
+        if (followBottom) scrollToBottom()
+        else { restoreAnchor(savedAnchor); savedAnchor = captureAnchor() }
+      })
+    })
+    resizeObserver.observe(listRef.value)
+    resizeObserver.observe(streamRef.value)
+  }
 })
-
-watch(() => props.messages, () => {
-  scrollToBottom()
-}, { deep: true })
+onBeforeUnmount(() => {
+  disposed = true
+  ++scrollGeneration
+  resizeObserver?.disconnect()
+  if (resizeFrame != null) cancelAnimationFrame(resizeFrame)
+})
+defineExpose({ scrollToBottom, scrollToMessage: async (id) => {
+  const generation = ++scrollGeneration
+  await nextTick()
+  if (disposed || generation !== scrollGeneration) return false
+  const el = listRef.value
+  const node = [...(el?.querySelectorAll('[data-message-id]') || [])].find(n => n.dataset.messageId === String(id))
+  if (node) {
+    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - (el.clientHeight - node.offsetHeight) / 2
+    followBottom = false
+    savedAnchor = captureAnchor()
+  }
+  return !!node
+} })
 
 // A day pill opens every calendar day in the stream ("今天 14:10").
 const startsNewDay = (i) => {
@@ -363,7 +444,12 @@ const handleAvatarClick = (senderId) => {
 </script>
 
 <style scoped>
+.message-stream { display: flex; flex-direction: column; flex-shrink: 0; width: 100%; }
+.older-message-entry { align-self: center; flex-shrink: 0; color: var(--text-primary); }
+.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--text-primary); }
 .message-list {
+  overflow-anchor: none;
+  box-sizing: border-box;
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
@@ -1004,7 +1090,7 @@ const handleAvatarClick = (senderId) => {
 }
 
 /* ── Mobile ─────────────────────────────────────────────── */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .message-list {
     padding: 10px 12px;
   }
@@ -1027,24 +1113,26 @@ const handleAvatarClick = (senderId) => {
   }
 
   .message-text {
-    font-size: 12px;
-    line-height: 1.45;
+    font-size: 14px;
+    line-height: 1.55;
   }
 
   .message-image {
-    max-width: 240px;
+    max-width: min(240px, 100%);
   }
 
   .message-video {
-    max-width: 260px;
+    max-width: min(260px, 100%);
   }
 
   .message-audio {
-    min-width: 200px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .message-file {
-    min-width: 170px;
+    min-width: 0;
+    max-width: 100%;
   }
 }
 

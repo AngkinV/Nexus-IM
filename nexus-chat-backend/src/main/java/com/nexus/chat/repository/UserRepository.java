@@ -42,10 +42,14 @@ public interface UserRepository extends JpaRepository<User, Long> {
      * Search users by username, nickname or email (case-insensitive)
      */
     @Query("SELECT u FROM User u WHERE " +
-            "LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) OR " +
-            "LOWER(u.nickname) LIKE LOWER(CONCAT('%', :query, '%')) OR " +
-            "LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
-    List<User> searchUsers(@Param("query") String query);
+            "LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '!' OR " +
+            "LOWER(u.nickname) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '!' OR " +
+            "LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '!'")
+    List<User> searchUsersEscaped(@Param("query") String query);
+
+    default List<User> searchUsers(String query) {
+        return searchUsersEscaped(LiteralLike.escape(query));
+    }
 
     /**
      * Get recommended users (random selection excluding current user)

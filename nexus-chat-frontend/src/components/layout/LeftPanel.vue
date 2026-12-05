@@ -486,7 +486,7 @@ const handleGroupSelect = (group) => {
 }
 
 /* Phones: the pane is the whole screen, so the blade just fills it. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .blade-shell,
   .blade-shell.is-collapsed {
     width: auto;
@@ -498,6 +498,19 @@ const handleGroupSelect = (group) => {
   /* No ribbon on phones — the fold controls would do nothing. */
   .blade-collapse-btn {
     display: none;
+  }
+
+  .left-panel {
+    min-height: 0;
+  }
+
+  .left-panel > .p-space-md button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .left-panel input {
+    font-size: 16px;
   }
 }
 

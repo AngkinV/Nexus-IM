@@ -1,0 +1,17 @@
+{
+  "description": "Synthetic counterexamples for later CPU-window WebSocket acceptance tests; no real user data",
+  "viewerId": 10,
+  "creationCases": [
+    { "type": "GROUP_CREATED", "payload": { "id": 71, "type": "group", "creatorId": 20, "members": [{ "userId": 20 }, { "userId": 10 }], "unreadCount": 0 }, "expectInserted": true },
+    { "type": "CHAT_CREATED", "payload": { "id": 72, "type": "direct", "members": [{ "id": 10 }, { "id": 20 }] }, "expectInserted": true },
+    { "type": "GROUP_CREATED", "payload": { "id": 73, "type": "group", "creatorId": 10, "members": [{ "userId": 20 }] }, "expectInserted": false },
+    { "type": "GROUP_CREATED", "payload": { "id": 74, "type": "group", "creatorId": 10 }, "expectInserted": false }
+  ],
+  "selfMessage": { "id": 81, "chatId": 71, "senderId": 10, "clientMsgId": "synthetic-request", "content": "complete server content", "isRead": true, "sequenceNumber": 1 },
+  "orderingCases": [
+    { "order": ["optimistic", "ACK", "CHAT_MESSAGE", "CHAT_MESSAGE"], "expectedBubbleCount": 1, "expectedUnreadDelta": 0 },
+    { "order": ["optimistic", "CHAT_MESSAGE", "ACK"], "expectedBubbleCount": 1, "expectedUnreadDelta": 0 },
+    { "order": ["ACK", "CHAT_MESSAGE"], "device": "other device without optimistic", "expectedBubbleCount": 1, "expectedUnreadDelta": 0 }
+  ],
+  "sqlRows": ["literal 50%", "literal a_b", "literal C:\\folder", "literal bang!", "decoy 500", "decoy axb", "decoy C:folder"]
+}

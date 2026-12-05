@@ -128,7 +128,7 @@ async function changeTask(task) { try { await workspace.updateTask(agent.session
 </script>
 
 <style scoped>
-.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,env(safe-area-inset-bottom));background:var(--wb-base,#131316);min-width:0}
+.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,#131316);min-width:0}
 .prompt-box{padding:6px;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
 .prompt-box:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}
 .prompt-box:focus-within{box-shadow:0 0 0 1px var(--field-ring-focus) inset}
@@ -173,4 +173,5 @@ textarea::placeholder{color:var(--field-placeholder)}
 @media(max-width:700px){.composer-foot{padding-inline:10px}.tools :deep(.kb-text){max-width:68px}}
 @media(pointer:coarse){textarea{font-size:16px;line-height:24px;min-height:44px;padding:10px 2px}.prompt-box{border-radius:28px}.tool,.tool.attach,.send,.mcp-entry.el-button{width:44px;height:44px}.tools{gap:1px}.tools :deep(.kb-text){display:none}.count{font-size:10px}}
 @media(prefers-reduced-motion:reduce){.prompt-box,.tool,.send,.selected-files button{transition:none}}
+@media(max-width:768px),(max-width:1024px) and (max-height:480px) and (pointer:coarse){textarea{font-size:16px;min-height:44px}.tool,.tool.attach,.send,.mcp-entry.el-button{width:44px;height:44px}.control-line{align-items:flex-start;gap:4px}.tools{flex:1}.send-tools{align-self:flex-end}.scope-context-tools{flex-wrap:wrap}.selected-files button{max-width:100%;overflow-wrap:anywhere}}
 </style>

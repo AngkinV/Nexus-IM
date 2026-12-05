@@ -29,12 +29,18 @@ public class FileCleanupService {
     private final UserRepository userRepository;
     private final ChatRepository chatRepository;
     private final UploadStorage storage;
+    private final PublicQuotaLedger quotaLedger;
+
+    @org.springframework.beans.factory.annotation.Value("${nexus.quota.enabled:false}")
+    private boolean quotaEnabled;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private AvatarLifecycleService avatarLifecycle;
 
     /**
      * 每天凌晨3点执行清理任务
      */
     @Scheduled(cron = "0 0 3 * * ?")
-    @Transactional
     public void cleanupExpiredFiles() {
         log.info("开始执行文件清理任务...");
 
@@ -42,36 +48,29 @@ public class FileCleanupService {
         int failedCount = 0;
 
         try {
+            if (quotaEnabled) quotaLedger.recoverUnboundAdmissions();
             // 1. 清理过期文件（超过30天）
             List<FileUpload> expiredFiles = fileUploadRepository.findByExpiresAtBefore(LocalDateTime.now());
             log.info("找到 {} 个过期文件待清理", expiredFiles.size());
 
             for (FileUpload fileUpload : expiredFiles) {
-                try {
+                if (recoverReferencedAvatar(fileUpload)) continue;
+                try (var uploadLock = com.nexus.chat.storage.UploadMutex.acquire(storage, fileUpload.getFileId())) {
+                    fileUpload = fileUploadRepository.findByFileId(fileUpload.getFileId()).orElse(null);
+                    if (fileUpload == null || fileUpload.getExpiresAt() == null
+                            || !fileUpload.getExpiresAt().isBefore(LocalDateTime.now())) continue;
                     // An avatar is uploaded like any attachment but must outlive the 30 days
                     // an attachment gets: keep the file for as long as a user or group shows it.
                     if (isAvatarInUse(fileUpload)) {
                         continue;
                     }
-                    // 删除物理文件
-                    File file = storage.resolve(fileUpload.getFilePath()).toFile();
-                    if (file.exists()) {
-                        if (file.delete()) {
-                            log.debug("已删除文件: {}", fileUpload.getFilePath());
-                        } else {
-                            log.warn("删除文件失败: {}", fileUpload.getFilePath());
-                            failedCount++;
-                            continue;
-                        }
-                    }
-
-                    // 删除缩略图（如果有）
-                    if (fileUpload.getThumbnailPath() != null) {
-                        File thumbnail = storage.resolve(fileUpload.getThumbnailPath()).toFile();
-                        if (thumbnail.exists()) {
-                            thumbnail.delete();
-                        }
-                    }
+                    // Prove every owned physical artifact absent before releasing capacity.
+                    deleteConfirmed(storage.resolve(fileUpload.getFilePath()));
+                    if (fileUpload.getThumbnailPath() != null)
+                        deleteConfirmed(storage.resolve(fileUpload.getThumbnailPath()));
+                    deleteDirectory(storage.resolve("chunks/" + fileUpload.getUploaderId()
+                            + "/" + fileUpload.getFileId()).toFile());
+                    if (quotaEnabled) quotaLedger.releaseInactiveDeletedFile(fileUpload.getFileId());
 
                     // 删除数据库记录
                     fileUploadRepository.delete(fileUpload);
@@ -91,12 +90,20 @@ public class FileCleanupService {
             log.info("找到 {} 个未完成上传待清理", incompleteUploads.size());
 
             for (FileUpload fileUpload : incompleteUploads) {
-                try {
+                if (recoverReferencedAvatar(fileUpload)) continue;
+                try (var uploadLock = com.nexus.chat.storage.UploadMutex.acquire(storage, fileUpload.getFileId())) {
+                    fileUpload = fileUploadRepository.findByFileId(fileUpload.getFileId()).orElse(null);
+                    if (fileUpload == null || Boolean.TRUE.equals(fileUpload.getUploadComplete())
+                            || fileUpload.getExpiresAt() == null
+                            || !fileUpload.getExpiresAt().isBefore(LocalDateTime.now())) continue;
                     // 删除临时分片目录
-                    File chunksDir = storage.resolve("chunks/" + fileUpload.getFileId()).toFile();
-                    if (chunksDir.exists()) {
-                        deleteDirectory(chunksDir);
-                    }
+                    File chunksDir = storage.resolve("chunks/" + fileUpload.getUploaderId() + "/" + fileUpload.getFileId()).toFile();
+                    deleteDirectory(chunksDir);
+                    if (fileUpload.getFilePath() != null)
+                        deleteConfirmed(storage.resolve(fileUpload.getFilePath()));
+                    if (fileUpload.getThumbnailPath() != null)
+                        deleteConfirmed(storage.resolve(fileUpload.getThumbnailPath()));
+                    if (quotaEnabled) quotaLedger.releaseInactiveDeletedFile(fileUpload.getFileId());
 
                     fileUploadRepository.delete(fileUpload);
                     deletedCount++;
@@ -117,6 +124,15 @@ public class FileCleanupService {
         log.info("文件清理任务完成: 已删除 {} 个文件, 失败 {} 个", deletedCount, failedCount);
     }
 
+    private boolean recoverReferencedAvatar(FileUpload row) {
+        if (row.getFilePath() == null || !row.getFilePath().startsWith("avatars/") || !isAvatarInUse(row)) return false;
+        if (!Boolean.TRUE.equals(row.getUploadComplete())) {
+            try { avatarLifecycle.complete(row.getFileId()); }
+            catch (Exception e) { log.warn("Referenced pending avatar retained for completion retry: {}", row.getFileId(), e); }
+        }
+        return true;
+    }
+
     /** True while a user or a group still shows this file as its avatar. */
     private boolean isAvatarInUse(FileUpload fileUpload) {
         String url = UploadStorage.URL_PREFIX + fileUpload.getFilePath();
@@ -126,32 +142,31 @@ public class FileCleanupService {
     /**
      * 清理孤立的临时分片目录
      */
-    private void cleanupOrphanedChunks() {
-        File chunksBaseDir = storage.resolve("chunks").toFile();
-        if (!chunksBaseDir.exists()) {
-            return;
-        }
-
-        File[] chunkDirs = chunksBaseDir.listFiles(File::isDirectory);
-        if (chunkDirs == null) {
-            return;
-        }
-
-        int cleanedCount = 0;
-        long oneDayAgoMillis = System.currentTimeMillis() - (24 * 60 * 60 * 1000);
-
-        for (File dir : chunkDirs) {
-            // 如果目录修改时间超过24小时，删除它
-            if (dir.lastModified() < oneDayAgoMillis) {
-                deleteDirectory(dir);
-                cleanedCount++;
+    private void cleanupOrphanedChunks() throws java.io.IOException {
+        var base = storage.resolve("chunks");
+        if (java.nio.file.Files.notExists(base, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        try (var owners = java.nio.file.Files.newDirectoryStream(base)) {
+            for (var owner : owners) {
+                if (!owner.getFileName().toString().matches("[0-9]+")
+                        || !java.nio.file.Files.isDirectory(owner, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var uploads = java.nio.file.Files.newDirectoryStream(owner)) {
+                    for (var upload : uploads) {
+                        String id = upload.getFileName().toString();
+                        if (!id.matches("[A-Za-z0-9-]{1,64}")) continue;
+                        try (var lock = com.nexus.chat.storage.UploadMutex.acquire(storage, id)) {
+                            // New writers persist ownership before creating chunks. No mtime inference.
+                            if (fileUploadRepository.findByFileId(id).isPresent()) continue;
+                            deleteDirectory(upload.toFile());
+                            // Legacy unmapped artifacts prove no ledger reservation absent: do not release.
+                        } catch (java.io.IOException e) {
+                            log.warn("Orphan upload retained for retry: {}", id);
+                        }
+                    }
+                }
             }
         }
-
-        if (cleanedCount > 0) {
-            log.info("清理了 {} 个孤立的临时分片目录", cleanedCount);
-        }
     }
+
 
     /**
      * 手动触发清理（供管理员调用）
@@ -161,19 +176,19 @@ public class FileCleanupService {
         cleanupExpiredFiles();
     }
 
-    private void deleteDirectory(File directory) {
-        if (directory.exists()) {
-            File[] files = directory.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (file.isDirectory()) {
-                        deleteDirectory(file);
-                    } else {
-                        file.delete();
-                    }
-                }
+    private void deleteConfirmed(java.nio.file.Path path) throws java.io.IOException {
+        java.nio.file.Files.deleteIfExists(path);
+        if (!java.nio.file.Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new java.io.IOException("Deletion outcome unknown: " + path);
+    }
+
+    private void deleteDirectory(File directory) throws java.io.IOException {
+        var path = directory.toPath();
+        if (java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var children = java.nio.file.Files.newDirectoryStream(path)) {
+                for (var child : children) deleteDirectory(child.toFile());
             }
-            directory.delete();
         }
+        deleteConfirmed(path);
     }
 }

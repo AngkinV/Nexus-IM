@@ -25,6 +25,7 @@ public final class AgentWorkbenchTestStore {
     public final AgentWorkspaceRepository workspaces = mock(AgentWorkspaceRepository.class);
     public final Map<String, AgentRunRecord> savedRuns = new LinkedHashMap<>();
     public final Map<String, AgentWorkspace> savedWorkspaces = new LinkedHashMap<>();
+    final WorkspaceQuotaTestDouble workspaceQuota = new WorkspaceQuotaTestDouble(this);
     public final AtomicInteger runSaves = new AtomicInteger();
     private final Map<String, AgentSession> ownedSessions = new LinkedHashMap<>();
     private long nextId = 1;

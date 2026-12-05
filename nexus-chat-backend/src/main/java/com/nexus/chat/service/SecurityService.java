@@ -88,6 +88,7 @@ public class SecurityService {
         UserAgentParser.Result ua = UserAgentParser.parse(userAgent);
         String location = resolveLocation(ip);
 
+        lockSecurityUser(userId);
         List<String> revokedTokens = List.of();
         UserSession session;
         if (authPolicy.singleSession()) {
@@ -179,64 +180,32 @@ public class SecurityService {
         }
         List<UserSession> sessions = sessionRepository.findByUserIdOrderByLastActiveDesc(userId);
         if (currentSessionToken != null) {
-            boolean changed = false;
-            for (UserSession s : sessions) {
-                boolean isThis = currentSessionToken.equals(s.getSessionToken());
-                if (isThis) {
-                    s.setLastActive(LocalDateTime.now());
-                }
-                if (!Objects.equals(s.getIsCurrent(), isThis)) {
-                    s.setIsCurrent(isThis);
-                    changed = true;
-                }
-                if (isThis) {
-                    sessionRepository.save(s);
-                }
-            }
-            if (changed) {
-                sessionRepository.saveAll(sessions);
-                // Re-read so ordering/flags reflect the update.
-                sessions = sessionRepository.findByUserIdOrderByLastActiveDesc(userId);
-            }
+            requireRequestSession(userId, currentSessionToken);
         }
-        return sessions.stream()
-                .map(this::toSessionDTO)
-                .collect(Collectors.toList());
+        return sessions.stream().map(session -> {
+            SessionDTO dto = toSessionDTO(session);
+            dto.setIsCurrent(currentSessionToken != null
+                    && currentSessionToken.equals(session.getSessionToken()));
+            return dto;
+        }).collect(Collectors.toList());
     }
 
     /** Revoke a single non-current session belonging to the user. */
     @Transactional
     public void revokeSession(Long userId, Long sessionId) {
-        if (authPolicy.singleSession()) { revokeSession(userId, sessionId, null); return; }
-        sessionRepository.findById(sessionId)
-                .filter(s -> s.getUserId().equals(userId) && !Boolean.TRUE.equals(s.getIsCurrent()))
-                .ifPresent(s -> {
-                    String token = s.getSessionToken();
-                    sessionRepository.deleteById(s.getId());
-                    forceLogoutDevices(userId, List.of(token));
-                });
+        revokeSession(userId, sessionId, null);
     }
 
     /** Sign out everywhere except the current device. */
     @Transactional
     public void revokeOtherSessions(Long userId) {
-        if (authPolicy.singleSession()) { revokeOtherSessions(userId, null); return; }
-        List<UserSession> others = sessionRepository.findByUserIdOrderByLastActiveDesc(userId).stream()
-                .filter(s -> !Boolean.TRUE.equals(s.getIsCurrent()))
-                .collect(Collectors.toList());
-        if (others.isEmpty()) return;
-        List<String> tokens = others.stream()
-                .map(UserSession::getSessionToken)
-                .collect(Collectors.toList());
-        sessionRepository.deleteAll(others);
-        forceLogoutDevices(userId, tokens);
+        revokeOtherSessions(userId, null, "session_revoked");
     }
 
     @Transactional
     public void revokeSession(Long userId, Long sessionId, String currentToken) {
-        if (!authPolicy.singleSession()) { revokeSession(userId, sessionId); return; }
         lockSecurityUser(userId);
-        requireCurrentSession(userId, currentToken);
+        requireRequestSession(userId, currentToken);
         sessionRepository.findById(sessionId)
                 .filter(session -> Objects.equals(session.getUserId(), userId)
                         && !Objects.equals(session.getSessionToken(), currentToken))
@@ -248,7 +217,6 @@ public class SecurityService {
 
     @Transactional
     public void revokeOtherSessions(Long userId, String currentToken) {
-        if (!authPolicy.singleSession()) { revokeOtherSessions(userId); return; }
         revokeOtherSessions(userId, currentToken, "session_revoked");
     }
 
@@ -256,13 +224,37 @@ public class SecurityService {
     @Transactional
     public void revokeOtherSessions(Long userId, String currentToken, String reason) {
         lockSecurityUser(userId);
-        requireCurrentSession(userId, currentToken);
+        requireRequestSession(userId, currentToken);
         List<UserSession> others = sessionRepository.findByUserIdOrderByLastActiveDesc(userId).stream()
                 .filter(session -> !Objects.equals(session.getSessionToken(), currentToken)).toList();
         if (others.isEmpty()) return;
         List<String> tokens = others.stream().map(UserSession::getSessionToken).toList();
         sessionRepository.deleteAll(others);
         forceLogoutDevices(userId, tokens, reason);
+    }
+
+    private void requireRequestSession(Long userId, String token) {
+        if (token == null || token.isBlank()
+                || !sessionRepository.isActiveSession(userId, token, LocalDateTime.now(), authPolicy.singleSession())) {
+            throw new BusinessException("error.auth.session.revoked");
+        }
+    }
+
+    /** Recovery always verifies enabled 2FA, independent of local login compatibility. */
+    @Transactional
+    public void requireRecoverySecondFactor(Long userId, String supplied) {
+        lockSecurityUser(userId);
+        UserSecuritySettings settings = securityRepository.findByUserId(userId).orElse(null);
+        if (settings != null && Boolean.TRUE.equals(settings.getTwoFactorEnabled())) acceptSecondFactor(settings, supplied);
+    }
+
+    @Transactional
+    public void revokeAllSessionsForRecovery(Long userId) {
+        lockSecurityUser(userId);
+        List<UserSession> sessions = sessionRepository.findByUserIdOrderByLastActiveDesc(userId);
+        List<String> tokens = sessions.stream().map(UserSession::getSessionToken).toList();
+        sessionRepository.deleteAll(sessions);
+        forceLogoutDevices(userId, tokens, "password_recovery");
     }
 
     public void requireCurrentSession(Long userId, String currentToken) {
@@ -280,7 +272,7 @@ public class SecurityService {
                 .filter(s -> s.getUserId().equals(userId))
                 .ifPresent(s -> {
                     sessionRepository.deleteById(s.getId());
-                    if (authPolicy.singleSession()) forceLogoutDevices(userId, List.of(sessionToken), "logout");
+                    forceLogoutDevices(userId, List.of(sessionToken), "logout");
                 });
     }
 
@@ -301,12 +293,11 @@ public class SecurityService {
             try {
                 WebSocketMessage msg = new WebSocketMessage(WebSocketMessage.MessageType.FORCE_LOGOUT,
                         Map.of("targetSids", targets, "reason", reason));
-                if (authPolicy.singleSession()) messageRelay.sendLogoutNotice(userId, "/topic/user." + userId + ".messages", msg);
-                else messageRelay.sendToUser(userId, "/topic/user." + userId + ".messages", msg);
+                messageRelay.sendLogoutNotice(userId, "/topic/user." + userId + ".messages", msg);
             } catch (RuntimeException unavailable) {
                 log.warn("Logout notice unavailable: {}", unavailable.getClass().getSimpleName());
             }
-            if (authPolicy.singleSession()) {
+            {
                 try { messageRelay.revokeSessions(userId, targets, reason); }
                 catch (RuntimeException unavailable) {
                     log.warn("Socket revocation relay unavailable: {}", unavailable.getClass().getSimpleName());
@@ -537,10 +528,8 @@ public class SecurityService {
     }
 
     private void lockSecurityUser(Long userId) {
-        if (authPolicy.singleSession() || authPolicy.twoFactorLoginRequired()) {
-            userRepository.findForSecurityUpdate(userId)
-                    .orElseThrow(() -> new BusinessException("error.user.not.found"));
-        }
+        userRepository.findForSecurityUpdate(userId)
+                .orElseThrow(() -> new BusinessException("error.user.not.found"));
     }
 
     @Transactional

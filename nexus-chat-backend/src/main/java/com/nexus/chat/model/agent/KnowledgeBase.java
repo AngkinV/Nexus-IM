@@ -80,6 +80,16 @@ public class KnowledgeBase {
     @Column(name = "chunk_count", nullable = false)
     private Integer chunkCount = 0;
 
+    /** Retained deletion metadata permits bounded source/vector cleanup retries. */
+    @Column(name = "deleting", nullable = false)
+    private boolean deleting;
+
+    @Column(name = "source_cleanup_status", length = 100)
+    private String sourceCleanupStatus;
+
+    @Column(name = "vector_cleanup_status", length = 100)
+    private String vectorCleanupStatus;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

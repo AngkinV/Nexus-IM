@@ -412,12 +412,17 @@ public class CompanionService {
         CompanionPromptBuilder.Context ctx = replyContext(userId, role, scene, binding, memories);
         var skillFrame = skillRuntime == null ? null : skillRuntime.frame(userId, role, session, content);
         if (skillFrame != null) ctx = skillFrame.decorate(ctx);
+        // Build once: the receipt and both transports consume this exact immutable payload.
+        var projection = CompanionPromptBuilder.project(ctx, history, CompanionModelService.inputBudget(binding));
         String receiptJson = com.nexus.chat.service.skills.CompanionSkillRuntime.encode(Map.of(
                 "skills", resolved.usable() && skillFrame != null ? skillFrame.skills() : List.of(),
                 "memoryIds", resolved.usable() ? memories.ids() : List.of(),
                 "memoryStatus", memories.status(), "memoryTotal", memories.total(), "memoryIndexed", memories.indexed(),
                 "memoryError", memories.error() == null ? "" : memories.error(), "modelRequestAttempted", resolved.usable(),
-                "summaryUsed", session.getRollingSummary() != null && !session.getRollingSummary().isBlank()));
+                "memoryContext", Map.of("barrierThroughId", Optional.ofNullable(sessionRepository.forgetBarrier(userId,roleId)).orElse(0L),
+                        "policy", "role_wide_old_context_quarantine", "archiveDeleted", false,
+                        "rawMessageIds", resolved.usable() ? projection.rawMessageIds() : List.of()),
+                "summaryUsed", false)); // Current reply builder receives raw history and independent memories, not rollingSummary.
 
         if (onEvent != null) {
             Map<String, Object> context = new java.util.LinkedHashMap<>();
@@ -453,7 +458,7 @@ public class CompanionService {
         } else {
             ModelReply outcome = null;
             if (onDelta == null) {
-                outcome = modelService.generateReply(ctx, history, binding, credential);
+                outcome = modelService.generateProjectedReply(ctx, projection, binding, credential);
                 CompanionStateTag.Parsed parsed = CompanionStateTag.parse(outcome.content());
                 reply = parsed.text();
                 state = parsed.state();
@@ -476,7 +481,7 @@ public class CompanionService {
                     }
                 };
                 try {
-                    outcome = modelService.streamReply(ctx, history, binding, credential, piece -> {
+                    outcome = modelService.streamProjectedReply(ctx, projection, binding, credential, piece -> {
                         filter.accept(piece);
                         sendState.run();
                     });
@@ -613,6 +618,10 @@ public class CompanionService {
      * answer says so instead of inventing a thought.
      */
     public CompanionInnerVoiceDTO generateInnerVoice(Long userId, Long roleId) {
+        return memoryWrite(userId, roleId, () -> generateInnerVoiceGuarded(userId, roleId));
+    }
+
+    private CompanionInnerVoiceDTO generateInnerVoiceGuarded(Long userId, Long roleId) {
         CompanionRole role = roleRepository.findByIdAndUserId(roleId, userId)
                 .orElseThrow(() -> new RuntimeException("role not found"));
 
@@ -629,6 +638,8 @@ public class CompanionService {
                     List<CompanionMessage> tail = new ArrayList<>(messageRepository
                             .findByConversationIdOrderByCreatedAtDesc(conversation.getId(), PageRequest.of(0, 12)));
                     Collections.reverse(tail);
+                    Long barrier = sessionRepository.forgetBarrier(userId, roleId);
+                    if (barrier != null) tail.removeIf(m -> m.getId() == null || m.getId() <= barrier);
                     return tail;
                 });
 
@@ -701,14 +712,13 @@ public class CompanionService {
         return memoryWrite(userId,row.getRoleId(),() -> toMemoryDTO(memoryEngine.correct(userId,memoryId,content)));
     }
 
-    public void deleteMemory(Long userId, Long memoryId) {
+    public CompanionMemoryEngine.MutationReceipt deleteMemory(Long userId, Long memoryId) {
         CompanionMemory memory = memoryRepository.findByIdAndUserId(memoryId, userId)
                 .filter(m -> !Boolean.TRUE.equals(m.getDeleted()))
-                .orElseThrow(() -> new RuntimeException("memory not found"));
-        memoryWrite(userId,memory.getRoleId(),() -> {
-            if (memoryEngine != null) memoryEngine.forget(userId, memory);
-            else memoryRepository.delete(memory);
-            return null;
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"Memory not found"));
+        return memoryWrite(userId,memory.getRoleId(),() -> {
+            if (memoryEngine == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Memory engine unavailable");
+            return memoryEngine.forget(userId, memory);
         });
     }
 
@@ -912,6 +922,10 @@ public class CompanionService {
      * "bad key" and "provider refused".
      */
     public java.util.Map<String, Object> testModelChannel(Long userId, Long roleId) {
+        return memoryWrite(userId, roleId, () -> testModelChannelGuarded(userId, roleId));
+    }
+
+    private java.util.Map<String, Object> testModelChannelGuarded(Long userId, Long roleId) {
         CompanionRole role = requireModelRole(userId, roleId);
         CompanionModelResolver.Resolved resolved = modelResolver.resolve(userId, roleId);
         Map<String, Object> out = modelStatus(resolved);

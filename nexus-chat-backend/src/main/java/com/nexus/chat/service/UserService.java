@@ -49,6 +49,14 @@ public class UserService {
     private final UploadStorage uploadStorage;
     private final FileAccessService fileAccessService;
 
+    // Field injection deliberately preserves the existing constructor used by fixtures.
+    @org.springframework.beans.factory.annotation.Autowired
+    private AvatarLifecycleService avatarLifecycle;
+
+    public void setAvatarLifecycle(AvatarLifecycleService lifecycle) {
+        this.avatarLifecycle = lifecycle;
+    }
+
     /** Avatars live under the uploads directory and, unlike attachments, never expire. */
     private static final String AVATAR_DIR = "avatars/";
 
@@ -226,13 +234,14 @@ public class UserService {
     /**
      * Upload user avatar
      */
-    @Transactional
+    @Transactional(rollbackFor = IOException.class)
     public String uploadAvatar(Long userId, MultipartFile file) throws IOException {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new BusinessException("error.user.not.found"));
         if (file.isEmpty()) {
             throw new BusinessException("error.user.file.empty");
         }
+        if (file.getSize() > MAX_AVATAR_BYTES) throw new BusinessException("error.user.file.too.large");
         return storeAvatar(user, file.getContentType(), file.getBytes());
     }
 
@@ -243,7 +252,7 @@ public class UserService {
      * the data URI in the user row would send the whole picture with every contact,
      * group member and message that names this user.
      */
-    @Transactional
+    @Transactional(rollbackFor = IOException.class)
     public String uploadAvatarBase64(Long userId, String base64Image) throws IOException {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new BusinessException("error.user.not.found"));
@@ -271,16 +280,22 @@ public class UserService {
         if (bytes.length > MAX_AVATAR_BYTES) {
             throw new BusinessException("error.user.file.too.large");
         }
-        String filename = "avatar_" + user.getId() + "_" + UUID.randomUUID() + extension;
-        Path target = uploadStorage.resolve(AVATAR_DIR + filename);
-        Files.createDirectories(target.getParent());
-        Files.write(target, bytes);
-
+        validateRaster(bytes);
+        com.nexus.chat.model.FileUpload pending = avatarLifecycle.begin(user.getId(), extension, contentType, bytes.length);
+        Path target = uploadStorage.resolve(pending.getFilePath());
+        try (var lock = com.nexus.chat.storage.UploadMutex.acquire(uploadStorage, pending.getFileId())) {
+            Files.createDirectories(target.getParent());
+            Files.write(target, bytes, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+        }
         String previous = user.getAvatarUrl();
-        String avatarUrl = UploadStorage.URL_PREFIX + AVATAR_DIR + filename;
+        String avatarUrl = UploadStorage.URL_PREFIX + pending.getFilePath();
         user.setAvatarUrl(avatarUrl);
         userRepository.save(user);
-        deleteOwnAvatarFile(previous);
+        afterAvatarCommit(() -> {
+            try { avatarLifecycle.complete(pending.getFileId()); }
+            catch (Exception e) { log.warn("Avatar completion retained for retry: {}", pending.getFileId(), e); }
+            deleteOwnAvatarFile(previous);
+        });
         return avatarUrl;
     }
 
@@ -294,7 +309,34 @@ public class UserService {
         String previous = user.getAvatarUrl();
         user.setAvatarUrl(null);
         userRepository.save(user);
-        deleteOwnAvatarFile(previous);
+        afterAvatarCommit(() -> deleteOwnAvatarFile(previous));
+    }
+
+    private void afterAvatarCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { action.run(); }
+                    });
+        } else action.run(); // Direct-constructor fixtures have no enclosing transaction.
+    }
+
+    private void validateRaster(byte[] bytes) {
+        // Do not trust a MIME label: reject text/SVG masquerading as a raster.
+        boolean png = bytes.length >= 8 && bytes[0] == (byte) 0x89 && bytes[1] == 'P'
+                && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 13 && bytes[5] == 10 && bytes[6] == 26 && bytes[7] == 10;
+        boolean jpeg = bytes.length >= 3 && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8 && bytes[2] == (byte) 0xff;
+        boolean gif = bytes.length >= 6 && new String(bytes, 0, 6, java.nio.charset.StandardCharsets.US_ASCII).matches("GIF8[79]a");
+        boolean webp = bytes.length >= 16 && new String(bytes, 0, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("RIFF")
+                && new String(bytes, 8, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("WEBP")
+                && new String(bytes, 12, 4, java.nio.charset.StandardCharsets.US_ASCII).matches("VP8[ LX]");
+        if (!png && !jpeg && !gif && !webp) throw new BusinessException("error.user.file.image.only");
+        if (!webp) {
+            try {
+                if (javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes)) == null)
+                    throw new BusinessException("error.user.file.image.only");
+            } catch (IOException e) { throw new BusinessException("error.user.file.image.only"); }
+        }
     }
 
     /**
@@ -307,9 +349,9 @@ public class UserService {
         Path file = uploadStorage.fileOf(avatarUrl);
         if (file == null) return;
         try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            log.warn("Could not remove the replaced avatar file {}", file.getFileName());
+            avatarLifecycle.retire(avatarUrl);
+        } catch (Exception e) {
+            log.warn("Could not remove the replaced avatar file {}; ownership retained for cleanup", file.getFileName(), e);
         }
     }
 

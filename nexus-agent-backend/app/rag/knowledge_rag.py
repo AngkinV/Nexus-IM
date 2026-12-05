@@ -1,17 +1,4 @@
-"""Module B: knowledge-base RAG retrieval.
-
-Read-only mirror of memory_rag.retrieve, but scoped to the per-KB collection
-({@code kb_chunks_<kb_id>}) so different KBs can pin different embedding
-dimensions without colliding. The write path lives in
-app/knowledge/ingestion.py — keeping reader and writer separate makes it
-easy to reason about who is allowed to mutate the collection (the answer:
-only the ingestion pipeline).
-
-Cross-tenant safety: the kbId-only filter is sufficient because Java's
-KnowledgeBaseService refuses to resolve a kbId not owned by the requesting
-user (findByKbIdAndUserId). When userId is also supplied here, we add it
-as a second guardrail — same pattern Module A's memory collection uses.
-"""
+"""Read-only KB retrieval using the KB's account embedding configuration."""
 from __future__ import annotations
 
 import asyncio
@@ -28,74 +15,51 @@ from .vectorstore import get_chroma_client, knowledge_collection_for
 log = logging.getLogger(__name__)
 
 
-def _build_store(
-    kb_id: str,
-    provider: Optional[dict] = None,
-    embedding_model: Optional[str] = None,
-) -> Optional[Chroma]:
-    """Open a Chroma vectorstore handle bound to the per-KB collection,
-    or None when no embedding client can be resolved.
+class KnowledgeRetrievalError(RuntimeError):
+    def __init__(self, status: str):
+        super().__init__(status)
+        self.status = status
 
-    Unlike ingestion.py, the ``provider`` here is the BYOK *chat* credential
-    forwarded from X-Model-* headers — NOT a purpose=embedding credential.
-    Chat providers typically 404 on /embeddings or reject the configured
-    embedding model, so we ignore it and use the server-side embedding
-    settings instead. ``embedding_model`` is still honoured so each KB stays
-    pinned to the dimension it was ingested with.
-    """
-    del provider  # deliberately ignored; see docstring
-    embedder = get_embeddings(model=embedding_model)
+
+def _build_store(kb_id: str, provider: Optional[dict] = None,
+                 embedding_model: Optional[str] = None) -> Optional[Chroma]:
+    # Never use chat credentials or silently fall back to server defaults.
+    if not provider or not provider.get("apiKey") or not provider.get("baseUrl") or not embedding_model:
+        return None
+    embedder = get_embeddings(api_key=provider["apiKey"],
+                              base_url=provider["baseUrl"], model=embedding_model)
     if embedder is None:
         return None
-    return Chroma(
-        client=get_chroma_client(),
-        collection_name=knowledge_collection_for(kb_id),
-        embedding_function=embedder,
-    )
+    return Chroma(client=get_chroma_client(),
+                  collection_name=knowledge_collection_for(kb_id),
+                  embedding_function=embedder, create_collection_if_not_exists=False)
 
 
-async def retrieve(
-    kb_id: str,
-    query: str,
-    top_k: Optional[int] = None,
-    *,
-    user_id: Optional[int] = None,
-    embedding_model: Optional[str] = None,
-    provider: Optional[dict] = None,
-) -> list[Tuple[Document, float]]:
-    """Return up to top_k (Document, score) pairs ranked by similarity.
-
-    Returns [] for any of:
-      - knowledge_rag_enabled=False
-      - empty query / kb_id
-      - no embedding client resolvable
-      - underlying vectorstore error (logged, not raised)
-    """
+async def retrieve(kb_id: str, query: str, top_k: Optional[int] = None, *,
+                   user_id: Optional[int] = None,
+                   embedding_model: Optional[str] = None,
+                   provider: Optional[dict] = None,
+                   active_doc_ids: Optional[list[str]] = None) -> list[Tuple[Document, float]]:
     settings = get_settings()
     if not settings.knowledge_rag_enabled:
+        raise KnowledgeRetrievalError("disabled")
+    if not kb_id or user_id is None or active_doc_ids is None:
+        raise KnowledgeRetrievalError("unconfigured")
+    if not provider or not provider.get("apiKey") or not provider.get("baseUrl") or not embedding_model:
+        raise KnowledgeRetrievalError("unconfigured")
+    if not query or not query.strip() or not active_doc_ids:
         return []
-    if not query or not query.strip():
-        return []
-    if not kb_id:
-        return []
-
-    k = top_k if top_k is not None else settings.knowledge_rag_top_k
-
-    store = _build_store(kb_id, provider, embedding_model)
-    if store is None:
-        return []
-
-    where: dict
-    if user_id is None:
-        where = {"kbId": str(kb_id)}
-    else:
-        where = {"$and": [{"kbId": str(kb_id)}, {"userId": int(user_id)}]}
-
+    where = {"$and": [{"kbId": str(kb_id)}, {"userId": int(user_id)},
+                       {"docId": {"$in": list(active_doc_ids)}}]}
     try:
-        return await asyncio.to_thread(
-            store.similarity_search_with_score,
-            query, k=k, filter=where,
-        )
-    except Exception:
-        log.exception("knowledge_rag.retrieve failed for kb_id=%s", kb_id)
-        return []
+        store = _build_store(kb_id, provider, embedding_model)
+        if store is None:
+            raise KnowledgeRetrievalError("unconfigured")
+        return await asyncio.to_thread(store.similarity_search_with_score,
+                                       query, k=top_k if top_k is not None else settings.knowledge_rag_top_k,
+                                       filter=where)
+    except KnowledgeRetrievalError:
+        raise
+    except Exception as exc:
+        log.warning("knowledge retrieval failed for kb_id=%s", kb_id)
+        raise KnowledgeRetrievalError("failed") from exc

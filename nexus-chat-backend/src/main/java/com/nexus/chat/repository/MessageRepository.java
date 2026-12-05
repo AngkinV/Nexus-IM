@@ -70,6 +70,25 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     /**
      * Check if a message with the given clientMessageId already exists (for deduplication)
      */
+    @Query("select m from Message m where m.senderId = :sender and (m.clientRequestId = :request or (m.clientRequestId is null and m.clientMessageId = :request))")
+    Optional<Message> findRequest(@Param("sender") Long sender, @Param("request") String request);
+
+    @Query("select coalesce(max(m.sequenceNumber), 0) from Message m where m.chatId = :chat")
+    long maxSequence(@Param("chat") Long chat);
+
+    List<Message> findByChatIdInAndRevisionGreaterThanOrderByRevisionAsc(List<Long> chatIds, Long revision);
+
+    @Query("select m from Message m where m.chatId in :chats and m.revision <= :upper and " +
+            "(m.revision > :after or (:id > 0 and m.revision = :after and m.id > :id)) order by m.revision asc, m.id asc")
+    List<Message> boundedDelta(@Param("chats") List<Long> chats, @Param("after") long after,
+            @Param("id") long id, @Param("upper") long upper, Pageable pageable);
+
+    @Query("select m from Message m where m.chatId = :chat and (:before is null or m.id < :before) order by m.id desc")
+    List<Message> olderWindow(@Param("chat") Long chat, @Param("before") Long before, Pageable pageable);
+
+    @Query("select m from Message m where m.chatId = :chat and m.id >= :anchor order by m.id asc")
+    List<Message> newerWindow(@Param("chat") Long chat, @Param("anchor") Long anchor, Pageable pageable);
+
     boolean existsByClientMessageId(String clientMessageId);
 
     /**
@@ -82,10 +101,14 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
 
     @Query("SELECT m FROM Message m WHERE m.chatId = :chatId " +
             "AND (m.isRecalled = false OR m.isRecalled IS NULL) " +
-            "AND LOWER(m.content) LIKE LOWER(CONCAT('%', :query, '%')) " +
+            "AND LOWER(m.content) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '!' " +
             "ORDER BY m.createdAt DESC")
-    Page<Message> searchInChat(@Param("chatId") Long chatId,
+    Page<Message> searchInChatEscaped(@Param("chatId") Long chatId,
                                @Param("query") String query,
                                Pageable pageable);
+
+    default Page<Message> searchInChat(Long chatId, String query, Pageable pageable) {
+        return searchInChatEscaped(chatId, LiteralLike.escape(query), pageable);
+    }
 
 }

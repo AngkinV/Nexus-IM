@@ -83,6 +83,77 @@ class WebSocketSessionSecurityTest {
         return MessageBuilder.createMessage(new byte[0], headers.getMessageHeaders());
     }
 
+    private void localMode() {
+        ReflectionTestUtils.setField(jwt, "singleSession", false);
+        when(rows.isActiveSession(anyLong(), anyString(), any(), eq(false))).thenAnswer(call ->
+                call.<Long>getArgument(0).equals(active.get(call.<String>getArgument(1))));
+        registry = new WebSocketSessionRegistry(cache, new AuthSessionValidator(rows, new PublicAuthPolicy(false, false)));
+        inbound = new WebSocketAuthChannelInterceptor(jwt, registry, presence, rows);
+        outbound = new WebSocketSessionOutboundInterceptor(registry);
+        assertTrue(registry.enforced());
+        assertFalse(registry.requiresCurrentSessionPolicy());
+    }
+
+    @Test void localRealSidWithoutPublicClaimConnectsViaConnectAndStompOnNativeAndSockJs() throws Exception {
+        localMode();
+        for (boolean sockJs : List.of(false, true)) {
+            for (StompCommand command : List.of(StompCommand.CONNECT, StompCommand.STOMP)) {
+                String id = "local-" + sockJs + command, sid = UUID.randomUUID().toString();
+                var socket = transport(id, sockJs); active.put(sid, 7L);
+                String token = jwt.generateToken(7L, "synthetic", sid);
+                assertFalse(jwt.hasCurrentSessionPolicy(token));
+                var opening = frame(id, command, null, null);
+                opening.setNativeHeader("Authorization", "Bearer " + token);
+                assertNotNull(send(opening));
+                assertTrue(registry.isSessionAuthorized(id));
+                assertNotNull(send(frame(id, StompCommand.SUBSCRIBE, 7L, "/topic/user.7.messages")));
+                assertNotNull(outbound.preSend(delivery(id), null));
+                active.remove(sid);
+                registry.closeInvalidSessions();
+                verify(socket).close(argThat(status -> status.getCode() == 4001));
+                assertNull(outbound.preSend(delivery(id), null));
+                assertThrows(MessageDeliveryException.class, () -> send(frame(id, StompCommand.SEND, 7L, "/app/chat.sendMessage")));
+            }
+        }
+    }
+
+    @Test void localMissingRevokedExpiredOrWrongOwnerSidNeverBecomesOnline() {
+        localMode();
+        for (boolean sockJs : List.of(false, true)) {
+            for (String kind : List.of("missing", "revoked", "expired-row", "wrong-owner", "expired-jwt")) {
+                String id = "reject-" + sockJs + kind, sid = UUID.randomUUID().toString();
+                transport(id, sockJs);
+                if (kind.equals("wrong-owner")) active.put(sid, 8L);
+                if (kind.equals("expired-row")) {
+                    when(rows.existsBySessionToken(sid)).thenReturn(true);
+                    when(rows.isActiveSession(eq(7L), eq(sid), any(), eq(false))).thenReturn(false);
+                }
+                ReflectionTestUtils.setField(jwt, "jwtExpiration", kind.equals("expired-jwt") ? -60_000L : 120_000L);
+                var opening = frame(id, StompCommand.STOMP, null, null);
+                opening.setNativeHeader("Authorization", "Bearer " + jwt.generateToken(7L, "synthetic", kind.equals("missing") ? null : sid));
+                assertThrows(MessageDeliveryException.class, () -> send(opening));
+                assertFalse(registry.isSessionAuthorized(id));
+            }
+        }
+        // Rejected rows can be temporarily bound for validation, then unregistered.
+        // Cleanup is allowed; online registration and presence side effects are not.
+        verify(cache, never()).registerWsSession(anyLong(), anyString());
+        verify(cache, atLeastOnce()).unregisterWsSession(eq(7L), startsWith("reject-"));
+        verifyNoInteractions(presence);
+    }
+
+    @Test void localRevocationRelayClosesBothTransportKinds() throws Exception {
+        localMode();
+        String sid = UUID.randomUUID().toString();
+        var nativeSocket = transport("local-native", false);
+        var sockJsSocket = transport("local-sockjs", true);
+        connect("local-native", 7L, sid); connect("local-sockjs", 7L, sid);
+        active.remove(sid);
+        registry.closeLoginSessions(7L, List.of(sid), "logout");
+        verify(nativeSocket).close(argThat(status -> status.getCode() == 4001));
+        verify(sockJsSocket).close(argThat(status -> status.getCode() == 4001));
+    }
+
     @Test void aRevocationClosesBothSockJsAndNativeTransportsNotTheNewOrAnotherOwnersConnection() throws Exception {
         WebSocketSession nativeOld = transport("native-old", false), sockJsOld = transport("sockjs-old", true);
         WebSocketSession next = transport("new", false), other = transport("other", true);
@@ -213,6 +284,14 @@ class WebSocketSessionSecurityTest {
         var local = new WebSocketSessionRegistry(cache, new AuthSessionValidator(rows, new PublicAuthPolicy(false, false)));
         var localOut = new WebSocketSessionOutboundInterceptor(local);
         Message<?> legacy = delivery("legacy");
+        assertNull(localOut.preSend(legacy, null));
+        assertFalse(local.isSessionAuthorized("legacy"));
+        var localSocket = mock(WebSocketSession.class);
+        when(localSocket.getId()).thenReturn("legacy"); when(localSocket.isOpen()).thenReturn(true);
+        local.trackTransport(localSocket);
+        String localSid = UUID.randomUUID().toString();
+        when(rows.isActiveSession(eq(7L), eq(localSid), any(), eq(false))).thenReturn(true);
+        local.registerAuthenticatedSession(7L, "legacy", localSid, Instant.now().plusSeconds(60), () -> {});
         assertSame(legacy, localOut.preSend(legacy, null));
         assertTrue(local.isSessionAuthorized("legacy"));
     }

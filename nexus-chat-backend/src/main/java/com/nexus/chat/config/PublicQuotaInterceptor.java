@@ -58,6 +58,12 @@ public class PublicQuotaInterceptor implements HandlerInterceptor {
         final ArrayDeque<Long> running = new ArrayDeque<>();
     }
 
+    @Autowired
+    private com.nexus.chat.service.PublicQuotaLedger ledger;
+    @Autowired
+    private com.nexus.chat.service.PublicStorageBaseline storageBaseline;
+    private static final String RESERVATION = PublicQuotaInterceptor.class.getName() + ".reservation";
+
     private final Map<Long, Usage> usage = new ConcurrentHashMap<>();
     private final boolean enabled;
     private final long uploadBytesPerDay;
@@ -120,31 +126,27 @@ public class PublicQuotaInterceptor implements HandlerInterceptor {
         long now = clock.getAsLong();
         Usage mine = usage.computeIfAbsent(userId, id -> new Usage(now));
         String contentType = request.getContentType();
-        if (contentType != null && contentType.toLowerCase(java.util.Locale.ROOT).startsWith("multipart/")) {
-            if (storageUsed(now) >= storageBytes) {
-                return refuse(response, HttpStatus.INSUFFICIENT_STORAGE, "服务器存储空间已满");
-            }
-            // An upload that does not declare its size is charged the largest one a request may carry.
-            long size = request.getContentLengthLong() >= 0 ? request.getContentLengthLong() : assumedUploadBytes;
-            synchronized (mine) {
-                roll(mine, now);
-                if (mine.uploadedBytes + size > uploadBytesPerDay) {
-                    return refuse(response, HttpStatus.TOO_MANY_REQUESTS, "今日上传量已达上限");
-                }
-                mine.uploadedBytes += size;
-            }
+        // Multipart write boundaries own their domain-specific lifecycle. Only
+        // ordinary files/chunks use this request-to-physical-receipt adapter.
+        if (contentType != null && contentType.toLowerCase(java.util.Locale.ROOT).startsWith("multipart/")
+                && (path.equals("/api/files/upload") || path.equals("/api/files/upload/chunk"))) {
+            // Admit used + incoming atomically in SQL; unknown Content-Length is conservatively bounded.
+            if (request.getContentLengthLong() < 0)
+                return refuse(response, HttpStatus.LENGTH_REQUIRED, "上传请求必须声明长度");
+            long size = request.getContentLengthLong();
+            String reservation = ledger.reserveUpload(userId, size, storageUsed(now), storageBytes, uploadBytesPerDay);
+            request.setAttribute(RESERVATION, reservation);
+            request.setAttribute(com.nexus.chat.service.UploadQuotaReceipt.RESOURCE_ATTRIBUTE,
+                    (java.util.function.Consumer<String>) resource -> ledger.bindResource(reservation, resource));
         }
         if (method.equals("POST") && MODEL_CALLS.stream().anyMatch(pattern -> PATHS.match(pattern, path))) {
             synchronized (mine) {
                 roll(mine, now);
                 mine.running.removeIf(started -> now - started >= SLOT_EXPIRY);
-                if (mine.modelCalls >= modelCallsPerDay) {
-                    return refuse(response, HttpStatus.TOO_MANY_REQUESTS, "今日 AI 调用次数已达上限");
-                }
                 if (mine.running.size() >= concurrentModelCalls) {
                     return refuse(response, HttpStatus.TOO_MANY_REQUESTS, "同时进行的 AI 请求过多，请等上一个完成");
                 }
-                mine.modelCalls++;
+                ledger.chargeModel(userId, modelCallsPerDay);
                 mine.running.add(now);
                 request.setAttribute(SLOT, new long[]{userId, now});
             }
@@ -154,6 +156,15 @@ public class PublicQuotaInterceptor implements HandlerInterceptor {
 
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception failure) {
+        if (request.getAttribute(RESERVATION) instanceof String reservation) {
+            request.removeAttribute(RESERVATION);
+            if (request.getAttribute(com.nexus.chat.service.UploadQuotaReceipt.ATTRIBUTE)
+                    instanceof com.nexus.chat.service.UploadQuotaReceipt.Receipt receipt
+                    && failure == null && response.getStatus() < 400) {
+                if (receipt.consolidated()) ledger.settleVerifiedMerge(reservation, receipt.bytes(), receipt.resource());
+                else ledger.settleVerifiedWrite(reservation, receipt.bytes(), receipt.resource());
+            } else ledger.markOutcome(reservation, failure == null && response.getStatus() < 400);
+        }
         if (!(request.getAttribute(SLOT) instanceof long[] slot)) return;
         request.removeAttribute(SLOT);
         Usage mine = usage.get(slot[0]);
@@ -173,24 +184,14 @@ public class PublicQuotaInterceptor implements HandlerInterceptor {
 
     private synchronized long storageUsed(long now) {
         if (storageMeasuredAt != Long.MIN_VALUE && now - storageMeasuredAt < STORAGE_CACHE) return storageUsed;
-        long total = 0;
-        for (Path root : storageRoots) {
-            if (!Files.isDirectory(root)) continue;
-            try (Stream<Path> files = Files.walk(root)) {
-                total += files.filter(Files::isRegularFile).mapToLong(file -> {
-                    try {
-                        return Files.size(file);
-                    } catch (IOException gone) {
-                        return 0;
-                    }
-                }).sum();
-            } catch (IOException | java.io.UncheckedIOException unreadable) {
-                // Count what could be read; a file deleted mid-walk is not a reason to refuse uploads.
-            }
+        try {
+            storageUsed = storageBaseline.measure();
+            storageMeasuredAt = now;
+            return storageUsed;
+        } catch (IOException | java.io.UncheckedIOException unreadable) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Storage baseline unavailable", unreadable);
         }
-        storageMeasuredAt = now;
-        storageUsed = total;
-        return total;
     }
 
     private static boolean refuse(HttpServletResponse response, HttpStatus status, String message) throws IOException {

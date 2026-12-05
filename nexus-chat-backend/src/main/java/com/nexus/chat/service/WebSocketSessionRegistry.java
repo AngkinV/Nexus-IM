@@ -82,6 +82,8 @@ public class WebSocketSessionRegistry {
 
     public boolean enforced() { return authValidator.enforced(); }
 
+    public boolean requiresCurrentSessionPolicy() { return authValidator.requiresCurrentSessionPolicy(); }
+
     /** Checked on both inbound and outbound frames, not just on the initial CONNECT. */
     public boolean isSessionAuthorized(String sessionId) {
         if (!authValidator.enforced()) return true;

@@ -691,4 +691,26 @@ const saveProfile = async () => {
   background: rgba(142, 145, 146, 0.3);
   border-radius: 2px;
 }
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .edit-profile-container {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .form-row {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .half-width {
+    min-width: 0;
+  }
+
+  .edit-cover-btn,
+  .remove-avatar-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
 </style>

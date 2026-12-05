@@ -106,9 +106,13 @@
           <p class="msg-state-text">{{ $t('chat.noMessagesYet') }}</p>
         </div>
         <!-- Messages -->
-        <MessageList
+        <MessageList ref="messageListRef"
           v-else
           :messages="currentMessages"
+          :chat-id="chatStore.activeChat.id"
+          :has-older="hasOlder"
+          :loading-older="loadingOlder || isLoadingMessages"
+          @load-more="loadMoreMessages"
           @reply="handleReply"
           @edit="handleEditMessage"
           @recall="handleRecallMessage"
@@ -209,13 +213,14 @@
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
 import PresenceDot from '@/components/identity/PresenceDot.vue'
 import { isGroup, presence, chatPresence } from '@/components/identity/presentation.mjs'
-import { inject, watch, computed, ref, h, onMounted } from 'vue'
+import { inject, watch, computed, ref, h, nextTick, onBeforeUnmount } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { useMessageStore } from '@/stores/message'
 import { useUserStore } from '@/stores/user'
 import { useCallStore } from '@/stores/call'
 import { messageAPI, resolveFileUrl } from '@/services/api'
 import websocket from '@/services/websocket'
+import offlineStore from '@/services/offlineStore'
 import MessageList from '@/components/chat/MessageList.vue'
 import MessageInput from '@/components/chat/MessageInput.vue'
 import ComputerEye from '@/components/standby/ComputerEye.vue'
@@ -232,11 +237,38 @@ const messageStore = useMessageStore()
 const userStore = useUserStore()
 const callStore = useCallStore()
 const { t } = useI18n()
+const messageListRef = ref(null)
+const messageLocation = inject('messageLocation', ref(null))
+watch(messageLocation, async target => {
+  if (!target || String(target.chatId) !== String(chatStore.activeChat?.id)) return
+  const current = beginHistoryRequest(chatStore.activeChat)
+  isLoadingMessages.value = true
+  loadingOlder.value = false
+  try {
+    const response = await messageAPI.aroundMessage(target.chatId, target.id)
+    if (!current() || target !== messageLocation.value) return
+    const rows = normalizeRows(response.data)
+    messageStore.mergeMessages(target.chatId, rows, false)
+    await persistHistory(rows, current)
+    if (!current()) return
+    // Around windows are not offset pages. Resume older traversal at page zero
+    // (deduped) rather than pretending the sparse window is a complete page.
+    nextHistoryPage = 0
+    hasOlder.value = true
+    await nextTick()
+    if (current()) await messageListRef.value?.scrollToMessage(target.id)
+  } catch {
+    if (current()) ElMessage.error(t('chat.messagesLoadFailed'))
+  } finally {
+    if (current()) isLoadingMessages.value = false
+  }
+})
 const toggleRightPanel = inject('toggleRightPanel')
 const requestSearch = inject('requestSearch', () => {})
 const isMobile = inject('isMobile', { value: false })
 const listCollapsed = inject('listCollapsed', ref(false))
 const toggleList = inject('toggleList', () => {})
+const returnToMobileList = inject('returnToMobileList', () => {})
 const replyToMessage = ref(null)
 
 // Detect virtual AI assistant chat — its messages flow through HTTP/SSE, not WebSocket.
@@ -315,7 +347,7 @@ const enterGroup = (group) => {
 
 // Handle mobile back - clear active chat to return to chat list
 const handleMobileBack = () => {
-  chatStore.clearActiveChat()
+  returnToMobileList()
 }
 
 // Can only call in direct chats (not groups)
@@ -387,75 +419,90 @@ const currentMessages = computed(() => {
 
 const isLoadingMessages = ref(false)
 const messageLoadError = ref(false)
-
-// Load chat history for a conversation, tracking loading/error state so the
-// message area can show a spinner / retry instead of a silent blank.
-const loadMessages = async (chat) => {
-  if (!chat) return
-  // Skip backend message fetch for the virtual AI assistant chat
-  if (chat.id === 'ai-assistant' || chat.type === 'AI') return
+const loadingOlder = ref(false)
+const hasOlder = ref(false)
+let nextHistoryPage = 0
+// All history writers share one generation, including around and account reset.
+let historyRequest = 0
+const beginHistoryRequest = chat => {
+  const request = ++historyRequest
+  const session = userStore.captureSession()
+  const generation = messageStore.getChatGeneration(chat.id)
+  return () => request === historyRequest && session.revision === userStore.captureSession().revision &&
+    generation === messageStore.getChatGeneration(chat.id) && String(chat.id) === String(chatStore.activeChat?.id)
+}
+const normalizeRows = rows => (rows || []).map(dto => ({
+  ...messageStore.normalizeServerMessage(dto),
+  senderAvatar: resolveFileUrl(dto.senderAvatar),
+  isSelf: String(dto.senderId) === String(userStore.currentUser?.id)
+}))
+const persistHistory = async (rows, current) => {
+  if (!current()) return false
+  await offlineStore.saveMessages(rows)
+  if (!current()) return false
+  if (offlineStore.isAvailable()) {
+    for (const dto of rows.filter(m => !m.isSelf)) {
+      messageAPI.markDelivered ? messageAPI.markDelivered(dto.id).catch(() => {}) : null
+    }
+  }
+  return true
+}
+const loadMessages = async chat => {
+  if (!chat || chat.id === 'ai-assistant' || chat.type === 'AI') return
+  const current = beginHistoryRequest(chat)
   isLoadingMessages.value = true
+  loadingOlder.value = false
+  hasOlder.value = false
+  nextHistoryPage = 0
   messageLoadError.value = false
   try {
-    const response = await messageAPI.getChatMessages(
-      chat.id,
-      userStore.currentUser?.id,
-      0,
-      50
-    )
-    // Transform messages to match frontend format
-    const transformedMessages = (response.data || []).map(m => ({
-      id: m.id,
-      chatId: m.chatId,
-      senderId: m.senderId,
-      senderName: m.senderNickname,
-      senderAvatar: resolveFileUrl(m.senderAvatar),
-      content: m.content,
-      type: m.messageType?.toUpperCase() || 'TEXT',
-      fileUrl: m.fileUrl,
-      fileId: m.fileId,
-      fileName: m.fileName,
-      fileSize: m.fileSize,
-      mimeType: m.mimeType,
-      downloadUrl: m.downloadUrl,
-      previewUrl: m.previewUrl,
-      timestamp: m.createdAt,
-      createdAt: m.createdAt,
-      isRead: m.isRead,
-      isSelf: m.senderId === userStore.currentUser?.id,
-      isEdited: m.isEdited,
-      editedAt: m.editedAt,
-      editCount: m.editCount || 0,
-      canEdit: m.canEdit,
-      canRecall: m.canRecall,
-      isRecalled: m.isRecalled,
-      recalledAt: m.recalledAt,
-      replyToMessageId: m.replyToMessageId,
-      replyToMessage: m.replyToMessage,
-      reactions: m.reactions || [],
-      deliveredCount: m.deliveredCount || 0,
-      readCount: m.readCount || 0,
-      clientMsgId: m.clientMsgId,
-      sequenceNumber: m.sequenceNumber
-    }))
-    messageStore.setMessages(chat.id, transformedMessages)
+    await messageStore.loadFromCache(chat.id, 50, current)
+    if (!current()) return
+    hasOlder.value = currentMessages.value.length > 0
+    const response = await messageAPI.getChatMessages(chat.id, userStore.currentUser?.id, 0, 50)
+    if (!current()) return
+    const rows = normalizeRows(response.data)
+    // Merge, never replace the hydrated cache, live messages or pending outbox.
+    messageStore.mergeMessages(chat.id, rows, false)
+    hasOlder.value = rows.length === 50
+    nextHistoryPage = 1
+    await persistHistory(rows, current)
   } catch (error) {
-    console.error('Failed to load messages:', error)
-    messageLoadError.value = true
+    if (current()) messageLoadError.value = true
   } finally {
-    isLoadingMessages.value = false
+    if (current()) isLoadingMessages.value = false
   }
 }
-
-const retryLoadMessages = () => loadMessages(chatStore.activeChat)
-
-// Watch activeChat changes to load messages
-watch(() => chatStore.activeChat, (newChat, oldChat) => {
-  if (!newChat) return
-  if (newChat.id !== oldChat?.id) {
-    loadMessages(newChat)
+const loadMoreMessages = async () => {
+  const chat = chatStore.activeChat
+  if (!chat || !hasOlder.value || loadingOlder.value || isLoadingMessages.value) return
+  const current = beginHistoryRequest(chat)
+  const page = nextHistoryPage
+  loadingOlder.value = true
+  try {
+    const response = await messageAPI.getChatMessages(chat.id, userStore.currentUser?.id, page, 50)
+    if (!current()) return
+    const rows = normalizeRows(response.data)
+    messageStore.mergeMessages(chat.id, rows, false)
+    nextHistoryPage = page + 1
+    hasOlder.value = rows.length === 50
+    await persistHistory(rows, current)
+  } catch {
+    if (current()) ElMessage.error(t('chat.messagesLoadFailed'))
+  } finally {
+    if (current()) loadingOlder.value = false
   }
-}, { immediate: true })
+}
+const retryLoadMessages = () => loadMessages(chatStore.activeChat)
+watch([() => chatStore.activeChat?.id, () => userStore.currentUser?.id, () => userStore.token], () => {
+  ++historyRequest
+  isLoadingMessages.value = false
+  loadingOlder.value = false
+  hasOlder.value = false
+  replyToMessage.value = null
+  loadMessages(chatStore.activeChat)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { ++historyRequest })
 
 const handleSendMessage = (data, type = 'TEXT') => {
   if (!chatStore.activeChat || !userStore.currentUser) return
@@ -507,6 +554,10 @@ const handleSendMessage = (data, type = 'TEXT') => {
 
   // Add message to store immediately
   messageStore.addMessage(chatId, optimisticMessage)
+  const sendSession = userStore.captureSession()
+  nextTick(() => {
+    if (sendSession.revision === userStore.captureSession().revision && String(chatId) === String(chatStore.activeChat?.id)) messageListRef.value?.scrollToBottom()
+  })
 
   // Consume the send promise so failures (not connected / ACK timeout) flip the
   // bubble to a retryable "failed" state right away instead of hanging.
@@ -523,22 +574,11 @@ const handleResend = (msg) => {
   if (!msg) return
   const chatId = msg.chatId || chatStore.activeChat?.id
   if (!chatId) return
-  // Drop the failed optimistic copy, then re-send the same payload fresh.
-  messageStore.removeMessage(chatId, msg.id)
-  if (msg.type === 'TEXT') {
-    handleSendMessage(msg.content, 'TEXT')
-  } else {
-    handleSendMessage({
-      content: msg.content,
-      type: msg.type,
-      fileUrl: msg.fileUrl || msg.downloadUrl,
-      fileId: msg.fileId,
-      fileName: msg.fileName,
-      fileSize: msg.fileSize,
-      mimeType: msg.mimeType,
-      previewUrl: msg.previewUrl
-    }, msg.type)
-  }
+  if (!msg.clientMsgId || !userStore.currentUser || String(msg.senderId) !== String(userStore.currentUser.id)) return
+  const result = websocket.sendMessage(chatId, msg.senderId, msg.content,
+    msg.type.toLowerCase(), msg.fileUrl, msg.replyToMessageId, msg.clientMsgId)
+  messageStore.updateMessageByClientMsgId(chatId, msg.clientMsgId, { status: 'sending', failed: false })
+  result.promise.catch(() => messageStore.markMessageFailed(chatId, msg.clientMsgId))
 }
 
 const handleReply = (msg) => {
@@ -880,6 +920,7 @@ const handleReactMessage = async (msg, emoji) => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 0;
   background: #0e0e11;
   position: relative;
@@ -1296,6 +1337,36 @@ const handleReactMessage = async (msg, emoji) => {
 .mobile-back-btn:hover {
   background: #2a2a2d;
   color: #ffffff;
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .chat-header {
+    height: auto;
+    min-height: 56px;
+    padding: 6px 8px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .header-info {
+    flex-basis: 100%;
+    gap: 8px;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .action-btn,
+  .mobile-back-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .input-area {
+    padding: 0 8px 8px;
+  }
 }
 
 /* ── Standby: compact layouts ───────────────────────────── */

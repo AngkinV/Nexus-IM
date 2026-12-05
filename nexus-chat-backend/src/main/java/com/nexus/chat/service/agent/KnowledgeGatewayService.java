@@ -55,6 +55,10 @@ public class KnowledgeGatewayService {
     private final ObjectMapper objectMapper;
     private final RestTemplateBuilder restTemplateBuilder;
     private final AgentProviderService providerService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.nexus.chat.repository.agent.KnowledgeBaseRepository kbRepo;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.nexus.chat.repository.agent.KnowledgeDocumentRepository docRepo;
 
     @Value("${agent.python.base-url:http://localhost:8100}")
     private String pythonBaseUrl;
@@ -98,6 +102,20 @@ public class KnowledgeGatewayService {
     // -------- Public API --------
 
     public IngestResponse ingest(Long actorUserId, IngestRequest req) {
+        var kb = kbRepo.findByKbIdAndUserId(req.getKbId(), actorUserId)
+                .filter(k -> !k.isDeleting())
+                .orElseThrow(() -> new KnowledgeGatewayException("knowledge base unavailable"));
+        var doc = docRepo.findByKbIdAndDocId(req.getKbId(), req.getDocId())
+                .filter(d -> d.getStatus() == com.nexus.chat.model.agent.KnowledgeDocument.IngestionStatus.PROCESSING)
+                .orElseThrow(() -> new KnowledgeGatewayException("document claim unavailable"));
+        req.setUserId(actorUserId);
+        req.setEmbeddingModel(kb.getEmbeddingModel());
+        req.setEmbeddingCredentialId(kb.getEmbeddingCredentialId());
+        req.setChunkSize(kb.getChunkSize());
+        req.setChunkOverlap(kb.getChunkOverlap());
+        req.setFilePath(java.nio.file.Path.of(doc.getFilePath()).toAbsolutePath().toString());
+        req.setFileType(doc.getFileType());
+        req.setFileName(doc.getFileName());
         return post(actorUserId, req.getEmbeddingCredentialId(), "/v1/knowledge/ingest", req, IngestResponse.class, ingestClient());
     }
 
@@ -108,7 +126,27 @@ public class KnowledgeGatewayService {
     }
 
     public QueryResponse query(Long actorUserId, QueryRequest req) {
-        return post(actorUserId, req.getEmbeddingCredentialId(), "/v1/knowledge/query", req, QueryResponse.class, queryClient());
+        var kb = kbRepo.findByKbIdAndUserId(req.getKbId(), actorUserId)
+                .filter(k -> !k.isDeleting())
+                .orElseThrow(() -> new KnowledgeGatewayException("knowledge base unavailable"));
+        req.setUserId(actorUserId);
+        req.setEmbeddingModel(kb.getEmbeddingModel());
+        req.setEmbeddingCredentialId(kb.getEmbeddingCredentialId());
+        req.setActiveDocIds(docRepo.findByKbIdAndStatusOrderByCreatedAtDesc(req.getKbId(),
+                com.nexus.chat.model.agent.KnowledgeDocument.IngestionStatus.READY)
+                .stream().map(com.nexus.chat.model.agent.KnowledgeDocument::getDocId).toList());
+        QueryResponse response = post(actorUserId, req.getEmbeddingCredentialId(), "/v1/knowledge/query", req, QueryResponse.class, queryClient());
+        // Re-check after the remote query so a deletion during retrieval cannot leak its chunks.
+        if (kbRepo.findByKbIdAndUserId(req.getKbId(), actorUserId).filter(k -> !k.isDeleting()).isEmpty())
+            throw new KnowledgeGatewayException("knowledge base unavailable");
+        var active = docRepo.findByKbIdAndStatusOrderByCreatedAtDesc(req.getKbId(),
+                com.nexus.chat.model.agent.KnowledgeDocument.IngestionStatus.READY)
+                .stream().map(com.nexus.chat.model.agent.KnowledgeDocument::getDocId).collect(java.util.stream.Collectors.toSet());
+        if (response.getChunks() != null) response.setChunks(response.getChunks().stream()
+                .filter(c -> c.getMetadata() != null && active.contains(String.valueOf(c.getMetadata().get("docId"))))
+                .toList());
+        if ("ready-hits".equals(response.getStatus()) && (response.getChunks() == null || response.getChunks().isEmpty())) response.setStatus("ready-empty");
+        return response;
     }
 
     // -------- Internals --------
@@ -239,6 +277,7 @@ public class KnowledgeGatewayService {
         private String kbId;
         private String query;
         private Integer topK;
+        private List<String> activeDocIds;
         private Long userId;
         private String embeddingModel;
         /**
@@ -251,6 +290,7 @@ public class KnowledgeGatewayService {
 
     @Data
     public static class QueryResponse {
+        private String status;
         private String kbId;
         private String query;
         private List<Chunk> chunks;

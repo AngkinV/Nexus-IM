@@ -1,9 +1,14 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useUserStore } from './user'
 import offlineStore from '@/services/offlineStore'
 
 export const useMessageStore = defineStore('message', () => {
     const messages = ref({}) // chatId -> messages array
+    const userStore = useUserStore()
+    const chatGenerations = new Map()
+    const getChatGeneration = chatId => chatGenerations.get(String(chatId)) || 0
+    watch([() => userStore.currentUser?.id, () => userStore.token], () => { messages.value = {}; typingUsers.value = {}; chatGenerations.clear() }, { flush: 'sync' })
     const typingUsers = ref({}) // chatId -> userId array
 
     function getMessages(chatId) {
@@ -24,13 +29,19 @@ export const useMessageStore = defineStore('message', () => {
         }
 
         // Deduplicate by server id
-        if (message.id && messages.value[chatId].some(m => m.id === message.id)) {
+        const existing = messages.value[chatId].find(m => (message.id && String(m.id) === String(message.id)) || (message.clientMsgId && m.clientMsgId === message.clientMsgId && String(m.senderId) === String(message.senderId)))
+        if (existing) {
+            if (existing.revision != null && message.revision != null && BigInt(existing.revision) > BigInt(message.revision)) return
+            const delivered = existing.status === 'delivered' || message.status === 'delivered'
+            Object.assign(existing, message)
+            if (!String(message.id).startsWith('temp-')) { existing.failed = false; existing.status = delivered ? 'delivered' : 'sent' }
+            offlineStore.saveMessage({ ...existing, chatId }).catch(() => {})
             return
         }
 
         // Deduplicate by clientMsgId (optimistic message already in list)
         if (message.clientMsgId && messages.value[chatId].some(
-            m => m.clientMsgId === message.clientMsgId
+            m => m.clientMsgId === message.clientMsgId && String(m.senderId) === String(message.senderId)
         )) {
             return
         }
@@ -50,7 +61,7 @@ export const useMessageStore = defineStore('message', () => {
 
         const idx = messages.value[chatId].findIndex(m => m.clientMsgId === clientMsgId)
         if (idx !== -1) {
-            messages.value[chatId][idx] = { ...messages.value[chatId][idx], ...realMessage }
+            messages.value[chatId][idx] = { ...messages.value[chatId][idx], ...realMessage, failed: false, status: 'sent' }
             offlineStore.saveMessage({ ...realMessage, chatId }).catch(() => {})
             return true
         }
@@ -65,7 +76,10 @@ export const useMessageStore = defineStore('message', () => {
 
         const msg = messages.value[chatId].find(m => m.clientMsgId === clientMsgId)
         if (msg) {
+            const delivered = msg.status === 'delivered'
             Object.assign(msg, updates)
+            if (delivered && updates.status === 'sent') msg.status = 'delivered'
+            if (updates.status === 'sent' || updates.status === 'delivered') msg.failed = false
             offlineStore.saveMessage({ ...msg, chatId }).catch(() => {})
         }
     }
@@ -120,6 +134,7 @@ export const useMessageStore = defineStore('message', () => {
             deliveredCount: payload.deliveredCount || 0,
             readCount: payload.readCount || 0,
             clientMsgId: payload.clientMsgId,
+            revision: payload.revision,
             sequenceNumber: payload.sequenceNumber
         }
     }
@@ -142,11 +157,34 @@ export const useMessageStore = defineStore('message', () => {
         return false
     }
 
-    function prependMessages(chatId, messageList) {
-        if (!messages.value[chatId]) {
-            messages.value[chatId] = []
+    function mergeMessages(chatId, rows, persist = true) {
+        const merged = [...getMessages(chatId)]
+        for (const row of rows) {
+            const existing = merged.find(m => (row.id != null && String(m.id) === String(row.id)) ||
+                (row.clientMsgId && row.clientMsgId === m.clientMsgId && String(row.senderId) === String(m.senderId)))
+            if (existing) {
+                if (existing.revision != null && row.revision != null && BigInt(existing.revision) > BigInt(row.revision)) continue
+                const status = existing.status === 'delivered' || row.status === 'delivered' ? 'delivered' : existing.status
+                Object.assign(existing, row)
+                if (!String(existing.id).startsWith('temp-')) {
+                    existing.failed = false
+                    existing.status = status === 'delivered' ? 'delivered' : 'sent'
+                }
+            } else merged.push({ ...row })
         }
-        messages.value[chatId] = [...messageList, ...messages.value[chatId]]
+        merged.sort((a, b) => {
+            if (a.sequenceNumber != null && b.sequenceNumber != null) {
+                const left = BigInt(a.sequenceNumber), right = BigInt(b.sequenceNumber)
+                if (left !== right) return left < right ? -1 : 1
+            }
+            return (Date.parse(a.createdAt || a.timestamp) || 0) - (Date.parse(b.createdAt || b.timestamp) || 0)
+        })
+        messages.value[chatId] = merged
+        if (persist) offlineStore.saveMessages(merged.map(m => ({ ...m, chatId }))).catch(() => {})
+    }
+
+    function prependMessages(chatId, messageList) {
+        mergeMessages(chatId, messageList)
     }
 
     function markMessageAsRead(chatId, messageId) {
@@ -194,7 +232,7 @@ export const useMessageStore = defineStore('message', () => {
         if (!chatMessages) return
 
         const msg = chatMessages.find(m => m.clientMsgId === clientMsgId)
-        if (msg) {
+        if (msg && msg.status !== 'sent' && msg.status !== 'delivered') {
             msg.failed = true
             msg.status = 'failed'
         }
@@ -245,6 +283,7 @@ export const useMessageStore = defineStore('message', () => {
 
     // Clear all messages for a chat (used when deleting chat)
     function clearMessages(chatId) {
+        chatGenerations.set(String(chatId), getChatGeneration(chatId) + 1)
         delete messages.value[chatId]
         offlineStore.clearChatMessages(chatId).catch(() => {})
     }
@@ -253,11 +292,17 @@ export const useMessageStore = defineStore('message', () => {
      * Load messages for a chat from IndexedDB (offline-first).
      * Returns the loaded messages.
      */
-    async function loadFromCache(chatId, limit = 50) {
+    async function loadFromCache(chatId, limit = 50, isCurrent = () => true) {
         try {
+            const session = userStore.captureSession()
+            const generation = getChatGeneration(chatId)
             const cached = await offlineStore.getMessages(chatId, limit)
+            if (session.revision !== userStore.captureSession().revision || generation !== getChatGeneration(chatId) || !isCurrent()) return []
             if (cached.length > 0) {
-                messages.value[chatId] = cached
+                // Cache must not overwrite messages/ACKs received while IndexedDB was reading.
+                const live = getMessages(chatId)
+                messages.value[chatId] = cached.map(m => ({ ...m, isSelf: String(m.senderId) === String(userStore.currentUser?.id) }))
+                mergeMessages(chatId, live, false)
             }
             return cached
         } catch (e) {
@@ -287,6 +332,8 @@ export const useMessageStore = defineStore('message', () => {
         markLastMessageFailed,
         clearMessages,
         loadFromCache,
+        mergeMessages,
+        getChatGeneration,
         addTypingUser,
         removeTypingUser,
         getTypingUsers

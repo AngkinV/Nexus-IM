@@ -1,5 +1,15 @@
 # nexus-agent-backend
 
+> Java Companion model transport uses `PythonModelGateway`; Java still owns
+> role/session/prompt and account credential business logic. This is not a
+> merger of the Companion domain into Agent orchestration.
+> LangGraph is the only supported agent engine. Account KB embedding cannot be
+> inferred from a chat key; discovery does not grant business MCP authority.
+> Resume/model/tool budgets are cumulative controlled-run limits, not monetary
+> billing guarantees. Checkpoint results, scoped Redis context and Java/MySQL
+> long memory are separate stores. Isolated regression results do not prove
+> real providers, external MCP servers, old-database upgrades or deployment.
+
 The Python service behind Nexus's AI features. Java owns authentication,
 credentials and data; this service owns everything that talks to a model.
 
@@ -98,8 +108,9 @@ directory. The ones added with the LangGraph engine:
 
 - One instance only. Run checkpoints live in a local SQLite file and the
   "one executor per run" guard is in-process.
-- Continuing a run restarts the model call that was interrupted; steps that had
-  finished, including tool calls, are not repeated.
+- Resume retains the original deadline and cumulative dispatch budget. Cached
+  results require current authorization; unknown tool outcomes are not silently
+  replayed. A cached completion is not a fresh permission grant.
 - `langchain.mcp` is a beta API. It is pinned in `requirements.txt` together
   with `fastmcp` and `mcp`.
 

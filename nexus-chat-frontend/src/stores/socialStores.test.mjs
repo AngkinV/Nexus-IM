@@ -16,13 +16,14 @@ async function loadStore(file, f) {
     const bindings = {
         '@/services/api': 'const { contactAPI, userAPI, chatAPI, resolveFileUrl } = f',
         '@/services/offlineStore': 'const offlineStore = f.offlineStore',
+        './user': 'const useUserStore = () => f.user',
         '@/stores/user': 'const useUserStore = () => f.user',
         '@/stores/chat': 'const useChatStore = () => f.chat',
         '@/stores/contact': 'const useContactStore = () => f.contact',
         '@/stores/agent': "const AI_ASSISTANT_CHAT_ID = 'ai'; const buildAiAssistantChatItem = () => ({ id: 'ai' })",
         '@/locales/i18n': "const i18n = { global: { t: x => x, locale: { value: 'en' } } }"
     }
-    source = source.replace(/^import .* from '(@\/[^']+)'$/gm, (line, key) => bindings[key] || line)
+    source = source.replace(/^import .* from '(@\/[^']+|\.\/user)'$/gm, (line, key) => bindings[key] || line)
     source = `const f = globalThis.${fixtureKey};\n${source}`
     globalThis[fixtureKey] = f
     return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${Math.random()}`)
@@ -149,6 +150,56 @@ test('real stores: opening a chat persists the read state so the badge stays gon
     f.chat.setActiveChat({ id: 'ai', isAi: true })
     await flush()
     assert.equal(f.readReceipts.length, 3)
+})
+
+// Written source-only: these regressions have NOT been executed in this window.
+async function messageFixture() {
+    const f = await setup()
+    f.user.token = 'fixture-session'
+    f.user.captureSession = () => ({ revision: `${f.user.currentUser?.id}:${f.user.token}` })
+    f.offlineStore.saveMessage = async () => {}
+    f.offlineStore.saveMessages = async () => {}
+    f.offlineStore.clearChatMessages = async () => {}
+    f.message = (await loadStore('./message.js', f)).useMessageStore()
+    return f
+}
+test('real messages: cache hydrate merges live ACK and page zero keeps cached older/pending rows', async () => {
+    const f = await messageFixture(), request = deferred()
+    f.offlineStore.getMessages = () => request.promise
+    const pending = f.message.loadFromCache(11)
+    f.message.addMessage(11, { id: 20, senderId: 1, clientMsgId: 'same', status: 'delivered', revision: '2', timestamp: '2026-01-02' })
+    request.resolve([{ id: 'temp-cache', senderId: 1, clientMsgId: 'same', status: 'sending', timestamp: '2026-01-02' },
+        { id: 10, senderId: 7, timestamp: '2026-01-01' }])
+    await pending
+    f.message.addMessage(11, { id: 'temp-pending', senderId: 1, clientMsgId: 'pending', status: 'sending', timestamp: '2026-01-03' })
+    f.message.mergeMessages(11, [{ id: 20, senderId: 1, clientMsgId: 'same', revision: '2', timestamp: '2026-01-02' }], false)
+    assert.equal(f.message.getMessages(11).length, 3)
+    assert.equal(f.message.getMessages(11).find(m => m.id === 20).status, 'delivered')
+    assert.equal(f.message.getMessages(11)[0].id, 10)
+    assert.equal(f.message.getMessages(11).at(-1).status, 'sending')
+})
+test('real messages: stale cache cannot resurrect purged chat or hydrate after selection/account change', async () => {
+    const f = await messageFixture()
+    for (const mode of ['purge', 'selection', 'account']) {
+        const request = deferred(); f.offlineStore.getMessages = () => request.promise
+        let selected = true
+        // Selection guard belongs to the component, purge/session guards to the store.
+        const pending = f.message.loadFromCache(11, 50, () => selected)
+        if (mode === 'selection') selected = false
+        else if (mode === 'purge') f.message.clearMessages(11)
+        else f.user.currentUser = { id: 2 }
+        request.resolve([{ id: 10, senderId: 7 }])
+        await pending
+        assert.deepEqual(f.message.getMessages(11), [])
+    }
+})
+test('real messages: older page overlap is sender-scoped and revision cannot regress', async () => {
+    const f = await messageFixture()
+    f.message.mergeMessages(11, [{ id: 20, senderId: 1, clientMsgId: 'reused', revision: '9', content: 'new', sequenceNumber: '20' }], false)
+    f.message.prependMessages(11, [{ id: 10, senderId: 7, clientMsgId: 'reused', revision: '1', sequenceNumber: '10' },
+        { id: 20, senderId: 1, clientMsgId: 'reused', revision: '8', content: 'old', sequenceNumber: '20' }])
+    assert.deepEqual(f.message.getMessages(11).map(m => m.id), [10, 20])
+    assert.equal(f.message.getMessages(11)[1].content, 'new')
 })
 
 test('real stores: mark-all-read also persists, and the AI chat is skipped', async () => {

@@ -1,10 +1,11 @@
-import { sameId } from '../utils/socialData.mjs'
+import { validateRevisionPage } from './revisionPaging.mjs'
+import { sameId, normalizeUser } from '../utils/socialData.mjs'
 /**
  * Sync service for incremental (delta) synchronization.
  * Implements WeChat-style delta sync: fetch only what changed since last sync.
  * Merges server delta into local IndexedDB + Pinia stores.
  */
-import apiClient from './api'
+import apiClient, { resolveFileUrl } from './api'
 import offlineStore from './offlineStore'
 
 const syncService = {
@@ -18,87 +19,62 @@ const syncService = {
    */
   async performDeltaSync(stores) {
     const results = { messages: 0, chats: 0, contacts: 0 }
-    const currentUserId = stores.userStore?.currentUser?.id
-    const identityToken = stores.contactStore.captureIdentityRevision()
-    const chatToken = stores.chatStore.captureChatRevision()
-    const current = () => sameId(currentUserId, stores.userStore?.currentUser?.id) && stores.contactStore.isIdentityRevisionCurrent(identityToken)
-    if (!current()) return results
-
-    try {
-      // Get last sync timestamps from IndexedDB
-      const lastMessageSync = await offlineStore.getLastSyncTime('messages')
-      const lastChatSync = await offlineStore.getLastSyncTime('chats')
-      const lastContactSync = await offlineStore.getLastSyncTime('contacts')
-
-      // Build the earliest timestamp to use as 'since' parameter
-      const timestamps = [lastMessageSync, lastChatSync, lastContactSync].filter(t => t && Number.isFinite(new Date(t).getTime()))
-      const since = timestamps.length > 0
-        ? new Date(Math.min(...timestamps.map(t => new Date(t).getTime()))).toISOString()
-        : null
-
-      if (!since) {
-        // First sync - do a full load instead
-        return results
-      }
-
+    const session = stores.userStore.captureSession()
+    const current = () => session.revision === stores.userStore.captureSession().revision
+    const known = stores.chatStore.chats.map(c => c.id).filter(id => /^\d+$/.test(String(id)))
+    let revision = await offlineStore.getLastSyncTime('revision') || '0'
+    let afterId = '0', upperRevision = null
+    const seen = new Set()
+    const bootstrapped = new Set()
+    do {
       if (!current()) return results
-      // Call delta sync endpoint
-      const response = await apiClient.get('/sync/delta', {
-        params: { since, types: 'messages,chats,contacts' }
-      })
-
+      const response = await apiClient.get('/sync/delta', { params: {
+        afterRevision: revision, afterId, upperRevision, limit: 100,
+        knownChatIds: known.join(','), types: 'messages,chats,contacts'
+      } })
+      if (!current()) return results
       const delta = response.data
+      if (delta.cursorReliable !== true || !Array.isArray(delta.authoritativeChatIds)) throw new Error('Unreliable sync cursor')
+      upperRevision = delta.upperRevision
+      const authoritative = new Set(delta.authoritativeChatIds.map(String))
+      const removed = known.filter(id => !authoritative.has(String(id)))
+      const contactIds = new Set((delta.contacts || []).map(c => String(c.userId ?? c.id)))
+      const removedContacts = stores.contactStore.contacts.filter(c => !contactIds.has(String(c.id))).map(c => c.id)
+      // Bootstrap new memberships BEFORE committing the final revision watermark.
+      for (const chatId of delta.bootstrapChatIds || []) {
+        if (bootstrapped.has(String(chatId))) continue
+        let beforeId = null
+        do {
+          const history = await apiClient.get(`/messages/chat/${chatId}/window`, { params: { beforeId, size: 100 } })
+          if (!current()) return results
+          await offlineStore.saveMessages(history.data.messages.map(dto => ({ ...stores.messageStore.normalizeServerMessage(dto), isSelf: sameId(dto.senderId, session.owner) })))
+          if (!current()) return results
+          for (const dto of history.data.messages) stores.messageStore.addMessage(chatId, { ...stores.messageStore.normalizeServerMessage(dto), isSelf: sameId(dto.senderId, session.owner) })
+          const next = history.data.hasMore ? history.data.nextBeforeId : null
+          if (next != null && String(next) === String(beforeId)) throw new Error('Non-progressing history cursor')
+          beforeId = next
+        } while (beforeId != null)
+        bootstrapped.add(String(chatId))
+      }
+      const page = { messages: (delta.messages || []).map(dto => ({ ...stores.messageStore.normalizeServerMessage(dto), isSelf: sameId(dto.senderId, session.owner) })),
+        chats: delta.chats || [], contacts: (delta.contacts || []).map(dto => ({ ...normalizeUser(dto, resolveFileUrl), _socialOwner: session.owner })),
+        removedChatIds: removed, removedContactIds: removedContacts, complete: !delta.hasMore, revision: String(delta.revision ?? upperRevision),
+        nextCursor: delta.hasMore ? `${delta.nextRevision}:${delta.nextId}` : null }
+      validateRevisionPage(page, `${revision}:${afterId}`)
+      await offlineStore.applyRevisionPage(page)
       if (!current()) return results
-
-      // Merge messages
-      if (delta.messages && delta.messages.length > 0) {
-        await offlineStore.saveMessages(delta.messages)
-        if (!current()) return results
-        results.messages = delta.messages.length
-
-        // Update Pinia store
-        if (stores.messageStore) {
-          for (const msg of delta.messages) {
-            stores.messageStore.addMessage(msg.chatId, msg)
-          }
-        }
-      }
-
-      // Merge chats — mergeChats normalizes the server payload and
-      // persists the result to IndexedDB itself, so we don't pre-save
-      // the raw delta (that would clobber the normalized data we already
-      // wrote in fetchChats).
-      if (delta.chats && delta.chats.length > 0) {
-        results.chats = delta.chats.length
-
-        if (stores.chatStore) {
-          stores.chatStore.mergeChats(delta.chats, currentUserId, chatToken, identityToken)
-        }
-      }
-
-      // Merge contacts
-      if (delta.contacts && delta.contacts.length > 0) {
-        results.contacts = delta.contacts.length
-
-        if (stores.contactStore) {
-          stores.contactStore.mergeContacts(delta.contacts, identityToken)
-        }
-      }
-
-      // Update sync timestamps
-      if (!current()) return results
-      const now = delta.syncedAt || delta.serverTime
-      if (!now || !Number.isFinite(new Date(now).getTime())) return results
-      await offlineStore.setLastSyncTime('messages', now)
-      await offlineStore.setLastSyncTime('chats', now)
-      await offlineStore.setLastSyncTime('contacts', now)
-
-      console.log(`[Sync] Delta sync complete: ${results.messages} messages, ${results.chats} chats, ${results.contacts} contacts`)
-    } catch (error) {
-      console.error('[Sync] Delta sync failed:', error)
-      throw error
-    }
-
+      for (const id of removed) { stores.messageStore.clearMessages(id); stores.chatStore.removeChat(id) }
+      for (const id of removedContacts) stores.contactStore.removeContact(id)
+      stores.chatStore.mergeChats(page.chats, session.owner)
+      stores.contactStore.mergeContacts(page.contacts, stores.contactStore.captureIdentityRevision())
+      for (const message of page.messages) stores.messageStore.addMessage(message.chatId, message)
+      results.messages += page.messages.length; results.chats = page.chats.length; results.contacts = page.contacts.length
+      if (!delta.hasMore) return results
+      const cursor = `${delta.nextRevision}:${delta.nextId}`
+      if (seen.has(cursor) || cursor === `${revision}:${afterId}`) throw new Error('Non-progressing revision cursor')
+      seen.add(cursor)
+      revision = String(delta.nextRevision); afterId = String(delta.nextId)
+    } while (current())
     return results
   },
 
@@ -131,10 +107,11 @@ const syncService = {
           content: msg.content,
           messageType: msg.messageType,
           fileUrl: msg.fileUrl,
-          clientMsgId: msg.clientMsgId
+          clientMsgId: msg.clientMsgId,
+          replyToMessageId: msg.replyToMessageId
         })
         if (!isCurrent()) return
-        await offlineStore.markPendingAsSent(msg.id)
+        await offlineStore.removePendingMessage(msg.id)
       } catch (error) {
         console.error('[Sync] Failed to flush pending message:', error)
         break // Stop on first failure, retry later

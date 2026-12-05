@@ -70,6 +70,11 @@ class FileAccessMvcTest {
         when(files.findByFileId(ID)).thenReturn(Optional.of(upload));
         when(files.findByFilePath(upload.getFilePath())).thenReturn(Optional.of(upload));
         when(files.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(files.saveAndFlush(any())).thenAnswer(call -> {
+            FileUpload row = call.getArgument(0);
+            when(files.findByFileId(row.getFileId())).thenReturn(Optional.of(row));
+            return row;
+        });
         when(messages.existsReadableFileReference(eq(2L), anyList())).thenReturn(true);
         mvc = MockMvcBuilders.standaloneSetup(new FileUploadController(files, storage, access), new UploadResourceController(storage, files, access))
                 .setControllerAdvice(new GlobalExceptionHandler(new StaticMessageSource())).build();
@@ -218,8 +223,9 @@ class FileAccessMvcTest {
         login(2);
         mvc.perform(multipart("/api/files/upload/chunk").file(new MockMultipartFile("file", new byte[]{2}))
                 .param("fileId", pending).param("chunkIndex", "1").param("totalChunks", "2").param("totalSize", "2"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isForbidden());
         assertTrue(Files.exists(storage.resolve("chunks/1/" + pending + "/chunk_0")));
+        verify(files).saveAndFlush(argThat(row -> row.getFileId().equals(pending) && row.getUploaderId().equals(1L) && !row.getUploadComplete()));
         verify(files, never()).save(any());
     }
 }

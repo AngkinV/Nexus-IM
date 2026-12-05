@@ -211,6 +211,7 @@ const { t } = useI18n()
 const chatStore = useChatStore()
 const userStore = useUserStore()
 const toggleRightPanel = inject('toggleRightPanel')
+const locateMessage = inject('locateMessage', () => {})
 const notificationsEnabled = ref(true)
 
 // Members data
@@ -381,8 +382,7 @@ const handleSearchHistory = () => {
 
 // Handle message selected from search
 const handleMessageSelected = (message) => {
-  // Could scroll to message or highlight it
-  console.log('Message selected:', message)
+  locateMessage(message)
 }
 
 // Handle member actions

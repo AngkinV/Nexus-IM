@@ -19,7 +19,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import com.nexus.chat.storage.UploadMutex;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -53,11 +54,13 @@ public class KnowledgeBaseService {
     private final KnowledgeBaseRepository kbRepo;
     private final KnowledgeDocumentRepository docRepo;
     private final AgentProviderService providerService;
+    private final KnowledgeSourceLifecycle sourceLifecycle;
 
     // --------------- KB CRUD ---------------
 
     public List<KnowledgeBaseDtos.KbView> listForUser(Long userId) {
         return kbRepo.findByUserIdOrderByUpdatedAtDesc(userId).stream()
+                .filter(kb -> !kb.isDeleting())
                 .map(this::toKbView)
                 .toList();
     }
@@ -68,7 +71,7 @@ public class KnowledgeBaseService {
 
     @Transactional
     public KnowledgeBaseDtos.KbView create(Long userId, KnowledgeBaseDtos.CreateKbRequest req) {
-        if (kbRepo.countByUserId(userId) >= MAX_KB_PER_USER) {
+        if (kbRepo.countByUserIdAndDeletingFalse(userId) >= MAX_KB_PER_USER) {
             throw new AgentException(AgentErrorCode.AGENT_KB_QUOTA_42902,
                     "knowledge base count exceeds per-user quota",
                     Map.of("max", MAX_KB_PER_USER));
@@ -95,7 +98,8 @@ public class KnowledgeBaseService {
 
     @Transactional
     public KnowledgeBaseDtos.KbView update(Long userId, String kbId, KnowledgeBaseDtos.UpdateKbRequest req) {
-        KnowledgeBase kb = mustOwn(userId, kbId);
+        KnowledgeBase kb = kbRepo.findOwnedForUpdate(kbId, userId).filter(k -> !k.isDeleting()).orElseThrow(() ->
+                new AgentException(AgentErrorCode.AGENT_KB_40402, "knowledge base not found"));
         if (req.getName() != null && !req.getName().isBlank()) {
             kb.setName(req.getName().trim());
         }
@@ -110,7 +114,8 @@ public class KnowledgeBaseService {
         boolean wantsModelChange = req.getEmbeddingModel() != null
                 && !req.getEmbeddingModel().trim().isEmpty()
                 && !req.getEmbeddingModel().trim().equals(kb.getEmbeddingModel());
-        if ((wantsCredentialChange || wantsModelChange) && kb.getEmbeddingDimension() != null) {
+        if ((wantsCredentialChange || wantsModelChange) && (kb.getEmbeddingDimension() != null
+                || docRepo.countByKbId(kbId) > 0)) {
             throw new AgentException(AgentErrorCode.AGENT_KB_VALIDATION_42201,
                     "cannot change embedding configuration after the KB has ingested documents — "
                             + "create a new KB instead");
@@ -127,20 +132,34 @@ public class KnowledgeBaseService {
         return toKbView(kbRepo.save(kb));
     }
 
-    @Transactional
     public void delete(Long userId, String kbId) {
-        KnowledgeBase kb = mustOwn(userId, kbId);
-        // Snapshot file paths before the row delete so we can clean disk after
-        // the DB transaction commits.
-        List<KnowledgeDocument> docs = docRepo.findByKbIdOrderByCreatedAtDesc(kbId);
-        docRepo.deleteAllByKbId(kbId);
-        kbRepo.delete(kb);
-        for (KnowledgeDocument d : docs) {
-            deleteFileQuietly(d.getFilePath());
-        }
-        deleteDirectoryQuietly(kbDir(kbId));
-        // Python vector cleanup is fire-and-forget; wired in Day 11 via
-        // POST /v1/knowledge/delete with body { kbId }.
+        withSourceLock(kbId, () -> {
+            kbRepo.findByKbIdAndUserId(kbId, userId).orElseThrow(() ->
+                    new AgentException(AgentErrorCode.AGENT_KB_40402, "knowledge base not found"));
+            // Commit read revocation before touching disk. Keep KB/paths for retry;
+            // never recursively delete an unknown residual file or the stable lock inode.
+            sourceLifecycle.revokeBase(userId, kbId);
+            boolean failed = false;
+            for (var doc : docRepo.findByKbIdOrderByCreatedAtDesc(kbId))
+                failed |= !cleanupSource(userId, doc);
+            if (!failed) {
+                try {
+                    Path dir = kbDir(kbId);
+                    // Delete only an empty, non-symlink directory. Unknown residuals are not ours to erase.
+                    rejectSymlinkAncestors(dir.toAbsolutePath().normalize());
+                    Files.deleteIfExists(dir);
+                    if (!Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("KB source directory absence uncertain");
+                } catch (IOException ex) {
+                    failed = true;
+                    log.warn("KB source directory retained for retry: {}", kbId, ex);
+                }
+            }
+            sourceLifecycle.baseReceipt(userId, kbId, false, !failed);
+            if (failed) throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002,
+                    "source cleanup failed; deletion metadata retained for retry");
+            return null;
+        });
     }
 
     // --------------- Document operations ---------------
@@ -148,12 +167,16 @@ public class KnowledgeBaseService {
     public List<KnowledgeBaseDtos.DocumentView> listDocuments(Long userId, String kbId) {
         mustOwn(userId, kbId);
         return docRepo.findByKbIdOrderByCreatedAtDesc(kbId).stream()
+                .filter(d -> d.getStatus() != IngestionStatus.DELETING)
                 .map(KnowledgeBaseService::toDocView)
                 .toList();
     }
 
-    @Transactional
     public KnowledgeBaseDtos.DocumentView uploadDocument(Long userId, String kbId, MultipartFile file) {
+        return withSourceLock(kbId, () -> uploadSource(userId, kbId, file));
+    }
+
+    private KnowledgeBaseDtos.DocumentView uploadSource(Long userId, String kbId, MultipartFile file) {
         KnowledgeBase kb = mustOwn(userId, kbId);
         if (file == null || file.isEmpty()) {
             throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002, "file is empty");
@@ -163,7 +186,7 @@ public class KnowledgeBaseService {
                     "file exceeds size limit",
                     Map.of("size", file.getSize(), "max", MAX_DOC_SIZE));
         }
-        if (docRepo.countByKbId(kbId) >= MAX_DOCS_PER_KB) {
+        if (docRepo.countActiveByKbId(kbId) >= MAX_DOCS_PER_KB) {
             throw new AgentException(AgentErrorCode.AGENT_KB_QUOTA_42902,
                     "document count exceeds per-kb quota",
                     Map.of("max", MAX_DOCS_PER_KB));
@@ -179,16 +202,6 @@ public class KnowledgeBaseService {
 
         String docId = generateDocId();
         Path target = kbDir(kbId).resolve(docId + "." + ext);
-        try {
-            Files.createDirectories(target.getParent());
-            try (InputStream in = file.getInputStream()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException ex) {
-            log.error("failed to persist uploaded kb document: kb={}, doc={}", kbId, docId, ex);
-            throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002, "failed to persist file");
-        }
-
         KnowledgeDocument doc = new KnowledgeDocument();
         doc.setKbId(kbId);
         doc.setDocId(docId);
@@ -196,29 +209,58 @@ public class KnowledgeBaseService {
         doc.setFilePath(target.toString());
         doc.setFileSize(file.getSize());
         doc.setFileType(normalizeFileType(ext));
-        doc.setStatus(IngestionStatus.PENDING);
-        doc = docRepo.save(doc);
-
-        kb.setDocumentCount(kb.getDocumentCount() + 1);
-        kbRepo.save(kb);
-
-        // Python ingestion call is wired in Day 11; row stays PENDING until
-        // the upload-callback endpoint flips it.
-        return toDocView(doc);
+        // Separate transaction commits ownership, journal and bound reservation BEFORE CREATE_NEW.
+        sourceLifecycle.begin(userId, doc);
+        try {
+            safeSourcePath(doc);
+            Files.createDirectories(target.getParent());
+            try (InputStream in = file.getInputStream();
+                 var out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                copyBounded(in, out, file.getSize());
+            }
+            if (Files.size(target) != file.getSize()) throw new IOException("Source size mismatch");
+            sourceLifecycle.written(userId, doc, Files.size(target));
+        } catch (IOException | RuntimeException ex) {
+            // Existing CREATE_NEW collisions/partial sources remain occupied and mapped.
+            // Do not unlink here: a preexisting source is not a failed upload's disposable temp.
+            sourceLifecycle.revoke(userId, kbId, docId);
+            sourceLifecycle.sourceReceipt(docId, "write failed; source inspection/retry pending");
+            log.warn("KB source write failed; durable lease retained: kb={}, doc={}", kbId, docId, ex);
+            throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002, "failed to persist file; cleanup pending");
+        }
+        return toDocView(docRepo.findByDocId(docId).orElseThrow());
     }
 
-    @Transactional
     public void deleteDocument(Long userId, String kbId, String docId) {
-        KnowledgeBase kb = mustOwn(userId, kbId);
-        KnowledgeDocument doc = docRepo.findByKbIdAndDocId(kbId, docId)
-                .orElseThrow(() -> new AgentException(AgentErrorCode.AGENT_KB_DOC_40403,
-                        "knowledge document not found"));
-        docRepo.delete(doc);
-        kb.setDocumentCount(Math.max(0, kb.getDocumentCount() - 1));
-        kb.setChunkCount(Math.max(0, kb.getChunkCount() - (doc.getChunkCount() == null ? 0 : doc.getChunkCount())));
-        kbRepo.save(kb);
-        deleteFileQuietly(doc.getFilePath());
-        // Python vector cleanup deferred to Day 11.
+        withSourceLock(kbId, () -> {
+            kbRepo.findByKbIdAndUserId(kbId, userId).orElseThrow(() ->
+                    new AgentException(AgentErrorCode.AGENT_KB_40402, "knowledge base not found"));
+            var doc = docRepo.findByKbIdAndDocId(kbId, docId).orElseThrow(() ->
+                    new AgentException(AgentErrorCode.AGENT_KB_DOC_40403, "knowledge document not found"));
+            doc = sourceLifecycle.revoke(userId, kbId, docId);
+            if (!cleanupSource(userId, doc)) throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002,
+                    "source cleanup failed; deletion metadata retained for retry");
+            return null;
+        });
+    }
+
+    /** Both explicit retries and bounded scheduler recovery use the writer's OS lock. */
+    public void retrySourceCleanup(Long userId, String kbId, String docId) {
+        deleteDocument(userId, kbId, docId);
+    }
+
+    public void recoverPendingSource(Long userId, String kbId, String docId) {
+        withSourceLock(kbId, () -> {
+            // Recheck after acquiring the live writer's lock; a stale scan is not authority.
+            if (!sourceLifecycle.writing(userId, docId)) return null;
+            var doc = sourceLifecycle.revoke(userId, kbId, docId);
+            cleanupSource(userId, doc);
+            return null;
+        });
+    }
+
+    public void recordBaseVectorCleanup(Long owner, String kbId, boolean success) {
+        sourceLifecycle.baseReceipt(owner, kbId, true, success);
     }
 
     public KnowledgeBaseDtos.DocumentStatusView getDocumentStatus(Long userId, String kbId, String docId) {
@@ -231,6 +273,9 @@ public class KnowledgeBaseService {
         v.setStatus(doc.getStatus().name());
         v.setChunkCount(doc.getChunkCount());
         v.setErrorMessage(doc.getErrorMessage());
+        v.setIngestionAttempt(doc.getIngestionAttempt());
+        v.setIngestionDeadline(doc.getIngestionDeadline() == null ? null : doc.getIngestionDeadline().toString());
+        v.setIngestionRetryAt(doc.getIngestionRetryAt() == null ? null : doc.getIngestionRetryAt().toString());
         v.setUpdatedAt(doc.getUpdatedAt() == null ? null : doc.getUpdatedAt().toString());
         return v;
     }
@@ -243,51 +288,17 @@ public class KnowledgeBaseService {
     // on a `this.method()` call from within an @Async method is silently
     // ignored, but going through an injected proxy bean works correctly.
 
-    @Transactional
-    public void markDocumentProcessing(String docId) {
-        docRepo.findByDocId(docId).ifPresent(d -> {
-            d.setStatus(IngestionStatus.PROCESSING);
-            d.setErrorMessage(null);
-            docRepo.save(d);
-        });
-    }
+    // Ingestion publication lives exclusively in KnowledgeIngestionWork:
+    // owner-scoped, lease-token-fenced transactions. No unfenced callback API remains.
 
     @Transactional
-    public void markDocumentReady(String docId, int chunkCount) {
-        markDocumentReady(docId, chunkCount, null);
-    }
-
-    /**
-     * Variant called by the ingestion scheduler when Python reports the vector dimension
-     * produced by the configured embedding model. Set once on the KB at the first successful
-     * ingestion; subsequent calls leave it untouched (Chroma collections lock dim at first write,
-     * so the value is also fixed).
-     */
-    @Transactional
-    public void markDocumentReady(String docId, int chunkCount, Integer embeddingDimension) {
-        docRepo.findByDocId(docId).ifPresent(d -> {
-            int prev = d.getChunkCount() == null ? 0 : d.getChunkCount();
-            d.setStatus(IngestionStatus.READY);
-            d.setChunkCount(chunkCount);
-            d.setErrorMessage(null);
-            docRepo.save(d);
-
-            kbRepo.findByKbId(d.getKbId()).ifPresent(kb -> {
-                int delta = chunkCount - prev;
-                kb.setChunkCount(Math.max(0, kb.getChunkCount() + delta));
-                if (kb.getEmbeddingDimension() == null && embeddingDimension != null && embeddingDimension > 0) {
-                    kb.setEmbeddingDimension(embeddingDimension);
-                }
-                kbRepo.save(kb);
-            });
-        });
-    }
-
-    @Transactional
-    public void markDocumentFailed(String docId, String reason) {
-        docRepo.findByDocId(docId).ifPresent(d -> {
-            d.setStatus(IngestionStatus.FAILED);
-            d.setErrorMessage(reason == null ? "unknown failure" : truncate(reason, 500));
+    public void recordVectorCleanup(String docId, boolean success) {
+        docRepo.findForUpdateByDocId(docId).ifPresent(d -> {
+            if (d.getStatus() != IngestionStatus.DELETING) return;
+            d.setVectorCleanupStatus(success ? "confirmed (rechecked for late writers)" : "failed; retry pending");
+            KnowledgeSourceLifecycle.summary(d);
+            // Rotate the bounded retry queue, including unchanged success receipts.
+            d.setUpdatedAt(java.time.LocalDateTime.now());
             docRepo.save(d);
         });
     }
@@ -296,6 +307,7 @@ public class KnowledgeBaseService {
 
     private KnowledgeBase mustOwn(Long userId, String kbId) {
         return kbRepo.findByKbIdAndUserId(kbId, userId)
+                .filter(kb -> !kb.isDeleting())
                 .orElseThrow(() -> new AgentException(AgentErrorCode.AGENT_KB_40402,
                         "knowledge base not found"));
     }
@@ -350,25 +362,56 @@ public class KnowledgeBaseService {
         return t.isEmpty() ? null : t;
     }
 
-    private static void deleteFileQuietly(String filePath) {
-        if (filePath == null || filePath.isBlank()) return;
-        try {
-            Files.deleteIfExists(Paths.get(filePath));
+    private <T> T withSourceLock(String kbId, java.util.function.Supplier<T> action) {
+        if (kbId == null || !kbId.matches("kb_[a-f0-9]{16}"))
+            throw new AgentException(AgentErrorCode.AGENT_KB_40402, "knowledge base not found");
+        try (var lock = UploadMutex.acquire(Path.of("uploads/kb-source-locks"), kbId.replace('_', '-'))) {
+            return action.get();
         } catch (IOException ex) {
-            log.warn("failed to delete kb document file: {}", filePath, ex);
+            throw new AgentException(AgentErrorCode.AGENT_KB_FILE_40002, "source busy or lock unavailable; retry later");
         }
     }
 
-    private static void deleteDirectoryQuietly(Path dir) {
+    static void copyBounded(InputStream in, java.io.OutputStream out, long expected) throws IOException {
+        long total = 0;
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = in.read(buffer)) != -1) {
+            if (count > expected - total) throw new IOException("Source exceeds admitted bytes");
+            out.write(buffer, 0, count);
+            total += count;
+        }
+        if (total != expected) throw new IOException("Short source stream");
+    }
+
+    private static Path safeSourcePath(KnowledgeDocument doc) throws IOException {
+        KnowledgeSourceLifecycle.relative(doc);
+        Path target = Path.of(doc.getFilePath()).toAbsolutePath().normalize();
+        // Lexical safety alone does not protect against a symlinked parent.
+        rejectSymlinkAncestors(target);
+        return target;
+    }
+
+    private static void rejectSymlinkAncestors(Path target) throws IOException {
+        for (Path part = target; part != null; part = part.getParent())
+            if (Files.isSymbolicLink(part)) throw new IOException("Symbolic source path");
+    }
+
+    private boolean cleanupSource(long owner, KnowledgeDocument doc) {
         try {
-            if (!Files.exists(dir)) return;
-            Files.walk(dir)
-                    .sorted((a, b) -> b.getNameCount() - a.getNameCount())
-                    .forEach(p -> {
-                        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
-                    });
-        } catch (IOException ex) {
-            log.warn("failed to delete kb directory: {}", dir, ex);
+            Path target = safeSourcePath(doc);
+            if (Files.exists(target) && !Files.isRegularFile(target)) throw new IOException("Unknown source entry");
+            Files.deleteIfExists(target);
+            if (!Files.notExists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Source absence not confirmed");
+            sourceLifecycle.absent(owner, doc);
+            sourceLifecycle.sourceReceipt(doc.getDocId(), "absent (Java source only)");
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            // Keep original filePath, owner, journal/reservation and DELETING state.
+            sourceLifecycle.sourceReceipt(doc.getDocId(), "failed; retry pending");
+            log.warn("KB source cleanup failed: kb={}, doc={}", doc.getKbId(), doc.getDocId(), ex);
+            return false;
         }
     }
 

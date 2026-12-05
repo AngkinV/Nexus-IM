@@ -36,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * model channels, official and custom, without one replacing another.
  */
 @SpringBootTest(properties = {
+        "nexus.auth.single-session=true",
         "spring.datasource.url=jdbc:h2:mem:nexus_flow;MODE=MySQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.datasource.username=sa",
@@ -48,7 +49,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 class AvatarAndChannelFlowTest {
-    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 9, 8, 7};
+    private static final byte[] PNG = rasterFixture();
+
+    private static byte[] rasterFixture() {
+        try {
+            var bytes = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", bytes);
+            return bytes.toByteArray();
+        } catch (java.io.IOException e) { throw new ExceptionInInitializerError(e); }
+    }
 
     @TempDir static Path uploads;
 
@@ -77,12 +86,16 @@ class AvatarAndChannelFlowTest {
     @Autowired ObjectMapper json;
     @Autowired JwtTokenProvider tokens;
     @Autowired UserRepository users;
+    @Autowired com.nexus.chat.repository.UserSessionRepository sessions;
+    private final Map<Long, String> sessionIds = new java.util.HashMap<>();
     @Autowired ModelCredentialRepository credentials;
 
     private User owner, stranger;
 
     @BeforeEach void accounts() {
         credentials.deleteAll();
+        sessions.deleteAll();
+        sessionIds.clear();
         users.deleteAll();
         owner = account("owner");
         stranger = account("stranger");
@@ -94,11 +107,20 @@ class AvatarAndChannelFlowTest {
         user.setEmail(name + "@example.invalid");
         user.setPasswordHash("not-a-real-hash");
         user.setNickname(name);
-        return users.save(user);
+        User saved = users.save(user);
+        String sid = java.util.UUID.randomUUID().toString();
+        var session = new com.nexus.chat.model.UserSession();
+        session.setUserId(saved.getId());
+        session.setSessionToken(sid);
+        session.setIsCurrent(true);
+        session.setExpiresAt(java.time.LocalDateTime.now().plusDays(1));
+        sessions.save(session);
+        sessionIds.put(saved.getId(), sid);
+        return saved;
     }
 
     private MockHttpServletRequestBuilder as(User user, MockHttpServletRequestBuilder request) {
-        return request.header("Authorization", "Bearer " + tokens.generateToken(user.getId(), user.getUsername()));
+        return request.header("Authorization", "Bearer " + tokens.generateToken(user.getId(), user.getUsername(), sessionIds.get(user.getId())));
     }
 
     private JsonNode body(MockHttpServletRequestBuilder request) throws Exception {

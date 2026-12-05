@@ -13,6 +13,8 @@ import { playMessageSound, playSendSound, playErrorSound } from '@/utils/uiSound
 import { resolveFileUrl } from '@/services/api'
 import { WS_URL } from '@/services/runtimeConfig'
 import i18n from '@/locales/i18n'
+import offlineStore from './offlineStore'
+import apiClient from './api'
 import { rememberSignOut, signOutMessageKey } from '@/utils/loginSecurity.js'
 
 /**
@@ -200,7 +202,7 @@ class WebSocketService {
 
             switch (data.type) {
                 case 'CHAT_MESSAGE':
-                    this.handleChatMessage(data)
+                    this.handleChatMessage(data).catch(e => console.warn('[WebSocket] Message acceptance failed', e))
                     break
                 case 'MESSAGE_ACK':
                     this.handleMessageAck(data)
@@ -231,6 +233,8 @@ class WebSocketService {
                 case 'CONTACT_STATUS_CHANGED':
                     useContactStore().updateUserPresence(data.payload.userId, data.payload)
                     break
+                case 'GROUP_CREATED':
+                case 'CHAT_CREATED':
                 case 'GROUP_MEMBER_ADDED':
                 case 'GROUP_MEMBER_REMOVED':
                 case 'GROUP_MEMBER_JOINED':
@@ -280,14 +284,16 @@ class WebSocketService {
         })
     }
 
-    handleChatMessage(data) {
+    async handleChatMessage(data) {
+        const generation = this.generation
         const messageStore = useMessageStore()
         const chatStore = useChatStore()
         const userStore = useUserStore()
 
         const payload = data.payload
         const currentUserId = userStore.currentUser?.id
-        const isSelf = payload.senderId === currentUserId
+        const isSelf = sameId(payload.senderId, currentUserId)
+        const duplicate = messageStore.getMessages(payload.chatId).some(m => sameId(m.id, payload.id))
 
         const msg = {
             id: payload.id,
@@ -308,6 +314,7 @@ class WebSocketService {
             createdAt: payload.createdAt,
             isRead: payload.isRead,
             isSelf: isSelf,
+            revision: payload.revision,
             sequenceNumber: payload.sequenceNumber,
             clientMsgId: payload.clientMsgId,
             isEdited: payload.isEdited,
@@ -352,6 +359,16 @@ class WebSocketService {
             messageStore.addMessage(msg.chatId, msg)
         }
 
+        // Receipt is only emitted after the accepted DTO has reached local storage.
+        await offlineStore.saveMessage(msg)
+        if (generation !== this.generation || !sameId(currentUserId, useUserStore().currentUser?.id)) return
+        if (!isSelf && offlineStore.isAvailable()) {
+            apiClient.post(`/messages/${msg.id}/delivered`).catch(() => {})
+            if (sameId(chatStore.selectedChatId, msg.chatId) && document.visibilityState === 'visible') {
+                apiClient.put(`/messages/chat/${msg.chatId}/read`).catch(() => {})
+            }
+        }
+        if (duplicate) return
         // Update last message in chat list
         chatStore.updateChat(msg.chatId, {
             lastMessage: msg.content,
@@ -393,17 +410,24 @@ class WebSocketService {
         messageStore.updateMessageByClientMsgId(chatId, clientMsgId, {
             id: serverMsgId,
             sequenceNumber,
-            status: 'sent'
+            status: 'sent', failed: false
         })
+        offlineStore.acknowledgePending(clientMsgId).catch(() => {})
     }
 
     /**
      * Handle MESSAGE_DELIVERED (message reached recipient).
      */
     handleMessageDelivered(data) {
-        const { messageId, chatId } = data.payload
+        const { messageId, chatId, userId } = data.payload
         const messageStore = useMessageStore()
         messageStore.markMessageDelivered(chatId, messageId)
+        const msg = messageStore.getMessages(chatId).find(m => sameId(m.id, messageId))
+        if (msg && userId != null) {
+            const ids = new Set(msg.deliveredUserIds || [])
+            ids.add(String(userId))
+            messageStore.updateMessage(chatId, messageId, { deliveredUserIds: [...ids], deliveredCount: Math.max(msg.deliveredCount || 0, ids.size) })
+        }
     }
 
     /**
@@ -496,11 +520,19 @@ class WebSocketService {
     handleReadReceipt(data) {
         const { chatId, userId, messageId } = data.payload
         const messageStore = useMessageStore()
-        if (messageId === 'all') {
-            messageStore.markAllMessagesRead(chatId, userId)
-        } else {
-            messageStore.markMessageAsRead(chatId, messageId)
+        const currentUserId = useUserStore().currentUser?.id
+        const targets = messageStore.getMessages(chatId).filter(m => messageId == null || messageId === 'all' || sameId(m.id, messageId))
+        for (const msg of targets) {
+            if (sameId(msg.senderId, userId)) continue
+            const ids = new Set(msg.readUserIds || [])
+            if (userId != null) ids.add(String(userId))
+            messageStore.updateMessage(chatId, msg.id, {
+                isRead: sameId(userId, currentUserId) ? true : msg.isRead,
+                readUserIds: [...ids], readCount: Math.max(msg.readCount || 0, ids.size)
+            })
         }
+        if (sameId(userId, currentUserId)) useChatStore().updateChat(chatId, { unreadCount: 0 })
+
     }
 
     /**
@@ -754,10 +786,14 @@ class WebSocketService {
         if (!data) return
         const chatStore = useChatStore()
 
-        if (data.type === 'CHAT_CREATED') {
+        if (data.type === 'CHAT_CREATED' || data.type === 'GROUP_CREATED') {
             const dto = data.payload
+            const viewer = useUserStore().currentUser?.id
+            // A creation snapshot must carry actual membership, not guessed creator scope.
+            if (!dto?.id || !viewer || !Array.isArray(dto.members) ||
+                !dto.members.some(member => sameId(member.userId ?? member.id, viewer))) return
             chatStore.unhideChat(dto.id)
-            chatStore.mergeChats([dto], useUserStore().currentUser?.id)
+            chatStore.mergeChats([dto], viewer)
         } else if (data.type === 'GROUP_UPDATED') {
             chatStore.updateChat(data.payload.id ?? data.payload.groupId, data.payload)
         } else if ((data.type === 'GROUP_MEMBER_JOINED' || data.type === 'GROUP_MEMBER_ADDED')) {
@@ -793,38 +829,43 @@ class WebSocketService {
      * Send a message with clientMsgId for deduplication and ACK tracking.
      * Returns a Promise that resolves when the server ACKs the message.
      */
-    sendMessage(chatId, senderId, content, messageType = 'text', fileUrl = null, replyToMessageId = null) {
-        const clientMsgId = generateClientMsgId()
-
-        if (!this.connected) {
-            console.error('WebSocket not connected')
-            return { clientMsgId, promise: Promise.reject(new Error('Not connected')) }
-        }
-
-        if (!sameId(senderId, this.currentUserId) || !sameId(senderId, useUserStore().currentUser?.id)) return { clientMsgId, promise: Promise.reject(new Error('Account changed')) }
-        this.client.publish({
-            destination: '/app/chat.sendMessage',
-            body: JSON.stringify({
-                chatId,
-                senderId,
-                content,
-                messageType,
-                fileUrl,
-                replyToMessageId,
-                clientMsgId
+    sendMessage(chatId, senderId, content, messageType = 'text', fileUrl = null, replyToMessageId = null, requestId = null) {
+        const clientMsgId = requestId || generateClientMsgId()
+        const generation = this.generation
+        const current = () => generation === this.generation && sameId(senderId, this.currentUserId) && sameId(senderId, useUserStore().currentUser?.id)
+        const payload = { chatId, senderId, content, messageType, fileUrl, replyToMessageId, clientMsgId }
+        const promise = (async () => {
+            if (!sameId(senderId, useUserStore().currentUser?.id)) throw new Error('Account changed')
+            await offlineStore.queuePendingMessage(payload)
+            const queued = (await offlineStore.getPendingMessages()).find(m => m.clientMsgId === clientMsgId)
+            if (queued) {
+                for (const key of ['chatId', 'senderId', 'content', 'messageType', 'fileUrl', 'replyToMessageId']) payload[key] = queued[key]
+            }
+            if (!current() || !this.connected) throw new Error('Not connected')
+            await offlineStore.updatePendingState(clientMsgId, 'sending')
+            if (!current()) throw new Error('Account changed')
+            if (this.pendingAcks.has(clientMsgId)) throw new Error('Request already sending')
+            return new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => {
+                    this.pendingAcks.delete(clientMsgId)
+                    reject(new Error('Message ACK timeout'))
+                }, 10000)
+                // Register before publishing: a fast ACK must never be missed.
+                this.pendingAcks.set(clientMsgId, { resolve, reject, timeout })
+                try {
+                    this.client.publish({ destination: '/app/chat.sendMessage', body: JSON.stringify(payload) })
+                } catch (error) {
+                    clearTimeout(timeout)
+                    this.pendingAcks.delete(clientMsgId)
+                    reject(error)
+                }
             })
+        })().catch(async error => {
+            if (sameId(senderId, useUserStore().currentUser?.id) && generation === this.generation) {
+                await offlineStore.updatePendingState(clientMsgId, 'failed').catch(() => {})
+            }
+            throw error
         })
-
-        // Create ACK promise with 10s timeout
-        const promise = new Promise((resolve, reject) => {
-            const timeout = setTimeout(() => {
-                this.pendingAcks.delete(clientMsgId)
-                reject(new Error('Message ACK timeout'))
-            }, 10000)
-
-            this.pendingAcks.set(clientMsgId, { resolve, reject, timeout })
-        })
-
         return { clientMsgId, promise }
     }
 

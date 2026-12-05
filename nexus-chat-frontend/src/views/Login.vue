@@ -80,6 +80,7 @@
             <p id="login-factor-help">{{ $t('auth.twoFactorHelp') }}</p>
           </div>
           <p v-if="loginError" role="alert" class="login-feedback">{{ $t(loginError) }}</p>
+          <el-button v-if="recoveryEnabled" text :disabled="loading" @click="openRecovery">{{ $t('auth.recovery.title') }}</el-button>
         </div>
 
         <!-- Register Form -->
@@ -213,6 +214,31 @@
         </div>
       </div>
     </div>
+    <el-dialog v-model="recoveryVisible" :title="$t('auth.recovery.title')" width="min(420px, 92vw)" append-to-body @close="clearRecovery">
+      <p>{{ $t('auth.recovery.help') }}</p>
+      <p v-if="!recoveryEnabled">{{ $t('auth.recovery.unavailable') }}</p>
+      <el-form v-else label-position="top" @submit.prevent="handleRecoveryReset">
+        <el-form-item :label="$t('auth.email')">
+          <el-input v-model="recoveryForm.email" autocomplete="email" maxlength="100" :disabled="recoveryBusy" />
+        </el-form-item>
+        <el-button :disabled="!recoveryEmailValid || recoveryBusy" @click="handleRecoveryCode">{{ $t('auth.sendCode') }}</el-button>
+        <el-form-item :label="$t('auth.verificationCode')">
+          <el-input v-model="recoveryForm.code" autocomplete="one-time-code" maxlength="6" :disabled="recoveryBusy" />
+        </el-form-item>
+        <el-form-item :label="$t('auth.recovery.newPassword')">
+          <el-input v-model="recoveryForm.newPassword" type="password" show-password autocomplete="new-password" maxlength="128" :disabled="recoveryBusy" />
+        </el-form-item>
+        <el-form-item :label="$t('auth.confirmPassword')">
+          <el-input v-model="recoveryForm.confirmPassword" type="password" show-password autocomplete="new-password" maxlength="128" :disabled="recoveryBusy" />
+        </el-form-item>
+        <el-form-item :label="$t('auth.twoFactorCode')">
+          <el-input v-model="recoveryForm.twoFactorCode" autocomplete="one-time-code" maxlength="32" :disabled="recoveryBusy" />
+        </el-form-item>
+        <p>{{ $t('auth.recovery.factorHelp') }}</p>
+        <el-button type="primary" native-type="submit" :loading="recoveryBusy" :disabled="!recoveryValid">{{ $t('auth.recovery.reset') }}</el-button>
+      </el-form>
+      <p v-if="recoveryFeedback" role="status">{{ $t(recoveryFeedback) }}</p>
+    </el-dialog>
   </div>
 </template>
 
@@ -260,6 +286,80 @@ const registerForm = reactive({
   verificationCode: '',
   inviteCode: ''
 })
+
+const recoveryEnabled = ref(false)
+const recoveryVisible = ref(false)
+const recoveryBusy = ref(false)
+const recoveryFeedback = ref('')
+const recoveryForm = reactive({ email: '', code: '', newPassword: '', confirmPassword: '', twoFactorCode: '' })
+let recoveryGeneration = 0
+let recoveryPolicyGeneration = 0
+const recoveryEmailValid = computed(() => recoveryForm.email.length <= 100 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryForm.email))
+const recoveryValid = computed(() => recoveryEnabled.value && recoveryEmailValid.value &&
+  /^\d{6}$/.test(recoveryForm.code) && recoveryForm.newPassword.length >= 8 &&
+  recoveryForm.newPassword.length <= 128 && recoveryForm.newPassword === recoveryForm.confirmPassword)
+const loadRecoveryPolicy = async () => {
+  const generation = ++recoveryPolicyGeneration
+  recoveryEnabled.value = false
+  try {
+    const { data } = await authAPI.getRecoveryPolicy()
+    if (generation === recoveryPolicyGeneration) recoveryEnabled.value = data?.enabled === true
+  } catch { /* Fail closed, never infer availability from registration or deployment. */ }
+  return generation === recoveryPolicyGeneration && recoveryEnabled.value
+}
+const clearRecovery = () => {
+  recoveryGeneration++
+  recoveryBusy.value = false
+  recoveryFeedback.value = ''
+  Object.keys(recoveryForm).forEach(key => { recoveryForm[key] = '' })
+}
+const openRecovery = async () => {
+  clearRecovery()
+  recoveryVisible.value = true
+  await loadRecoveryPolicy()
+}
+const handleRecoveryCode = async () => {
+  if (!recoveryEmailValid.value || recoveryBusy.value || !recoveryEnabled.value) return
+  const generation = recoveryGeneration
+  const email = recoveryForm.email
+  recoveryBusy.value = true
+  recoveryFeedback.value = ''
+  try {
+    if (!await loadRecoveryPolicy() || generation !== recoveryGeneration) return
+    const { data } = await authAPI.sendRecoveryCode(email)
+    if (generation === recoveryGeneration) recoveryFeedback.value = data?.accepted === true
+      ? 'auth.recovery.accepted' : 'auth.recovery.failed'
+  } catch {
+    if (generation === recoveryGeneration) recoveryFeedback.value = 'auth.recovery.failed'
+  } finally {
+    if (generation === recoveryGeneration) recoveryBusy.value = false
+  }
+}
+const handleRecoveryReset = async () => {
+  if (!recoveryValid.value || recoveryBusy.value) return
+  const generation = recoveryGeneration
+  recoveryBusy.value = true
+  recoveryFeedback.value = ''
+  try {
+    if (!await loadRecoveryPolicy() || generation !== recoveryGeneration) return
+    const { data } = await authAPI.resetPassword({ email: recoveryForm.email, code: recoveryForm.code,
+      newPassword: recoveryForm.newPassword, twoFactorCode: recoveryForm.twoFactorCode.trim() })
+    if (generation !== recoveryGeneration) return
+    if (data?.success !== true || data?.sessionsRevoked !== true) {
+      recoveryFeedback.value = 'auth.recovery.failed'
+      return
+    }
+    recoveryVisible.value = false
+    clearRecovery()
+    // Anonymous recovery never mutates a possibly newer signed-in account.
+    ElMessage.success(t('auth.recovery.success'))
+  } catch {
+    if (generation === recoveryGeneration) recoveryFeedback.value = 'auth.recovery.failed'
+  } finally {
+    if (generation === recoveryGeneration) recoveryBusy.value = false
+  }
+}
+loadRecoveryPolicy()
 
 const secondFactorRequired = ref(false)
 const factorInput = ref(null)
@@ -437,6 +537,8 @@ const handleRegister = async () => {
 }
 
 onUnmounted(() => {
+  clearRecovery()
+  recoveryPolicyGeneration++
   loginForm.password = ''
   loginForm.twoFactorCode = ''
   if (countdownTimer) {

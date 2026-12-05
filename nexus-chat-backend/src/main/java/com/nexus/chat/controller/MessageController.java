@@ -50,14 +50,6 @@ public class MessageController {
                     ? null
                     : Long.valueOf(request.get("replyToMessageId").toString());
 
-            if (content != null) {
-                MessageValidationInterceptor.validateTextContent(content);
-                content = MessageValidationInterceptor.sanitizeContent(content);
-            }
-            if (fileUrl != null) {
-                MessageValidationInterceptor.validateUrl(fileUrl);
-            }
-
             Message.MessageType messageType = messageTypeStr != null
                     ? Message.MessageType.valueOf(messageTypeStr.toLowerCase())
                     : Message.MessageType.text;
@@ -65,7 +57,7 @@ public class MessageController {
             MessageDTO message = messageService.sendMessage(chatId, senderId, content, messageType, fileUrl, clientMsgId, replyToMessageId);
 
             // 发送 WebSocket 通知给所有聊天成员
-            notifyMessageToMembers(chatId, senderId, message);
+            // Publication is registered inside the message transaction.
 
             return ResponseEntity.ok(message);
         } catch (ResponseStatusException e) {
@@ -73,61 +65,6 @@ public class MessageController {
         } catch (RuntimeException e) {
             log.error("发送消息失败: {}", e.getMessage());
             return ResponseEntity.badRequest().build();
-        }
-    }
-
-    /**
-     * 通过 WebSocket 通知所有聊天成员有新消息
-     */
-    private void notifyMessageToMembers(Long chatId, Long senderId, MessageDTO message) {
-        try {
-            WebSocketMessage wsMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.CHAT_MESSAGE,
-                    message);
-
-            // 发送 ACK 给发送者
-            WebSocketMessage ackMessage = new WebSocketMessage(
-                    WebSocketMessage.MessageType.MESSAGE_ACK,
-                    Map.of(
-                            "clientMsgId", message.getClientMsgId() != null ? message.getClientMsgId() : "",
-                            "serverMsgId", message.getId(),
-                            "chatId", chatId,
-                            "sequenceNumber", message.getSequenceNumber() != null ? message.getSequenceNumber() : 0L));
-            sendToUserChannel(senderId, ackMessage);
-
-            // 通知所有成员（除发送者外）
-            List<ChatMember> members = chatMemberRepository.findByChatId(chatId);
-            for (ChatMember member : members) {
-                if (!member.getUserId().equals(senderId)) {
-                    if (presenceService.isUserOnline(member.getUserId())) {
-                        sendToUserChannel(member.getUserId(), wsMessage);
-                        messageService.markMessageDelivered(message.getId(), member.getUserId());
-                        sendToUserChannel(senderId, new WebSocketMessage(
-                                WebSocketMessage.MessageType.MESSAGE_DELIVERED,
-                                Map.of("messageId", message.getId(), "chatId", chatId, "userId", member.getUserId())));
-                    } else {
-                        redisCacheService.queueOfflineMessage(member.getUserId(), wsMessage);
-                    }
-                }
-            }
-            log.debug("WebSocket 通知已发送: chatId={}, senderId={}", chatId, senderId);
-        } catch (Exception e) {
-            log.error("发送 WebSocket 通知失败: chatId={}, error={}", chatId, e.getMessage());
-        }
-    }
-
-    /**
-     * 发送消息到用户的统一频道
-     */
-    private void sendToUserChannel(Long userId, Object payload) {
-        String destination = "/topic/user." + userId + ".messages";
-        redisMessageRelay.sendToUser(userId, destination, payload);
-    }
-
-    private void notifyMessageEventToMembers(Long chatId, WebSocketMessage wsMessage) {
-        List<ChatMember> members = chatMemberRepository.findByChatId(chatId);
-        for (ChatMember member : members) {
-            sendToUserChannel(member.getUserId(), wsMessage);
         }
     }
 
@@ -144,6 +81,18 @@ public class MessageController {
         } catch (RuntimeException e) {
             return ResponseEntity.badRequest().build();
         }
+    }
+
+    @GetMapping("/chat/{chatId}/window")
+    public ResponseEntity<MessageService.HistoryWindow> historyWindow(@PathVariable Long chatId,
+            @RequestParam(required = false) Long beforeId, @RequestParam(defaultValue = "50") int size) {
+        return ResponseEntity.ok(messageService.getHistoryWindow(chatId, CurrentUser.require(), beforeId, size));
+    }
+
+    @GetMapping("/chat/{chatId}/around/{messageId}")
+    public ResponseEntity<List<MessageDTO>> around(@PathVariable Long chatId, @PathVariable Long messageId,
+            @RequestParam(defaultValue = "50") int size) {
+        return ResponseEntity.ok(messageService.getAround(chatId, CurrentUser.require(), messageId, size));
     }
 
     @GetMapping("/chat/{chatId}/search")
@@ -165,8 +114,6 @@ public class MessageController {
         MessageValidationInterceptor.validateTextContent(content);
         content = MessageValidationInterceptor.sanitizeContent(content);
         MessageDTO message = messageService.editMessage(messageId, userId, content);
-        notifyMessageEventToMembers(message.getChatId(),
-                new WebSocketMessage(WebSocketMessage.MessageType.MESSAGE_EDITED, message));
         return ResponseEntity.ok(message);
     }
 
@@ -174,8 +121,6 @@ public class MessageController {
     public ResponseEntity<MessageDTO> recallMessage(@PathVariable Long messageId) {
         Long userId = CurrentUser.require();
         MessageDTO message = messageService.recallMessage(messageId, userId);
-        notifyMessageEventToMembers(message.getChatId(),
-                new WebSocketMessage(WebSocketMessage.MessageType.MESSAGE_RECALLED, message));
         return ResponseEntity.ok(message);
     }
 
@@ -185,13 +130,6 @@ public class MessageController {
             @RequestBody ReactionRequest request) {
         Long userId = CurrentUser.require();
         List<MessageReactionDTO> reactions = messageService.toggleReaction(messageId, userId, request.getEmoji());
-        MessageDTO message = messageService.getMessageForUser(messageId, userId);
-        notifyMessageEventToMembers(message.getChatId(),
-                new WebSocketMessage(WebSocketMessage.MessageType.MESSAGE_REACTION_UPDATED, Map.of(
-                        "messageId", messageId,
-                        "chatId", message.getChatId(),
-                        "reactions", reactions
-                )));
         return ResponseEntity.ok(reactions);
     }
 

@@ -2,7 +2,7 @@
   <!-- Prism pane: every companion conversation the user has, most recently
        spoken to first. Mirrors the AI session list so the two canvases read
        the same way. -->
-  <div class="flex flex-col h-full min-h-0">
+  <div class="role-list-pane flex flex-col h-full min-h-0">
     <div class="p-space-md flex flex-col gap-space-sm border-b border-outline-variant/20 shrink-0">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2 min-w-0">
@@ -549,6 +549,7 @@ const { t: localT } = useI18n({
 })
 const companionStore = useCompanionStore()
 const toggleList = inject('toggleList', () => {})
+const openRoleConversation = inject('openRoleConversation', () => {})
 const userStore = useUserStore()
 const settings = useSettingsStore()
 let alive = true
@@ -650,7 +651,10 @@ async function restoreRole(role) {
   try {
     // The store reopens and selects the conversation only after the POST succeeds.
     await companionStore.restoreConversation(userId, role.id)
-    if (stillCurrent(userId, epoch)) restoreDialogVisible.value = false
+    if (stillCurrent(userId, epoch)) {
+      restoreDialogVisible.value = false
+      openRoleConversation()
+    }
   } catch {
     if (stillCurrent(userId, epoch)) ElMessage.error(localT('restoreFailed'))
   } finally {
@@ -665,8 +669,10 @@ onMounted(async () => {
 
 async function selectRole(role) {
   const userId = userStore.currentUser?.id
-  if (!userId || role.id === companionStore.activeRoleId) return
-  await companionStore.setActiveRole(userId, role.id)
+  const epoch = companionStore.ownerEpoch
+  if (!userId) return
+  if (role.id !== companionStore.activeRoleId) await companionStore.setActiveRole(userId, role.id)
+  if (stillCurrent(userId, epoch) && role.id === companionStore.activeRoleId) openRoleConversation()
 }
 
 // The shared helper is also exercised by deferred-response regression tests.
@@ -675,7 +681,10 @@ const inviteFlow = useTavernInvite({
   store: companionStore,
   getUserId: () => userStore.currentUser?.id,
   getSceneKey: () => readSceneKey(companionStore.activeRoleId),
-  onSuccess: () => ElMessage.success(localT('inviteSucceeded')),
+  onSuccess: () => {
+    openRoleConversation()
+    ElMessage.success(localT('inviteSucceeded'))
+  },
   onUnknown: () => ElMessage.warning(localT('inviteUnknown')),
   onError: error => {
     const status = Number(error?.response?.status)
@@ -884,5 +893,34 @@ async function adopt(role) {
 
 .role-scroll::-webkit-scrollbar-thumb:hover {
   background: #8e9192;
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .role-list-pane > .p-space-md {
+    max-height: 50%;
+    overflow-y: auto;
+  }
+
+  .role-list-pane > .p-space-md button {
+    min-height: 44px;
+  }
+
+  .role-search {
+    font-size: 16px;
+  }
+
+  .blade-collapse-btn {
+    display: none;
+  }
+
+  .role-row-main,
+  .role-adopt-btn {
+    min-height: 44px;
+  }
+
+  .role-adopt-btn {
+    width: 44px;
+    opacity: 1;
+  }
 }
 </style>

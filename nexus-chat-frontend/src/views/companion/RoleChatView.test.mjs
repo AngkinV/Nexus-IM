@@ -224,12 +224,15 @@ test('an upload response with a legacy public portrait cannot update the role',a
 })
 test('deleting an assigned upload clears the binding and releases its thumbnail without a replacement',async t=>{
   t.mock.method(globalThis,'fetch',async()=>portraitResponse())
+  const imageReady=Promise.withResolvers(),createObjectURL=URL.createObjectURL.bind(URL)
+  t.mock.method(URL,'createObjectURL',blob=>{const url=createObjectURL(blob);imageReady.resolve();return url})
   const revoke=t.mock.method(URL,'revokeObjectURL'),library=[{id:'00000000-0000-0000-0000-000000000001',fileName:'uploaded.png',fileUrl:privatePortrait,owned:true}],removed=[]
   const fixture=await mount(Settings,'zh',host=>{
     host.companion.roles[0].portraitUrl=privatePortrait
     host.api.getSettingPortraits=async()=>({data:library})
     host.api.deleteSettingPortrait=async(id,ctx)=>{removed.push([id,ctx.owner]);library.splice(0)}
   })
+  await imageReady.promise;await nextTick()
   const url=all(root).find(n=>n.props.class==='role-row-thumb').props.src
   assert.match(url,/^blob:/)
   await all(root).find(n=>n.type==='button'&&n.props.class==='role-row-remove').props.onClick({stopPropagation(){}});await tick()

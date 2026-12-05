@@ -32,17 +32,23 @@ class LoginThrottleTest {
         user.setId(7L);
         user.setUsername("synthetic");
         user.setPasswordHash("hash");
-        when(users.findByUsernameOrEmail(anyString(), anyString())).thenReturn(Optional.empty());
-        when(users.findByUsernameOrEmail("synthetic", "synthetic")).thenReturn(Optional.of(user));
-        when(users.findByUsernameOrEmail("synthetic@example.test", "synthetic@example.test")).thenReturn(Optional.of(user));
+        when(users.findIdForLogin(anyString())).thenReturn(Optional.empty());
+        when(users.findIdForLogin("synthetic")).thenReturn(Optional.of(7L));
+        when(users.findIdForLogin("synthetic@example.test")).thenReturn(Optional.of(7L));
+        when(users.findForSecurityUpdate(7L)).thenReturn(Optional.of(user));
         when(passwords.matches("right", "hash")).thenReturn(true);
-        return new AuthService(users, passwords, mock(JwtTokenProvider.class), mock(VerificationCodeService.class), security,
+        JwtTokenProvider jwt = mock(JwtTokenProvider.class);
+        when(security.recordSuccessfulLogin(7L, "ip", "agent")).thenReturn("synthetic-sid-7");
+        when(jwt.generateToken(7L, "synthetic", "synthetic-sid-7")).thenReturn("synthetic-jwt-7");
+        return new AuthService(users, passwords, jwt, mock(VerificationCodeService.class), security,
                 mock(FileAccessService.class), new RegistrationPolicy(mock(InviteCodeRepository.class), false, true), throttle);
     }
 
     String login(AuthService service, String name, String password) {
         try {
-            service.login(new LoginRequest(name, password), "ip", "agent");
+            var response = service.login(new LoginRequest(name, password), "ip", "agent");
+            assertEquals(7L, response.getUserId());
+            assertEquals("synthetic-jwt-7", response.getToken());
             return "ok";
         } catch (BusinessException refused) {
             return refused.getMessage();

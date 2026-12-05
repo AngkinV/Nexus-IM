@@ -60,16 +60,25 @@ async def _seed_doc(tmp_path: Path, kb_id: str, doc_id: str, text: str, *, user_
     fp = tmp_path / f"{doc_id}.txt"
     fp.write_text(text, encoding="utf-8")
     await ing.ingest_document(
+        provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+        embedding_model="synthetic-embedding",
         kb_id=kb_id, doc_id=doc_id, file_path=str(fp), file_type="txt",
         file_name=f"{doc_id}.txt", user_id=user_id,
         chunk_size=128, chunk_overlap=16,
     )
 
 
+async def _retrieve(kb_id, query, *, active_doc_ids, user_id=1, **kwargs):
+    return await knowledge_rag.retrieve(
+        kb_id, query, user_id=user_id, active_doc_ids=active_doc_ids,
+        provider={"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"},
+        embedding_model="synthetic-embedding", **kwargs)
+
+
 async def test_retrieve_returns_chunks_for_seeded_kb(tmp_path: Path):
     await _seed_doc(tmp_path, "kb_alpha", "doc1", "项目报价单和合同条款 " * 30)
 
-    pairs = await knowledge_rag.retrieve("kb_alpha", "报价单")
+    pairs = await _retrieve("kb_alpha", "报价单", active_doc_ids=["doc1"])
     assert len(pairs) >= 1
     doc, score = pairs[0]
     assert "报价单" in doc.page_content
@@ -81,7 +90,7 @@ async def test_retrieve_isolates_kbs(tmp_path: Path):
     await _seed_doc(tmp_path, "kb_a", "doc_a", "alice 私人合同 " * 30, user_id=1)
     await _seed_doc(tmp_path, "kb_b", "doc_b", "bob 私人合同 " * 30, user_id=2)
 
-    a_pairs = await knowledge_rag.retrieve("kb_a", "私人合同")
+    a_pairs = await _retrieve("kb_a", "私人合同", active_doc_ids=["doc_a"])
     assert all(d.metadata["kbId"] == "kb_a" for d, _ in a_pairs)
     assert all("bob" not in d.page_content for d, _ in a_pairs)
 
@@ -92,14 +101,14 @@ async def test_retrieve_with_user_filter_blocks_other_user(tmp_path: Path):
     # tenant. The userId filter must hold.
     await _seed_doc(tmp_path, "kb_shared", "doc_x", "secret content " * 30, user_id=1)
 
-    pairs = await knowledge_rag.retrieve("kb_shared", "secret", user_id=999)
+    pairs = await _retrieve("kb_shared", "secret", user_id=999, active_doc_ids=["doc_x"])
     assert pairs == []
 
 
 async def test_empty_query_returns_empty(tmp_path: Path):
     await _seed_doc(tmp_path, "kb_z", "doc_z", "anything goes here " * 20)
-    assert await knowledge_rag.retrieve("kb_z", "") == []
-    assert await knowledge_rag.retrieve("kb_z", "   ") == []
+    assert await _retrieve("kb_z", "", active_doc_ids=["doc_z"]) == []
+    assert await _retrieve("kb_z", "   ", active_doc_ids=["doc_z"]) == []
 
 
 async def test_disabled_flag_returns_empty(tmp_path: Path, monkeypatch):
@@ -107,14 +116,16 @@ async def test_disabled_flag_returns_empty(tmp_path: Path, monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "knowledge_rag_enabled", False)
 
-    assert await knowledge_rag.retrieve("kb_e", "hello") == []
+    with pytest.raises(knowledge_rag.KnowledgeRetrievalError) as unavailable:
+        await _retrieve("kb_e", "hello", active_doc_ids=["doc_e"])
+    assert unavailable.value.status == "disabled"
 
 
 async def test_top_k_caps_results(tmp_path: Path):
     for i in range(6):
         await _seed_doc(tmp_path, "kb_k", f"doc_{i}", f"content {i} " * 30)
 
-    pairs = await knowledge_rag.retrieve("kb_k", "content", top_k=2)
+    pairs = await _retrieve("kb_k", "content", top_k=2, active_doc_ids=[f"doc_{i}" for i in range(6)])
     assert len(pairs) <= 2
 
 
@@ -122,7 +133,9 @@ async def test_no_embedder_returns_empty(tmp_path: Path, monkeypatch):
     await _seed_doc(tmp_path, "kb_x", "doc_x", "content " * 20)
     monkeypatch.setattr(knowledge_rag, "get_embeddings", lambda **kw: None)
 
-    assert await knowledge_rag.retrieve("kb_x", "content") == []
+    with pytest.raises(knowledge_rag.KnowledgeRetrievalError) as unavailable:
+        await _retrieve("kb_x", "content", active_doc_ids=["doc_x"])
+    assert unavailable.value.status == "unconfigured"
 
 
 # --------------- qa.build_kb_context ---------------

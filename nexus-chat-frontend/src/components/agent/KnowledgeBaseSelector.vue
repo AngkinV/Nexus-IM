@@ -161,4 +161,17 @@ function onSelect(command) {
   font-size: 16px;
   margin-right: 6px;
 }
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .kb-switcher {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  .kb-row {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+}
 </style>

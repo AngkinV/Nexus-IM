@@ -114,23 +114,29 @@ def _isolate_pending_writes():
 
 
 async def test_kb_retrieve_called_with_kb_id_query_and_user_id(monkeypatch):
+    from app import routes
+    from app.schemas import KnowledgeQueryRequest, KnowledgeResult
     seen: dict = {}
 
     async def _fake_kb_retrieve(*, kb_id, query, user_id=None, provider=None, **kw):
-        seen["kb_id"] = kb_id
-        seen["query"] = query
-        seen["user_id"] = user_id
+        seen.update(kb_id=kb_id, query=query, user_id=user_id, provider=provider, **kw)
         return []
 
     monkeypatch.setattr(knowledge_rag, "retrieve", _fake_kb_retrieve)
-
+    embedding = {"apiKey": "synthetic-account-embedding", "baseUrl": "https://embedding.invalid/v1"}
+    # The dedicated production query entry owns retrieval, not chat preparation.
+    query_result = await routes.knowledge_query(KnowledgeQueryRequest(
+        kbId="kb_legal", query="违约条款", userId=7,
+        embeddingModel="synthetic-embedding", activeDocIds=["doc_legal"]),
+        ctx={"actorUserId": 7, "provider": embedding})
+    assert seen == {"kb_id": "kb_legal", "query": "违约条款", "user_id": 7,
+                    "provider": embedding, "embedding_model": "synthetic-embedding",
+                    "active_doc_ids": ["doc_legal"], "top_k": 4}
     req = _req(text="违约条款", linked_kb_id="kb_legal")
-    events = [e async for e in orchestrator.run_agent(req)]
-
-    assert seen.get("kb_id") == "kb_legal"
-    assert seen.get("query") == "违约条款"
-    assert seen.get("user_id") == 7
-    assert any(e.name == "done" for e in events)
+    req.input.knowledgeResult = KnowledgeResult.model_validate(query_result.model_dump())
+    response = await routes.invoke(req, ctx={"actorUserId": 7, "traceId": req.traceId})
+    assert response.result.finishReason == "stop"
+    assert query_result.status == "ready-empty"
 
 
 async def test_kb_retrieve_skipped_when_linkedKbId_absent(monkeypatch):
@@ -150,15 +156,16 @@ async def test_kb_retrieve_skipped_when_linkedKbId_absent(monkeypatch):
 
 
 async def test_kb_retrieve_failure_degrades_silently(monkeypatch):
-    async def _broken_retrieve(*a, **kw):
-        raise RuntimeError("chroma kb collection broken")
-
-    monkeypatch.setattr(knowledge_rag, "retrieve", _broken_retrieve)
-
-    events = [e async for e in orchestrator.run_agent(_req(linked_kb_id="kb_x"))]
+    from app.schemas import KnowledgeResult
+    req = _req(linked_kb_id="kb_x")
+    req.input.knowledgeResult = KnowledgeResult(status="failed")
+    events = [e async for e in orchestrator.run_agent(req)]
     names = [e.name for e in events]
     assert "done" in names
     assert "__final__" in names
+    stage = next(e.data for e in events if e.name == "stage" and e.data.get("phase") == "knowledge")
+    assert stage["status"] == "error" and stage["retrievalStatus"] == "failed"
+    assert stage["chunks"] is None
 
 
 async def test_kb_rag_disabled_flag_short_circuits(monkeypatch):
@@ -179,18 +186,23 @@ async def test_kb_rag_disabled_flag_short_circuits(monkeypatch):
 
 
 async def test_kb_chunks_reach_the_prompt(monkeypatch):
-    """Mirror of test_orchestrator_rag.test_recalled_chunks_reach_the_prompt:
-    when kb_retrieve returns content, build_messages must accept it without
-    raising. The actual prompt formatting is unit-tested in test_prompts."""
-    from langchain_core.documents import Document
+    from app.schemas import KnowledgeResult
+    seen = {}
+    build = orchestrator.build_messages
 
-    async def _kb_retrieve(*, kb_id, query, **kw):
-        return [
-            (Document(page_content="违约金不超过合同总额 20%", metadata={"fileName": "contract.pdf", "chunkIndex": 3}), 0.91),
-        ]
+    def capture(*args, **kwargs):
+        seen["kb_context"] = kwargs["kb_context"]
+        return build(*args, **kwargs)
 
-    monkeypatch.setattr(knowledge_rag, "retrieve", _kb_retrieve)
-
-    events = [e async for e in orchestrator.run_agent(_req(linked_kb_id="kb_legal"))]
+    monkeypatch.setattr(orchestrator, "build_messages", capture)
+    req = _req(linked_kb_id="kb_legal")
+    req.input.knowledgeResult = KnowledgeResult(status="ready-hits", chunks=[{
+        "text": "违约金不超过合同总额 20%", "score": 0.91,
+        "metadata": {"fileName": "contract.pdf", "chunkIndex": 3, "docId": "doc_legal"}}])
+    events = [e async for e in orchestrator.run_agent(req)]
     names = [e.name for e in events]
     assert "meta" in names and "done" in names and "__final__" in names
+    assert "违约金不超过合同总额 20%" in seen["kb_context"]
+    assert "contract.pdf#3" in seen["kb_context"]
+    stage = next(e.data for e in events if e.name == "stage" and e.data.get("phase") == "knowledge")
+    assert stage["retrievalStatus"] == "ready-hits" and stage["chunks"] == 1

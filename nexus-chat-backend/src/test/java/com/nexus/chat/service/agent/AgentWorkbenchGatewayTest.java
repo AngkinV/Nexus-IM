@@ -104,6 +104,52 @@ class AgentWorkbenchGatewayTest {
     }
 
     @Test
+    void linkedKnowledgeUsesDedicatedQueryAndSerializesAuthoritativeResultAtInvokeEntry() throws Exception {
+        var knowledge = mock(KnowledgeGatewayService.class);
+        ReflectionTestUtils.setField(gateway, "knowledgeGateway", knowledge);
+        var request = mapper.readValue("""
+                {"operationType":"ASSISTANT_CHAT","input":"contract terms","runId":"run_kb_wire01",
+                 "options":{"maxOutputTokens":8192}}
+                """, SessionChatRequest.class);
+        com.nexus.chat.agent.AgentScopeWireFixture.bind(request, 7L, "as_test");
+        request.setLinkedKbId("kb_legal");
+        var result = new KnowledgeGatewayService.QueryResponse();
+        result.setKbId("kb_legal");
+        result.setQuery("contract terms");
+        result.setStatus("ready-hits");
+        var chunk = new KnowledgeGatewayService.Chunk();
+        chunk.setChunkId("chunk_legal");
+        chunk.setText("account-owned evidence");
+        chunk.setScore(0.91);
+        chunk.setMetadata(Map.of("kbId", "kb_legal", "docId", "doc_ready", "userId", 7L));
+        result.setChunks(List.of(chunk));
+        when(knowledge.query(eq(7L), any())).thenAnswer(inv -> {
+            KnowledgeGatewayService.QueryRequest query = inv.getArgument(1);
+            assertEquals("kb_legal", query.getKbId());
+            assertEquals("contract terms", query.getQuery());
+            assertEquals(4, query.getTopK());
+            assertNull(query.getEmbeddingCredentialId(), "account credential is resolved by the dedicated gateway");
+            return result;
+        });
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertEquals("kb_legal", body.at("/session/linkedKbId").asText());
+            // Compare JSON after the same byte serialization boundary as the HTTP body.
+            // valueToTree retains LongNode for metadata.userId; readTree uses IntNode for 7.
+            assertEquals(mapper.readTree(mapper.writeValueAsBytes(result)), body.at("/input/knowledgeResult"));
+            assertTrue(body.at("/input/knowledgeResult/chunks/0/metadata/userId").isIntegralNumber());
+            assertEquals(7L, body.at("/input/knowledgeResult/chunks/0/metadata/userId").longValue());
+            assertTrue(body.at("/input/knowledgeResult/chunks/0/score").isFloatingPointNumber());
+            assertEquals(0.91, body.at("/input/knowledgeResult/chunks/0/score").doubleValue());
+            assertEquals(8192, body.at("/options/maxOutputTokens").asInt());
+            assertFalse(body.at("/input/knowledgeResult").has("apiKey"));
+        }).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        gateway.invokeNonStream(7L, "alice", "trace_kb", "as_test", request);
+        verify(knowledge).query(eq(7L), any());
+        python.verify();
+    }
+
+    @Test
     void parsesOnlyCompletePublicFramesWithoutChangingOrBufferingTheWire() throws Exception {
         var forwarded = new ByteArrayOutputStream();
         var events = new ArrayList<Map<String, Object>>();

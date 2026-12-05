@@ -55,6 +55,94 @@ class CompanionModelServiceTest {
         user.setContent("你好。");
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void projectedPayloadIsPassedUnchangedToTheGateway(boolean streaming) {
+        user.setId(11L);
+        var assistant = new CompanionMessage();
+        assistant.setId(12L); assistant.setSenderType(CompanionMessage.SenderType.role);
+        assistant.setContent("合成角色猜测，不是用户事实");
+        var fallback = new CompanionMessage();
+        fallback.setId(13L); fallback.setSenderType(CompanionMessage.SenderType.role);
+        fallback.setContent("兜底反例"); fallback.setFallback(true);
+        var empty = new CompanionMessage();
+        empty.setId(14L); empty.setSenderType(CompanionMessage.SenderType.role); empty.setContent(" ");
+        var ctx = context();
+        var projection = CompanionPromptBuilder.project(ctx, List.of(user, assistant, fallback, empty));
+        assertEquals(List.of(11L, 12L), projection.rawMessageIds());
+        assertEquals("assistant", projection.messages().get(2).get("role"));
+        // Mutating original entities cannot silently change the payload/provenance snapshot.
+        user.setContent("装配之后的交错修改"); assistant.setFallback(true);
+        when(gateway.complete(eq(OWNER), any(), same(projection.messages()), anyDouble(), anyInt(), anyInt()))
+                .thenReturn(envelope("嗯。"));
+        when(gateway.stream(eq(OWNER), any(), same(projection.messages()), anyDouble(), anyInt(), anyInt(), any()))
+                .thenReturn(envelope("嗯。"));
+        var reply = streaming ? service.streamProjectedReply(ctx, projection, binding, credential, piece -> {})
+                : service.generateProjectedReply(ctx, projection, binding, credential);
+        assertTrue(reply.success());
+        assertEquals("你好。", projection.messages().get(1).get("content"));
+        if (streaming) verify(gateway).stream(eq(OWNER), any(), same(projection.messages()), anyDouble(), anyInt(), anyInt(), any());
+        else verify(gateway).complete(eq(OWNER), any(), same(projection.messages()), anyDouble(), anyInt(), anyInt());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void budgetFittingFreezesExactlyTheRowsAndIdsSentToEitherTransport(boolean streaming) {
+        var oldUser = new CompanionMessage();
+        oldUser.setId(11L); oldUser.setSenderType(CompanionMessage.SenderType.user); oldUser.setContent("旧".repeat(10000));
+        var oldRole = new CompanionMessage();
+        oldRole.setId(12L); oldRole.setSenderType(CompanionMessage.SenderType.role); oldRole.setContent("旧角色回复");
+        var transientUser = new CompanionMessage();
+        transientUser.setSenderType(CompanionMessage.SenderType.user); transientUser.setContent("尚无持久ID");
+        var transientReply = new CompanionMessage();
+        transientReply.setId(13L); transientReply.setSenderType(CompanionMessage.SenderType.role); transientReply.setContent("中间回复");
+        var fallback = new CompanionMessage();
+        fallback.setId(14L); fallback.setSenderType(CompanionMessage.SenderType.role); fallback.setContent("不应装配"); fallback.setFallback(true);
+        user.setId(15L);
+        var ctx = context();
+        var history = List.of(oldUser, oldRole, transientUser, transientReply, fallback, user);
+        var unfitted = CompanionPromptBuilder.project(ctx, history);
+        long input = CompanionPromptBuilder.estimatedInputTokens(CompanionPromptBuilder.project(ctx, List.of(user)).messages());
+        binding.setContextHorizon(Math.toIntExact(input + binding.getMaxOutputTokens()));
+        var fitted = CompanionPromptBuilder.project(ctx, history, CompanionModelService.inputBudget(binding));
+        assertEquals(List.of(15L), fitted.rawMessageIds());
+        assertEquals(2, fitted.messages().size());
+        assertEquals(Map.of("role", "user", "content", "你好。"), fitted.messages().get(1));
+        assertEquals(List.of(11L, 12L, 13L, 15L), unfitted.rawMessageIds());
+        assertEquals(6, unfitted.messages().size());
+        assertEquals("旧".repeat(10000), oldUser.getContent());
+        assertThrows(UnsupportedOperationException.class, () -> fitted.messages().remove(1));
+        assertThrows(UnsupportedOperationException.class, () -> fitted.rawMessageIds().clear());
+        when(gateway.complete(eq(OWNER), any(), same(fitted.messages()), anyDouble(), anyInt(), anyInt())).thenReturn(envelope("预算内"));
+        when(gateway.stream(eq(OWNER), any(), same(fitted.messages()), anyDouble(), anyInt(), anyInt(), any())).thenReturn(envelope("预算内"));
+        var result = streaming ? service.streamProjectedReply(ctx, fitted, binding, credential, piece -> {})
+                : service.generateProjectedReply(ctx, fitted, binding, credential);
+        assertTrue(result.success());
+        if (streaming) verify(gateway).stream(eq(OWNER), any(), same(fitted.messages()), anyDouble(), anyInt(), anyInt(), any());
+        else verify(gateway).complete(eq(OWNER), any(), same(fitted.messages()), anyDouble(), anyInt(), anyInt());
+        reset(gateway);
+        when(gateway.complete(eq(OWNER), any(), eq(fitted.messages()), anyDouble(), anyInt(), anyInt())).thenReturn(envelope("预算内"));
+        when(gateway.stream(eq(OWNER), any(), eq(fitted.messages()), anyDouble(), anyInt(), anyInt(), any())).thenReturn(envelope("预算内"));
+        var direct = streaming ? service.streamReply(ctx, history, binding, credential, piece -> {})
+                : service.generateReply(ctx, history, binding, credential);
+        assertTrue(direct.success(), "direct entry must fit history before making its projection");
+        if (streaming) verify(gateway).stream(eq(OWNER), any(), eq(fitted.messages()), anyDouble(), anyInt(), anyInt(), any());
+        else verify(gateway).complete(eq(OWNER), any(), eq(fitted.messages()), anyDouble(), anyInt(), anyInt());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void anOversizedFrozenProjectionIsRejectedRatherThanSilentlyChangingItsReceipt(boolean streaming) {
+        user.setId(11L); user.setContent("不能省略的当前输入".repeat(10000));
+        var ctx = context();
+        var projection = CompanionPromptBuilder.project(ctx, List.of(user));
+        binding.setContextHorizon(32000); binding.setMaxOutputTokens(Integer.MAX_VALUE);
+        var result = streaming ? service.streamProjectedReply(ctx, projection, binding, credential, piece -> fail("zero deltas on refusal"))
+                : service.generateProjectedReply(ctx, projection, binding, credential);
+        assertFalse(result.success());
+        assertEquals("CONTEXT_LENGTH", result.error().path("code").asText());
+        assertEquals(List.of(11L), projection.rawMessageIds());
+        assertEquals(user.getContent(), projection.messages().get(1).get("content"));
+        verifyNoInteractions(gateway);
+    }
+
     @Test void blockingReplyUsesCredentialOwnerStoredChannelRolePromptAndSampling() {
         when(gateway.complete(eq(OWNER), eq(cfg("role-model")), argThat(messages ->
                 messages.size() == 2 && messages.get(0).get("content").contains("你是旅人")

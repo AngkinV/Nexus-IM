@@ -66,6 +66,25 @@ public class KnowledgeDocument {
     @Column(name = "error_message", length = 500)
     private String errorMessage;
 
+    @Column(name = "source_cleanup_status", length = 500)
+    private String sourceCleanupStatus;
+
+    @Column(name = "vector_cleanup_status", length = 100)
+    private String vectorCleanupStatus;
+
+    /** Durable dispatch intent; only written sources are eligible. */
+    @Column(name = "ingestion_attempt", nullable = false)
+    private int ingestionAttempt;
+
+    @Column(name = "ingestion_token", length = 36)
+    private String ingestionToken;
+
+    @Column(name = "ingestion_deadline")
+    private LocalDateTime ingestionDeadline;
+
+    @Column(name = "ingestion_retry_at")
+    private LocalDateTime ingestionRetryAt;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -75,6 +94,7 @@ public class KnowledgeDocument {
     private LocalDateTime updatedAt;
 
     public enum IngestionStatus {
+        DELETING,
         PENDING,
         PROCESSING,
         READY,

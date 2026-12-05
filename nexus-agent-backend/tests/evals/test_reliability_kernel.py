@@ -1031,7 +1031,12 @@ async def test_a_result_read_under_one_authorization_is_not_reused_under_another
 async def test_analysts_that_answered_under_one_authorization_answer_again_under_another(monkeypatch):
     turns = [analyst("a"), analyst("b"), analyst("c"), [{"finish": "timeout"}],
              analyst("a2"), analyst("b2"), analyst("c2"), [{"text": "合并"}, {"finish": "stop"}]]
-    rig = install(collab_case(turns), monkeypatch)
+    limits_type = orchestrator.BudgetLimits
+    monkeypatch.setattr(orchestrator, "BudgetLimits", lambda: limits_type(max_model_calls=8))
+    # install() supplies the fixture's ordinary six-call default; override it afterwards.
+    # Two complete four-call passes must fit the same durable, cumulative budget.
+    rig = install(chat_case(turns, options={"collaborationEnabled": True, "maxIterations": 8}), monkeypatch)
+    monkeypatch.setattr(get_settings(), "max_iterations", 8)
     scope = {"key": "scope-1"}
     monkeypatch.setattr(orchestrator, "authorization_binding", lambda request: scope["key"])
     failed = await rig.run()

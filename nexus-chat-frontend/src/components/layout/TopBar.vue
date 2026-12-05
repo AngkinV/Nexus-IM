@@ -10,7 +10,7 @@
            outright made the breadcrumb jump 36px left on the first frame. -->
       <Transition name="quick-expand">
         <button
-          v-if="navCollapsed || (listCollapsed && !isMobile)"
+          v-if="!isMobile && (navCollapsed || listCollapsed)"
           class="no-drag quick-expand-btn"
           type="button"
           :title="navCollapsed ? $t('rail.expand') : $t('rail.collapse')"
@@ -19,8 +19,19 @@
           <span class="material-symbols-outlined text-[18px]">{{ navCollapsed ? 'dock_to_right' : 'dock_to_left' }}</span>
         </button>
       </Transition>
-      <span class="text-on-surface-variant/60 shrink-0">{{ $t('topBar.workspace') }}</span>
-      <span class="material-symbols-outlined text-[14px] text-on-surface-variant/40 shrink-0">chevron_right</span>
+      <el-button
+        v-if="isMobile && mobileMiddleVisible"
+        text
+        circle
+        class="mobile-list-back no-drag"
+        :aria-label="$t('common.back')"
+        :title="$t('common.back')"
+        @click="returnToMobileList"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
+      </el-button>
+      <span class="workspace-prefix text-on-surface-variant/60 shrink-0">{{ $t('topBar.workspace') }}</span>
+      <span class="workspace-prefix material-symbols-outlined text-[14px] text-on-surface-variant/40 shrink-0">chevron_right</span>
       <span class="text-primary font-medium tracking-tight truncate">{{ title }}</span>
 
       <!-- Live view-mode pill: both collapse states at a glance. -->
@@ -30,10 +41,10 @@
       </div>
     </div>
 
-    <div class="flex items-center gap-space-sm no-drag shrink-0">
+    <div class="top-actions flex items-center gap-space-sm no-drag shrink-0">
       <!-- Status pill: monospace, dot + label, exactly like the export. -->
       <div
-        class="flex items-center gap-space-xs px-2 py-1 rounded bg-surface-container-low border border-outline-variant/30 text-on-surface-variant font-code text-code"
+        class="workspace-status flex items-center gap-space-xs px-2 py-1 rounded bg-surface-container-low border border-outline-variant/30 text-on-surface-variant font-code text-code"
       >
         <span class="w-1.5 h-1.5 rounded-full bg-primary inline-block"></span>
         <span>{{ status }}</span>
@@ -66,7 +77,7 @@
 
       <button
         v-else
-        class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
+        class="top-search w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
         type="button"
         :title="$t('topBar.search')"
         @click="emit('open-command')"
@@ -83,9 +94,24 @@
         <span class="material-symbols-outlined text-[18px]">tune</span>
       </button>
 
-      <div
-        class="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0 overflow-hidden cursor-pointer"
+      <el-button
+        v-if="isMobile"
+        text
+        circle
+        class="mobile-settings"
+        :title="$t('nav.settings')"
+        :aria-label="$t('nav.settings')"
+        @click="$router.push('/settings')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">settings</span>
+      </el-button>
+
+      <el-button
+        text
+        circle
+        class="top-profile w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0 overflow-hidden cursor-pointer"
         :title="displayName"
+        :aria-label="displayName"
         @click="$router.push('/profile')"
       >
         <img
@@ -95,7 +121,7 @@
           alt=""
         />
         <span v-else class="material-symbols-outlined text-on-primary text-[18px]">person</span>
-      </div>
+      </el-button>
 
       <!-- Frameless-window controls (Windows/Linux only; macOS keeps its traffic lights). -->
       <div v-if="isElectron && !isMac" class="win-controls no-drag">
@@ -138,6 +164,8 @@ const navCollapsed = inject('navCollapsed', ref(false))
 const toggleNav = inject('toggleNav', () => {})
 const listCollapsed = inject('listCollapsed', ref(false))
 const isMobile = inject('isMobile', ref(false))
+const mobileMiddleVisible = inject('mobileMiddleVisible', ref(false))
+const returnToMobileList = inject('returnToMobileList', () => {})
 const toggleCinematic = inject('toggleCinematic', () => {})
 
 // Mirrors the design's viewModeBadge: which panes are currently folded away.
@@ -332,5 +360,52 @@ const status = computed(() => {
 .window-ctrl-btn.close:hover {
   background: #b3261e;
   color: #ffffff;
+}
+
+.top-profile.el-button.is-text {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-left: 0;
+  background: var(--tg-primary);
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .top-bar {
+    padding: 0 8px;
+    gap: 8px;
+  }
+
+  .workspace-prefix,
+  .workspace-status,
+  .view-mode-pill,
+  .cinematic-btn,
+  .top-search {
+    display: none;
+  }
+
+  .top-actions {
+    gap: 4px;
+  }
+
+  .top-actions > button,
+  .mobile-list-back {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    margin: 0;
+    flex-shrink: 0;
+  }
+
+  .top-profile.el-button.is-text {
+    width: 44px;
+    height: 44px;
+  }
+
+  .top-profile img {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+  }
 }
 </style>

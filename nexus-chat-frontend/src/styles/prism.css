@@ -1002,3 +1002,121 @@ button.tg-button:hover {
   color: #ffffff;
 }
 .el-tag.el-tag--danger { color: #ffb4ab; }
+
+/* Teleported surfaces share the root viewport; the main shell owns its own insets. */
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
+  .el-overlay-dialog,
+  .el-overlay-message-box {
+    height: var(--app-height);
+    bottom: auto;
+  }
+
+  .el-dialog {
+    max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    max-height: calc(var(--app-height) - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    margin: calc(12px + env(safe-area-inset-top, 0px)) auto calc(12px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .el-dialog__header {
+    flex: none;
+    min-height: 44px;
+    padding-right: 44px;
+  }
+
+  .el-dialog__headerbtn {
+    top: 0;
+    right: 0;
+    width: 44px;
+    height: 44px;
+  }
+
+  .el-dialog.nexus-dialog .el-dialog__header {
+    padding-right: 44px;
+  }
+
+  .el-dialog__body {
+    flex: 1;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .el-dialog__footer,
+  .el-dialog__footer .dialog-footer {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .el-dialog__footer .el-button + .el-button {
+    margin-left: 0;
+  }
+
+  .el-message-box {
+    max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    max-height: calc(var(--app-height) - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+  }
+
+  .el-message-box__headerbtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .el-drawer {
+    max-width: 100%;
+    max-height: var(--app-height);
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .el-drawer__header {
+    flex: none;
+    min-width: 0;
+  }
+
+  .el-drawer__body {
+    min-height: 0;
+    overscroll-behavior: contain;
+  }
+
+  .el-drawer__close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .el-popper {
+    max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  }
+
+  .el-select-dropdown__wrap {
+    max-height: min(274px, calc(var(--app-height) - 140px));
+  }
+
+  .el-dropdown-menu__item,
+  .el-select-dropdown__item,
+  .el-dialog .el-button,
+  .el-message-box .el-button {
+    min-height: 44px;
+  }
+
+  .el-dialog .el-input__inner,
+  .el-dialog .el-textarea__inner,
+  .el-drawer .el-input__inner,
+  .el-drawer .el-textarea__inner,
+  .el-popper .el-input__inner {
+    font-size: 16px;
+  }
+
+  .el-dialog .el-input__wrapper,
+  .el-dialog .el-select__wrapper,
+  .el-drawer .el-input__wrapper,
+  .el-drawer .el-select__wrapper {
+    min-height: 44px;
+  }
+}

@@ -64,17 +64,30 @@ def _isolate(tmp_path: Path, monkeypatch):
     emb_mod.reset_cache()
 
 
-def _signed_headers(body: bytes, *, actor_user_id: int = 1, trace_id: str = "tr_route_test") -> dict:
+def _signed_headers(body: bytes, *, actor_user_id: int = 1, trace_id: str = "tr_route_test",
+                    embedding: bool = True) -> dict:
     timestamp = str(int(time.time() * 1000))
     nonce = uuid.uuid4().hex
     body_hash = hashlib.sha256(body).hexdigest()
     sig_input = f"{timestamp}.{nonce}.{body_hash}"
+    model_headers = {}
+    if embedding:
+        import base64
+        model_headers = {
+            "X-Model-Provider": "openai",
+            "X-Model-Base-URL": "https://embedding.invalid/v1",
+            "X-Model-Name": "synthetic-embedding",
+            "X-Model-Api-Key": base64.b64encode(b"synthetic-account-embedding").decode(),
+        }
+        blob = "|".join(model_headers.values())
+        sig_input += "." + hashlib.sha256(blob.encode()).hexdigest()
     signature = hmac.new(
         SIGNING_SECRET.encode("utf-8"),
         sig_input.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
     return {
+        **model_headers,
         "X-Internal-Service": "nexus-chat-backend",
         "X-Internal-Timestamp": timestamp,
         "X-Internal-Nonce": nonce,
@@ -87,8 +100,13 @@ def _signed_headers(body: bytes, *, actor_user_id: int = 1, trace_id: str = "tr_
 
 def _post(client: TestClient, url: str, json_body: dict, **header_kwargs):
     import json as _json
+    json_body = dict(json_body)
+    if url != "/v1/knowledge/delete":
+        json_body.setdefault("userId", header_kwargs.get("actor_user_id", 1))
+        json_body.setdefault("embeddingModel", "synthetic-embedding")
     body = _json.dumps(json_body).encode("utf-8")
-    return client.post(url, content=body, headers=_signed_headers(body, **header_kwargs))
+    return client.post(url, content=body, headers=_signed_headers(
+        body, embedding=url != "/v1/knowledge/delete", **header_kwargs))
 
 
 # -------------- /v1/knowledge/ingest --------------
@@ -159,7 +177,7 @@ def test_query_route_returns_chunks_for_seeded_kb(tmp_path: Path):
         assert ing_resp.status_code == 200
 
         q_resp = _post(client, "/v1/knowledge/query", {
-            "kbId": "kb_q1", "query": "报价单", "topK": 3,
+            "kbId": "kb_q1", "query": "报价单", "topK": 3, "activeDocIds": ["doc_q1"],
         })
     assert q_resp.status_code == 200
     body = q_resp.json()
@@ -173,7 +191,7 @@ def test_query_route_returns_chunks_for_seeded_kb(tmp_path: Path):
 def test_query_route_empty_query_returns_empty_chunks():
     with TestClient(app) as client:
         resp = _post(client, "/v1/knowledge/query", {
-            "kbId": "kb_any", "query": "", "topK": 3,
+            "kbId": "kb_any", "query": "", "topK": 3, "activeDocIds": [],
         })
     assert resp.status_code == 200
     assert resp.json()["chunks"] == []
@@ -184,16 +202,24 @@ def test_query_route_user_id_filter_blocks_other_tenant(tmp_path: Path):
     fp.write_text("alice 私人合同 " * 30, encoding="utf-8")
 
     with TestClient(app) as client:
-        _post(client, "/v1/knowledge/ingest", {
+        seeded = _post(client, "/v1/knowledge/ingest", {
             "kbId": "kb_priv", "docId": "doc_priv",
             "filePath": str(fp), "fileType": "txt",
             "fileName": "seed.txt", "userId": 1,
         })
 
-        # User 999 forges the kbId — userId filter must return zero hits.
+        assert seeded.status_code == 200, seeded.text
+        # Signed actor 999 querying user-1 vectors still gets zero hits.
         resp = _post(client, "/v1/knowledge/query", {
             "kbId": "kb_priv", "query": "私人合同", "userId": 999,
+            "activeDocIds": ["doc_priv"],
+        }, actor_user_id=999)
+        # A body identity inconsistent with the signed actor is independently denied.
+        mismatch = _post(client, "/v1/knowledge/query", {
+            "kbId": "kb_priv", "query": "私人合同", "userId": 999,
+            "activeDocIds": ["doc_priv"],
         })
+        assert mismatch.status_code == 403
     assert resp.status_code == 200
     assert resp.json()["chunks"] == []
 
@@ -209,11 +235,12 @@ def test_delete_route_removes_single_doc(tmp_path: Path):
 
     with TestClient(app) as client:
         for did, fp in [("doc_keep", fp1), ("doc_drop", fp2)]:
-            _post(client, "/v1/knowledge/ingest", {
+            seeded = _post(client, "/v1/knowledge/ingest", {
                 "kbId": "kb_del1", "docId": did,
                 "filePath": str(fp), "fileType": "txt",
                 "fileName": fp.name,
             })
+            assert seeded.status_code == 200, seeded.text
 
         del_resp = _post(client, "/v1/knowledge/delete", {
             "kbId": "kb_del1", "docId": "doc_drop",
@@ -223,7 +250,7 @@ def test_delete_route_removes_single_doc(tmp_path: Path):
 
         # The "keep" doc must still be queryable.
         q = _post(client, "/v1/knowledge/query", {
-            "kbId": "kb_del1", "query": "keep me", "topK": 5,
+            "kbId": "kb_del1", "query": "keep me", "topK": 5, "activeDocIds": ["doc_keep"],
         })
         assert any(c["metadata"]["docId"] == "doc_keep" for c in q.json()["chunks"])
 
@@ -233,18 +260,24 @@ def test_delete_route_whole_kb_clears_all(tmp_path: Path):
         for i in range(3):
             fp = tmp_path / f"d{i}.txt"
             fp.write_text(f"alpha {i} " * 20, encoding="utf-8")
-            _post(client, "/v1/knowledge/ingest", {
+            seeded = _post(client, "/v1/knowledge/ingest", {
                 "kbId": "kb_wipe", "docId": f"doc_{i}",
                 "filePath": str(fp), "fileType": "txt",
                 "fileName": fp.name,
             })
+            assert seeded.status_code == 200, seeded.text
 
         resp = _post(client, "/v1/knowledge/delete", {"kbId": "kb_wipe"})
         assert resp.status_code == 200
         assert resp.json()["deletedCount"] >= 3
 
-        q = _post(client, "/v1/knowledge/query", {"kbId": "kb_wipe", "query": "alpha"})
+        q = _post(client, "/v1/knowledge/query", {"kbId": "kb_wipe", "query": "alpha", "activeDocIds": []})
+        assert q.status_code == 200
+        assert q.json()["status"] == "ready-empty"
         assert q.json()["chunks"] == []
+        # Empty active IDs revoke reads; independently verify physical cleanup.
+        col = vs.get_or_create_collection(vs.knowledge_collection_for("kb_wipe"))
+        assert col.count() == 0
 
 
 def test_delete_route_returns_zero_when_kb_empty():

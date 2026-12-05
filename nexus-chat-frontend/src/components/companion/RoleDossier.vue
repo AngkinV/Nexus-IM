@@ -87,6 +87,8 @@
           <span class="dossier-count">{{ memories.length }}</span>
         </div>
 
+        <p class="memory-provenance">{{ semantics }}</p>
+        <p v-if="mutationReceipt" class="memory-provenance" role="status">{{ mutationText }}</p>
         <div class="memory-new">
           <select v-model="newMemoryType" class="dossier-select nx-field nx-field-sm">
             <option value="short_term">{{ $t('companion.shortTerm') }}</option>
@@ -151,14 +153,25 @@ import dayjs from 'dayjs'
 
 const emit = defineEmits(['close'])
 
-const { t } = useI18n({useScope:'global'})
-const {t:mt}=useI18n({useScope:'local',messages:{zh:{candidate:'未确认候选',confirmed:'已确认',source:'来源消息 {id}',sent:'发送于 {time}',corrected:'更正条目 {id}',correct:'更正',correctTitle:'确认新的记忆内容',correctHelp:'确认后替换旧事实，旧摘要退出召回，原聊天历史保留。',confirm:'确认更正',cancel:'取消',invalid:'请输入 1–4000 字的记忆'},en:{candidate:'Unconfirmed candidate',confirmed:'Confirmed',source:'Source message {id}',sent:'Sent {time}',corrected:'Corrects item {id}',correct:'Correct',correctTitle:'Confirm corrected memory',correctHelp:'Confirmation replaces the old fact and invalidates its recall summaries. Original chat stays available.',confirm:'Confirm correction',cancel:'Cancel',invalid:'Enter 1–4000 characters'}}})
+const { t, locale } = useI18n({useScope:'global'})
+const mutationReceipt = ref(null)
+const semantics = computed(() => locale.value.startsWith('zh')
+  ? '单条遗忘只移除该独立记忆，其他活跃记忆仍参与筛选。为防复活，本角色旧原文与摘要会较广隔离（档案摘要也会失效）；聊天历史与档案记录保留。档案删除是另一项操作，不等于遗忘独立记忆；这里不删除档案。'
+  : 'Forgetting removes only this independent memory; other active memories remain eligible. To prevent revival, older raw context and summaries are broadly quarantined for this role (including archive summaries). Chat history and archive records stay. Archive deletion is a separate operation, not independent-memory forgetting; this panel does not delete archives.')
+const mutationText = computed(() => {
+  const r = mutationReceipt.value
+  if (!r) return ''
+  return locale.value.startsWith('zh')
+    ? `服务端回执：移除条目 ${r.memoryIds.join('、')}；剩余活跃记忆 ${r.remainingActive}；旧上下文屏障至消息 ${r.contextBarrierThroughId}；失效场次 ${r.invalidatedSessionCount}；未删除档案。下一轮实际入选请看上下文回执。`
+    : `Server receipt: removed items ${r.memoryIds.join(', ')}; ${r.remainingActive} active memories remain; old context barrier through message ${r.contextBarrierThroughId}; ${r.invalidatedSessionCount} sessions invalidated; archives not deleted. Check the next context receipt for actual selection.`
+})
+const {t:mt}=useI18n({useScope:'local',messages:{zh:{candidate:'未确认候选',confirmed:'已确认',source:'来源消息 {id}',sent:'发送于 {time}',corrected:'更正条目 {id}',correct:'更正',correctTitle:'确认新的记忆内容',correctHelp:'确认后仅替换这条独立记忆，其他活跃记忆保留。为防复活，本角色旧原文和摘要会较广隔离，档案摘要失效；原聊天和档案记录保留。',confirm:'确认更正',cancel:'取消',invalid:'请输入 1–4000 字的记忆'},en:{candidate:'Unconfirmed candidate',confirmed:'Confirmed',source:'Source message {id}',sent:'Sent {time}',corrected:'Corrects item {id}',correct:'Correct',correctTitle:'Confirm corrected memory',correctHelp:'Only this independent memory is replaced; other active memories remain. To prevent revival, older raw context and summaries are broadly quarantined for this role, including archive summaries. Chat and archive records stay.',confirm:'Confirm correction',cancel:'Cancel',invalid:'Enter 1–4000 characters'}}})
 const memoryBusy=ref(false)
 let memoryEpoch=0
 const userStore = useUserStore()
 const companionStore = useCompanionStore()
 const { activeRole, activeRoleId, memories, growth, sessionHistory: sessions } = storeToRefs(companionStore)
-watch(()=>[activeRoleId.value,userStore.currentUser?.id],()=>{memoryEpoch++;memoryBusy.value=false})
+watch(()=>[activeRoleId.value,userStore.currentUser?.id],()=>{memoryEpoch++;memoryBusy.value=false;mutationReceipt.value=null})
 
 // The archive is fetched when the panel opens, not on app load — it is
 // reference material, and most visits never look at it.
@@ -267,8 +280,25 @@ async function correctMemory(memory) {
 }
 
 async function removeMemory(memory) {
-  await companionStore.deleteMemory(userId(), memory.id)
-  ElMessage.success(t('common.delete') + ' ' + t('common.savedSuccess'))
+  if (memoryBusy.value) return
+  const epoch=memoryEpoch, role=activeRoleId.value, owner=userId(), token=localStorage.getItem('token')
+  const current=()=>epoch===memoryEpoch&&role===activeRoleId.value&&owner===userId()&&token===localStorage.getItem('token')
+  try { await ElMessageBox.confirm(semantics.value, locale.value.startsWith('zh') ? '遗忘这条独立记忆？' : 'Forget this independent memory?', {type:'warning',customClass:'memory-correction-confirm'}) } catch { return }
+  if (!current()) return
+  memoryBusy.value=true
+  mutationReceipt.value=null
+  try {
+    const response=await api.delete(`/companion/memories/${memory.id}`,{_settingsOwner:owner,_settingsSession:token})
+    if (!current()) return
+    const r=response.data
+    if (r?.operation!=='forget_independent_memory' || !Array.isArray(r.memoryIds) || !r.memoryIds.includes(memory.id)
+      || typeof r.remainingActive!=='number' || typeof r.contextBarrierThroughId!=='number'
+      || typeof r.invalidatedSessionCount!=='number' || r.archiveDeleted!==false) throw new Error('Missing mutation receipt')
+    mutationReceipt.value=r
+    await companionStore.fetchMemories(owner,role)
+    if (current()) await companionStore.fetchSessionHistory(owner,role)
+  } catch { if (current()) ElMessage.error(t('common.operationFailed')) }
+  finally { if (current()) memoryBusy.value=false }
 }
 </script>
 

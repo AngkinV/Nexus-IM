@@ -30,6 +30,23 @@ public class AuthController {
     private final VerificationCodeService verificationCodeService;
     private final JwtTokenProvider jwtTokenProvider;
 
+    public record RecoveryRequest(String email, String code, String newPassword, String twoFactorCode) {}
+
+    @GetMapping("/recovery-policy")
+    public java.util.Map<String, Object> recoveryPolicy() { return authService.recoveryPolicy(); }
+
+    @PostMapping("/recovery-code")
+    public ResponseEntity<?> recoveryCode(@RequestBody RecoveryRequest request) {
+        authService.sendRecoveryCode(request.email());
+        return ResponseEntity.ok(java.util.Map.of("accepted", true, "message", "If eligible, a recovery code will be sent"));
+    }
+
+    @PostMapping("/reset-password")
+    public ResponseEntity<?> resetPassword(@RequestBody RecoveryRequest request) {
+        authService.resetPassword(request.email(), request.code(), request.newPassword(), request.twoFactorCode());
+        return ResponseEntity.ok(java.util.Map.of("success", true, "sessionsRevoked", true));
+    }
+
     @GetMapping("/registration-policy")
     public RegistrationPolicyResponse registrationPolicy() {
         return authService.registrationPolicy();
@@ -40,6 +57,7 @@ public class AuthController {
         log.info("发送验证码请求: email={}, type={}", request.getEmail(), request.getType());
         try {
             CodeType type = CodeType.valueOf(request.getType().toUpperCase());
+            if (type == CodeType.RESET_PASSWORD) throw new BusinessException("Use the purpose-specific endpoint");
             authService.requireEmailCodeAllowed(request.getInviteCode());
             verificationCodeService.sendVerificationCode(request.getEmail(), type);
             return ResponseEntity.ok(java.util.Map.of(
@@ -59,6 +77,7 @@ public class AuthController {
         log.info("验证验证码请求: email={}", request.getEmail());
         try {
             CodeType type = CodeType.valueOf(request.getType().toUpperCase());
+            if (type == CodeType.RESET_PASSWORD) throw new BusinessException("Use the purpose-specific endpoint");
             authService.requireEmailCodeAllowed(request.getInviteCode());
             boolean valid = verificationCodeService.verifyCode(request.getEmail(), request.getCode(), type);
             if (valid) {

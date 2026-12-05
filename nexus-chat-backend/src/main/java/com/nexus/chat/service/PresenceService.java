@@ -92,6 +92,46 @@ public class PresenceService {
         } catch (RuntimeException e) { return null; }
     }
 
+    /** Two independently filtered facts; null means hidden or unavailable, not offline. */
+    public record VisiblePresence(Boolean online, LocalDateTime lastSeen) {}
+
+    /**
+     * Batch the privacy SQL for an entire group/list. Transport lease queries remain
+     * authoritative; a privacy lookup failure must never reveal hidden presence.
+     */
+    public Map<Long, VisiblePresence> getVisiblePresence(Collection<Long> userIds) {
+        Map<Long, VisiblePresence> result = new LinkedHashMap<>();
+        if (userIds == null || userIds.isEmpty()) return result;
+        Set<Long> ids = new LinkedHashSet<>(userIds);
+        ids.remove(null);
+        Map<Long, com.nexus.chat.model.UserPrivacySettings> privacyByUser = new HashMap<>();
+        try {
+            for (var privacy : privacyRepository.findByUserIdIn(ids)) {
+                privacyByUser.put(privacy.getUserId(), privacy);
+            }
+        } catch (RuntimeException failure) {
+            ids.forEach(id -> result.put(id, new VisiblePresence(null, null)));
+            log.warn("Batch presence privacy unavailable");
+            return result;
+        }
+        long now = System.currentTimeMillis();
+        for (Long id : ids) {
+            var privacy = privacyByUser.get(id);
+            Boolean online = null;
+            LocalDateTime lastSeen = null;
+            if (privacy == null || Boolean.TRUE.equals(privacy.getShowOnlineStatus())) {
+                try { online = redisCacheService.hasPresenceLease(id, now); }
+                catch (RuntimeException unavailable) { /* unknown, not offline */ }
+            }
+            if (privacy == null || Boolean.TRUE.equals(privacy.getShowLastSeen())) {
+                try { lastSeen = redisCacheService.getPresenceLastSeen(id); }
+                catch (RuntimeException unavailable) { /* unknown, not a guessed time */ }
+            }
+            result.put(id, new VisiblePresence(online, lastSeen));
+        }
+        return result;
+    }
+
     public Map<Long, Boolean> getOnlineStatuses(Collection<Long> ids) {
         Map<Long, Boolean> result = new HashMap<>();
         if (ids != null) ids.forEach(id -> result.put(id, getVisibleStatus(id)));

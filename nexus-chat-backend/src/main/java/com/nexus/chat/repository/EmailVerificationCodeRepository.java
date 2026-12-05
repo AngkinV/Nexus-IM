@@ -36,4 +36,10 @@ public interface EmailVerificationCodeRepository extends JpaRepository<EmailVeri
     long countByEmailAndCreatedAtAfter(String email, LocalDateTime since);
 
     long countByCreatedAtAfter(LocalDateTime since);
+
+    @Modifying
+    @Query("UPDATE EmailVerificationCode e SET e.used = true WHERE e.email = :email AND e.code = :code AND e.type = :type AND e.used = false AND e.expiresAt > :now")
+    int consumeValid(String email, String code, CodeType type, LocalDateTime now);
+
+
 }

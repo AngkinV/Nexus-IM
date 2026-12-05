@@ -36,6 +36,7 @@ public class MessageDTO {
     private Integer readCount;
 
     // Sequence + deduplication (Phase 3)
+    private Long revision;
     private Long sequenceNumber;
     private String clientMsgId;
 

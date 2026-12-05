@@ -116,6 +116,46 @@ class CompanionMemoryEngineTest {
         assertTrue(corrected.getConfirmed());assertNull(corrected.getEmbeddingVector());assertEquals("用户现在喜欢详细回复",corrected.getContent());
     }
 
+    @Test void twoUnrelatedFactsForgetOnlyOneAndReportActualMutation() {
+        var tea=row(); tea.setSourceMessageId(10L);
+        var replies=new CompanionMemory(); replies.setId(8L); replies.setUserId(1L); replies.setRoleId(2L);
+        replies.setContent("用户喜欢简短回复"); replies.setConfirmed(true); replies.setSourceMessageId(11L);
+        when(memories.findActive(eq(1L),eq(2L),any(Pageable.class))).thenAnswer(inv ->
+                List.of(tea,replies).stream().filter(m -> !Boolean.TRUE.equals(m.getDeleted())).toList());
+        when(memories.findByIdAndUserId(8L,1L)).thenReturn(Optional.of(replies));
+        when(memories.countActive(1L,2L)).thenAnswer(inv -> tea.getDeleted()==Boolean.TRUE ? 1L : 2L);
+        var last=new CompanionMessage(); last.setId(40L);
+        when(messages.findLatestForRole(1L,2L)).thenReturn(Optional.of(last));
+        when(sessions.invalidateSummaries(1L,2L,40L)).thenReturn(3);
+        var receipt=engine.forget(1L,tea);
+        assertEquals(List.of(7L),receipt.memoryIds()); assertEquals(1L,receipt.remainingActive());
+        assertEquals(3,receipt.invalidatedSessionCount()); assertEquals(40L,receipt.contextBarrierThroughId());
+        assertFalse(receipt.archiveDeleted()); assertEquals("role_wide_old_context_quarantine",receipt.contextPolicy());
+        var recall=engine.recall(1L,2L,"回复");
+        assertEquals(List.of(8L),recall.ids()); assertFalse(Boolean.TRUE.equals(replies.getDeleted()));
+        assertEquals("用户喜欢简短回复",replies.getContent());
+        verify(memories,never()).forgetAll(anyLong(),anyLong());
+        verify(messages,never()).deleteHistory(anyLong(),anyLong());
+        verify(sessions,never()).deleteHistory(anyLong(),anyLong());
+    }
+
+    @Test void nextContextQuarantinesBothOldRawFactsButAllowsNewTurnsAndKeepsArchiveRows() {
+        var s=new TavernSession(); s.setId(10L); s.setUserId(1L); s.setRoleId(2L);
+        s.setSummaryResetThroughId(40L); s.setRollingSummary(null);
+        when(sessions.forgetBarrier(1L,2L)).thenReturn(40L);
+        var tea=source("我喜欢喝茶"); tea.setId(10L);
+        var replies=source("我喜欢简短回复"); replies.setId(11L);
+        var current=source("现在聊什么"); current.setId(41L);
+        when(messages.findBySessionIdOrderByIdDesc(eq(10L),any())).thenReturn(List.of(current,replies,tea));
+        when(messages.findSummarySource(eq(1L),eq(10L),eq(40L),eq(41L),any())).thenReturn(List.of());
+        var history=engine.history(s,4000);
+        assertEquals(List.of(41L),history.stream().map(CompanionMessage::getId).toList());
+        assertNull(s.getRollingSummary());
+        verify(messages,never()).deleteHistory(anyLong(),anyLong());
+        verify(sessions,never()).deleteHistory(anyLong(),anyLong());
+        verify(messages,never()).delete(any(CompanionMessage.class));
+    }
+
     private CompanionMessage source(String text) {
         var m=new CompanionMessage();m.setId(33L);m.setUserId(1L);m.setRoleId(2L);m.setSenderType(CompanionMessage.SenderType.user);m.setContent(text);return m;
     }

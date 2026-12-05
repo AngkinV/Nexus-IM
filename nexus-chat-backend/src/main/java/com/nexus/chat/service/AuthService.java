@@ -37,6 +37,51 @@ public class AuthService {
         this(users, passwords, jwt, codes, security, files, registration, throttle, new PublicAuthPolicy(false, false));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private RecoveryAttemptLedger recoveryAttempts;
+
+    public java.util.Map<String, Object> recoveryPolicy() {
+        return java.util.Map.of("enabled", registrationPolicy.isEmailCodeRequired() && !authPolicy.singleSession(),
+                "secondFactor", "required-if-enabled", "revokesAllSessions", true);
+    }
+
+    private void requireRecoveryAllowed() {
+        if (!registrationPolicy.isEmailCodeRequired() || authPolicy.singleSession())
+            throw new BusinessException("Password recovery is unavailable for this deployment");
+    }
+
+    @Transactional
+    public void sendRecoveryCode(String email) {
+        requireRecoveryAllowed();
+        validateRecoveryEmail(email);
+        recoveryAttempts.charge(email, "send", 3);
+        if (userRepository.existsByEmail(email)) verificationCodeService.sendVerificationCode(email, CodeType.RESET_PASSWORD);
+    }
+
+    @Transactional
+    public void resetPassword(String email, String code, String newPassword, String secondFactor) {
+        requireRecoveryAllowed();
+        validateRecoveryEmail(email);
+        recoveryAttempts.charge(email, "reset", 5);
+        if (newPassword == null || newPassword.length() < 8 || newPassword.length() > 128)
+            throw new BusinessException("error.auth.password.too.short");
+        Long id = userRepository.findIdForLogin(email).orElse(null);
+        User user = id == null ? null : userRepository.findForSecurityUpdate(id).orElse(null);
+        if (user == null || !email.equals(user.getEmail()) || !verificationCodeService.consumeRecoveryCode(email, code))
+            throw new BusinessException("Invalid or expired recovery proof");
+        securityService.requireRecoverySecondFactor(id, secondFactor);
+        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) throw new BusinessException("error.auth.password.same");
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        securityService.recordPasswordChange(id, newPassword);
+        securityService.revokeAllSessionsForRecovery(id);
+    }
+
+    private void validateRecoveryEmail(String email) {
+        if (email == null || email.length() > 100 || !email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+"))
+            throw new BusinessException("Invalid recovery email");
+    }
+
     public RegistrationPolicyResponse registrationPolicy() {
         return new RegistrationPolicyResponse(registrationPolicy.isInviteRequired(), registrationPolicy.isEmailCodeRequired());
     }
@@ -115,13 +160,8 @@ public class AuthService {
         String usernameOrEmail = request.getUsernameOrEmail();
 
         // The public scalar lookup does not cache a stale user before waiting for the row lock.
-        User user;
-        if (authPolicy.singleSession() || authPolicy.twoFactorLoginRequired()) {
-            Long id = userRepository.findIdForLogin(usernameOrEmail).orElse(null);
-            user = id == null ? null : userRepository.findForSecurityUpdate(id).orElse(null);
-        } else {
-            user = userRepository.findByUsernameOrEmail(usernameOrEmail, usernameOrEmail).orElse(null);
-        }
+        Long loginId = userRepository.findIdForLogin(usernameOrEmail).orElse(null);
+        User user = loginId == null ? null : userRepository.findForSecurityUpdate(loginId).orElse(null);
 
         // One counter per account however it is named; names without an account are counted
         // as typed, so both cases answer alike.

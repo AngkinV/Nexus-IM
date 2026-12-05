@@ -4,7 +4,16 @@
  */
 import Dexie from 'dexie'
 
-const db = new Dexie('NexusChatDB')
+let owner = null
+const databases = new Map()
+export function setCacheOwner(id) { owner = id == null ? null : String(id) }
+export function getCacheDatabase() {
+  if (!owner) throw new Error('No cache owner')
+  if (!databases.has(owner)) databases.set(owner, createDatabase(owner))
+  return databases.get(owner)
+}
+function createDatabase(owner) {
+const db = new Dexie(`NexusChatDB-account-${encodeURIComponent(owner)}`)
 
 db.version(1).stores({
   // Messages: primary key is localId (auto-increment), indexed by server id, chatId, senderId, createdAt
@@ -24,4 +33,6 @@ db.version(1).stores({
   pendingMessages: '++id, chatId, createdAt, status'
 })
 
-export default db
+return db
+}
+export default new Proxy({}, { get: (_, key) => getCacheDatabase()[key] })

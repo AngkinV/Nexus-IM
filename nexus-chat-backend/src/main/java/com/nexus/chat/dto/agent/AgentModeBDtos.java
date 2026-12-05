@@ -1,6 +1,8 @@
 package com.nexus.chat.dto.agent;
 
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.util.List;
@@ -37,8 +39,12 @@ public final class AgentModeBDtos {
 
     @Data
     public static class ReplyPublishRequest {
-        @NotNull
+        @NotBlank
+        @Size(max = 10000)
         private String draft;
+        @Size(max = 128)
+        private String clientMsgId;
+        private Long replyToMessageId;
         private String source = "AGENT_REPLY_SUGGEST";
     }
 

@@ -19,6 +19,7 @@ import logging
 import time
 from typing import Any, Awaitable, Callable
 
+from .config import get_settings
 from .llm import LLMClient
 
 log = logging.getLogger(__name__)

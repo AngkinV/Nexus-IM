@@ -12,39 +12,33 @@ const UPDATE_REPO = process.env.NEXUS_UPDATE_REPO || 'AngkinV/Nexus-Chat'
 let mainWindow = null
 let sleepBlockerId = null
 
-function enableCorsForBackend() {
-  const filter = {
-    urls: [
-      'https://chat.angkin.cn/*',
-      'http://chat.angkin.cn/*',
-      'https://101.35.1.70/*',
-      'http://101.35.1.70/*',
-      'http://localhost:8080/*',
-      'http://127.0.0.1:8080/*'
-    ]
-  }
+// Never rewrite CORS: it is a server authorization boundary.
+function enableCorsForBackend() {}
 
-  session.defaultSession.webRequest.onHeadersReceived(filter, (details, callback) => {
-    const isLocalBackend =
-      details.url.startsWith('http://localhost:8080/') ||
-      details.url.startsWith('http://127.0.0.1:8080/')
-
-    // Keep local development responses untouched so Spring can return the
-    // exact origin and credential headers required by SockJS/XHR.
-    if (isLocalBackend) {
-      callback({ responseHeaders: details.responseHeaders })
-      return
-    }
-
-    const responseHeaders = {
-      ...details.responseHeaders,
-      'Access-Control-Allow-Origin': [DEV_SERVER_URL],
-      'Access-Control-Allow-Methods': ['GET, POST, PUT, PATCH, DELETE, OPTIONS'],
-      'Access-Control-Allow-Headers': ['Authorization, Content-Type, X-Requested-With, Accept, Origin'],
-      'Access-Control-Allow-Credentials': ['true']
-    }
-
-    callback({ responseHeaders })
+function isTrustedAppUrl(value) {
+  try {
+    const url = new URL(value)
+    if (url.username || url.password) return false
+    if (isDev()) return url.origin === DEV_SERVER_URL
+    const { fileURLToPath } = require('node:url')
+    return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(getIndexPath())
+  } catch { return false }
+}
+function openSafeExternal(value) {
+  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x20]/.test(value)) return false
+  try {
+    const url = new URL(value)
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false
+    shell.openExternal(url.href).catch(() => {})
+    return true
+  } catch { return false }
+}
+function trustedHandle(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+        !isTrustedAppUrl(event.senderFrame.url)) throw new Error('Untrusted IPC sender')
+    return handler(event, ...args)
   })
 }
 
@@ -103,7 +97,10 @@ function createMainWindow() {
       preload: getPreloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false
     }
   })
 
@@ -119,19 +116,22 @@ function createMainWindow() {
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    openSafeExternal(url)
     return { action: 'deny' }
   })
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const currentUrl = mainWindow.webContents.getURL()
-    const isLocalAppUrl = url.startsWith('file://') || url.startsWith(DEV_SERVER_URL) || url === currentUrl
+    const isLocalAppUrl = isTrustedAppUrl(url)
 
     if (!isLocalAppUrl) {
       event.preventDefault()
-      shell.openExternal(url)
+      openSafeExternal(url)
     }
   })
+
+  mainWindow.webContents.on('will-redirect', (event, url) => { if (!isTrustedAppUrl(url)) event.preventDefault() })
+  mainWindow.webContents.on('will-attach-webview', event => event.preventDefault())
 
   if (isDev()) {
     mainWindow.loadURL(DEV_SERVER_URL)
@@ -205,11 +205,11 @@ async function checkForUpdates() {
   }
 }
 
-ipcMain.handle('window:minimize', () => {
+trustedHandle('window:minimize', () => {
   mainWindow?.minimize()
 })
 
-ipcMain.handle('window:maximize', () => {
+trustedHandle('window:maximize', () => {
   if (!mainWindow) return false
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize()
@@ -220,22 +220,16 @@ ipcMain.handle('window:maximize', () => {
   return true
 })
 
-ipcMain.handle('window:close', () => {
+trustedHandle('window:close', () => {
   mainWindow?.close()
 })
 
-ipcMain.handle('app:get-version', () => app.getVersion())
+trustedHandle('app:get-version', () => app.getVersion())
 
-ipcMain.handle('app:open-external', (_, url) => {
-  if (typeof url !== 'string' || !url.trim()) {
-    return false
-  }
+trustedHandle('app:open-external', (_, url) => openSafeExternal(url))
 
-  shell.openExternal(url)
-  return true
-})
-
-ipcMain.handle('app:show-notification', (_, title, body) => {
+trustedHandle('app:show-notification', (_, title, body) => {
+  if (typeof title !== 'string' || typeof body !== 'string' || title.length > 200 || body.length > 2000) return false
   if (!Notification.isSupported()) {
     return false
   }
@@ -249,7 +243,7 @@ ipcMain.handle('app:show-notification', (_, title, body) => {
   return true
 })
 
-ipcMain.handle('app:check-for-updates', () => checkForUpdates())
+trustedHandle('app:check-for-updates', () => checkForUpdates())
 
 /**
  * Settings → 清空缓存.
@@ -265,7 +259,7 @@ ipcMain.handle('app:check-for-updates', () => checkForUpdates())
  */
 const CLEARABLE_STORAGES = ['shadercache', 'cachestorage', 'serviceworkers']
 
-ipcMain.handle('app:cache-info', async () => {
+trustedHandle('app:cache-info', async () => {
   try {
     const httpBytes = Number(await session.defaultSession.getCacheSize()) || 0
     return { available: true, httpBytes }
@@ -274,7 +268,7 @@ ipcMain.handle('app:cache-info', async () => {
   }
 })
 
-ipcMain.handle('app:clear-cache', async () => {
+trustedHandle('app:clear-cache', async () => {
   const ses = session.defaultSession
   try {
     const beforeBytes = Number(await ses.getCacheSize()) || 0
@@ -305,9 +299,9 @@ ipcMain.handle('app:clear-cache', async () => {
  * Whole-window zoom. Chromium keeps the factor per-origin, so this survives a
  * reload only if the renderer re-applies it — settings.js does that on boot.
  */
-ipcMain.handle('window:set-zoom', (_, percent) => {
-  const n = Number(percent)
-  if (!Number.isFinite(n)) return false
+trustedHandle('window:set-zoom', (_, percent) => {
+  const n = percent
+  if (typeof n !== 'number' || !Number.isFinite(n)) return false
   const factor = Math.min(3, Math.max(0.5, n / 100))
   try {
     mainWindow?.webContents.setZoomFactor(factor)
@@ -317,7 +311,7 @@ ipcMain.handle('window:set-zoom', (_, percent) => {
   }
 })
 
-ipcMain.handle('window:get-zoom', () => {
+trustedHandle('window:get-zoom', () => {
   try {
     return Math.round((mainWindow?.webContents.getZoomFactor() ?? 1) * 100)
   } catch {
@@ -335,7 +329,7 @@ const sendFocus = (win, focused) => {
 }
 app.on('browser-window-focus', (_, win) => sendFocus(win, true))
 app.on('browser-window-blur', (_, win) => sendFocus(win, false))
-ipcMain.handle('window:get-state', (event) => {
+trustedHandle('window:get-state', (event) => {
   const win = BrowserWindow.fromWebContents(event.sender)
   return { focused: !!win?.isFocused(), visible: !!win?.isVisible() && !win?.isMinimized() }
 })
@@ -365,10 +359,11 @@ const setMenuLocale = (locale) => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu))
   return true
 }
-ipcMain.handle('app:set-menu-locale', (_, locale) => setMenuLocale(locale === 'en' ? 'en' : 'zh'))
+trustedHandle('app:set-menu-locale', (_, locale) => ['en', 'zh'].includes(locale) ? setMenuLocale(locale) : false)
 
-ipcMain.handle('app:set-badge', (_, count) => {
-  const n = Number(count) || 0
+trustedHandle('app:set-badge', (_, count) => {
+  if (!Number.isSafeInteger(count) || count < 0 || count > 999999) return false
+  const n = count
   try {
     if (process.platform === 'darwin' && app.dock) {
       app.dock.setBadge(n > 0 ? String(n) : '')
@@ -417,7 +412,7 @@ app.whenReady().then(() => {
 
 const isHardwareAccelerated = (value) => String(value || '').startsWith('enabled')
 
-ipcMain.handle('system:gpu-status', () => {
+trustedHandle('system:gpu-status', () => {
   try {
     const workingSetKb = sampleAppMemory()
     const features = app.getGPUFeatureStatus ? app.getGPUFeatureStatus() : {}
@@ -433,9 +428,10 @@ ipcMain.handle('system:gpu-status', () => {
     return { available: false, error: error.message }
   }
 })
-ipcMain.handle('system:request-media-permissions', (_, callType) => requestMediaPermissions(callType))
+trustedHandle('system:request-media-permissions', (_, callType) => ['audio', 'video'].includes(callType) ? requestMediaPermissions(callType) : { granted: false })
 
-ipcMain.handle('system:prevent-display-sleep', (_, shouldPrevent) => {
+trustedHandle('system:prevent-display-sleep', (_, shouldPrevent) => {
+  if (typeof shouldPrevent !== 'boolean') return false
   if (shouldPrevent) {
     if (!sleepBlockerId || !powerSaveBlocker.isStarted(sleepBlockerId)) {
       sleepBlockerId = powerSaveBlocker.start('prevent-display-sleep')
@@ -456,7 +452,10 @@ app.whenReady()
       app.dock.setIcon(getIconPath())
     }
 
-    enableCorsForBackend()
+    const ses = session.defaultSession
+    const permitted = (contents, permission, details = {}) => contents === mainWindow?.webContents && isTrustedAppUrl(contents.getURL()) && ['media', 'notifications'].includes(permission) && details.isMainFrame !== false && (!details.requestingUrl || isTrustedAppUrl(details.requestingUrl)) && (!details.securityOrigin || isTrustedAppUrl(details.securityOrigin))
+    ses.setPermissionCheckHandler((contents, permission, origin, details) => permitted(contents, permission, details) && isTrustedAppUrl(origin))
+    ses.setPermissionRequestHandler((contents, permission, callback, details) => callback(permitted(contents, permission, details)))
     createMainWindow()
 
     app.on('activate', () => {

@@ -325,20 +325,19 @@ async def knowledge_query(
     request: KnowledgeQueryRequest,
     ctx: dict = Depends(verify_internal_signature),
 ):
-    """Top-K similarity search over kb_chunks.
-
-    Always returns 200 — empty chunks list signals "no matches" or
-    "retrieval disabled / no embedding key", and the Java caller is expected
-    to render either as "I don't know" rather than as a hard error.
-    """
-    pairs = await knowledge_rag.retrieve(
-        kb_id=request.kbId,
-        query=request.query,
-        top_k=request.topK,
-        user_id=request.userId,
-        embedding_model=request.embeddingModel,
-        provider=ctx.get("provider"),
-    )
+    """Read-only retrieval: empty matches are distinct from unavailable retrieval."""
+    if request.userId != ctx.get("actorUserId"):
+        raise HTTPException(status_code=403, detail="actor mismatch")
+    status = "ready-empty"
+    try:
+        pairs = await knowledge_rag.retrieve(
+            kb_id=request.kbId, query=request.query, top_k=request.topK,
+            user_id=request.userId, embedding_model=request.embeddingModel,
+            provider=ctx.get("provider"), active_doc_ids=request.activeDocIds,
+        )
+        status = "ready-hits" if pairs else "ready-empty"
+    except knowledge_rag.KnowledgeRetrievalError as exc:
+        status, pairs = exc.status, []
     chunks: list[KnowledgeChunk] = []
     for doc, score in pairs:
         meta = dict(doc.metadata or {})
@@ -349,5 +348,5 @@ async def knowledge_query(
             metadata=meta,
         ))
     return KnowledgeQueryResponse(
-        kbId=request.kbId, query=request.query, chunks=chunks,
+        kbId=request.kbId, query=request.query, chunks=chunks, status=status,
     )

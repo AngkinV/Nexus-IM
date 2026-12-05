@@ -100,6 +100,7 @@ class TavernInviteMvcTest {
         ReflectionTestUtils.setField(library, "builtInModelsDir", modelsDir.toString());
         ReflectionTestUtils.setField(library, "builtInModelNames", "");
         ReflectionTestUtils.setField(library, "builtInMotionsConfig", outsideDir.resolve("motions.json").toString());
+        configureOwnerJournal();
         when(transactionManager.getTransaction(any(TransactionDefinition.class)))
                 .thenAnswer(invocation -> new SimpleTransactionStatus());
         // No usable channel: every invite here uses the built-in persona, so no model request exists to make.
@@ -124,6 +125,50 @@ class TavernInviteMvcTest {
                         new CompanionController(companionService, guard))
                 .setControllerAdvice(new GlobalExceptionHandler(new StaticMessageSource()))
                 .build();
+    }
+
+    /** Owner-scoped synthetic journal, not a no-op lifecycle or a SQL quota test. */
+    private void configureOwnerJournal() {
+        record Lease(long owner, String target, String temporary) {}
+        Map<String, Lease> journal = new LinkedHashMap<>();
+        java.util.Set<String> completed = new java.util.HashSet<>();
+        UserAssetLifecycle lifecycle = mock(UserAssetLifecycle.class);
+        doAnswer(call -> {
+            long owner = call.getArgument(0);
+            String operation = call.getArgument(1), target = call.getArgument(2), temporary = call.getArgument(3);
+            if (journal.putIfAbsent(operation, new Lease(owner, target, temporary)) != null)
+                throw new IllegalStateException("Duplicate owner operation");
+            return null;
+        }).when(lifecycle).begin(anyLong(), anyString(), anyString(), anyString(), anyLong(), anyLong(), anyLong(), anyLong());
+        when(lifecycle.pending(anyLong())).thenAnswer(call -> {
+            long owner = call.getArgument(0);
+            return journal.entrySet().stream()
+                    .filter(e -> e.getValue().owner() == owner && !completed.contains(e.getKey()))
+                    .limit(100).map(e -> Map.<String, Object>of("operation_id", e.getKey(),
+                            "target_relative", e.getValue().target(), "temp_relative", e.getValue().temporary())).toList();
+        });
+        doAnswer(call -> {
+            long owner = call.getArgument(0), expected = call.getArgument(2);
+            String operation = call.getArgument(1);
+            Lease lease = journal.get(operation);
+            if (lease == null || lease.owner() != owner) throw new IllegalStateException("Missing owner journal");
+            Path directory = libraryDir.resolve(Long.toString(owner));
+            long measured = 0;
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.toList()) {
+                    if (Files.isSymbolicLink(path)) throw new IllegalStateException("Unsafe receipt");
+                    if (Files.isRegularFile(path)) measured = Math.addExact(measured, Files.size(path));
+                }
+            }
+            if (measured != expected || !Files.notExists(directory.resolve(lease.temporary())))
+                throw new IllegalStateException("Unknown physical receipt");
+            if (!Files.isRegularFile(directory.resolve(lease.target())))
+                throw new IllegalStateException("Missing imported model");
+            completed.add(operation);
+            return null;
+        }).when(lifecycle).complete(anyLong(), anyString(), anyLong());
+        ReflectionTestUtils.setField(library, "lifecycle", lifecycle);
+        ReflectionTestUtils.setField(library, "storageBaseline", new PublicStorageBaseline(List.of(libraryDir)));
     }
 
     @AfterEach

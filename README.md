@@ -449,7 +449,7 @@ Agent / 知识库相关表包括:
 - 模型调用方式不是写死 OpenAI SDK，而是“OpenAI-compatible endpoint”
   - 客户端保存 provider / model / endpoint
   - 服务端保存并加密 API Key
-  - `CompanionModelService` 按 `/v1/chat/completions` 规范请求
+  - `CompanionModelService` 不直连模型：经 `PythonModelGateway` 调 Python 的 `/v1/models/*`，由 Python 适配各 provider（2026-12-01 按源码核对，旧文档写的「直接按 `/v1/chat/completions` 请求」已过时）
 - 如果远程模型失败，会回退到 `CompanionFallbackService`
 
 这意味着 Companion 模块本质上是一个“可配置的陪伴型 LLM 中间层”，而不是单纯的前端假 UI。
@@ -648,7 +648,7 @@ mvn clean package      # 打包；生产配置还需选择相应 profile
 | `websocket/WebSocketController.java` | 实时入口，映射见 3.11.3 |
 | `controller/`、`service/`、`repository/`、`model/` | API、业务、JPA 与实体索引（3.3–3.6） |
 | `service/CompanionService.java` | 角色与成长 |
-| `service/CompanionModelService.java` | OpenAI-compatible 模型调用（3.8） |
+| `service/CompanionModelService.java` | 陪伴角色 prompt 与采样参数；模型传输经 `PythonModelGateway`（3.8） |
 | `service/CompanionCryptoService.java` | AES-GCM 密钥加密 |
 | `service/CompanionFallbackService.java` | 模型失败兜底 |
 | `controller/CompanionAssetController.java` | VRM/FBX 与 `motions.json` 资产管理 |

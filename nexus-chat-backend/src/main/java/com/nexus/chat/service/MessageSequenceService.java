@@ -1,26 +1,20 @@
 package com.nexus.chat.service;
 
+import com.nexus.chat.repository.MessageRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-/**
- * Atomic message sequence number generator backed by Redis INCR.
- * Each chat has its own monotonically increasing sequence counter.
- * Guarantees ordering within a chat across all instances.
+/** DB-authoritative allocation, valid only inside the transaction that saves the message.
+ * The pipeline clock lock is held until that transaction commits or rolls back.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class MessageSequenceService {
+    private final MessageRepository messages;
+    private final MessageRevisionService revisions;
 
-    private final RedisCacheService redisCacheService;
-
-    /**
-     * Generate the next sequence number for a chat.
-     * Uses Redis INCR for atomic increment (safe for concurrent access).
-     */
     public long nextSequenceNumber(Long chatId) {
-        return redisCacheService.getNextSequenceNumber(chatId);
+        revisions.lock();
+        return messages.maxSequence(chatId) + 1;
     }
 }

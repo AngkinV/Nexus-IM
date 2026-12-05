@@ -41,6 +41,15 @@ public class Message {
     @Column(name = "client_message_id", length = 36, unique = true)
     private String clientMessageId;
 
+    @Column(name = "client_request_id", length = 128)
+    private String clientRequestId;
+
+    // Immutable send parameters survive later edits/recalls, unlike message content.
+    @Column(name = "client_request_fingerprint", length = 64)
+    private String clientRequestFingerprint;
+
+    private Long revision;
+
     @Column(name = "reply_to_message_id")
     private Long replyToMessageId;
 

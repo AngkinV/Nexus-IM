@@ -51,6 +51,37 @@ public class AgentWorkspaceService {
     private final AgentSessionRepository sessions;
     private final AgentRunService runs;
     private final AgentGatewayService python;
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkspaceQuotaLifecycle quota;
+
+    public Map<String, Object> upload(Long userId, String sessionId, MultipartFile file) {
+        return quota.locked(userId, sessionId, () -> uploadLocked(userId, sessionId, file));
+    }
+    public void deleteAttachment(Long userId, String sessionId, String attachmentId) {
+        quota.locked(userId, sessionId, () -> { deleteAttachmentLocked(userId, sessionId, attachmentId); return null; });
+    }
+    public Map<String, Object> applyPatch(Long userId, String sessionId, String artifactId, String baseAttachmentId,
+            String baseHash, String patchHash, boolean confirmed) {
+        return quota.locked(userId, sessionId, () -> applyPatchLocked(userId, sessionId, artifactId, baseAttachmentId, baseHash, patchHash, confirmed));
+    }
+    public Map<String, Object> saveArtifact(Long userId, String sessionId, String artifactId) {
+        return quota.locked(userId, sessionId, () -> saveArtifactLocked(userId, sessionId, artifactId));
+    }
+    public List<Map<String, Object>> createTasks(Long userId, String sessionId, String artifactId) {
+        return quota.locked(userId, sessionId, () -> createTasksLocked(userId, sessionId, artifactId));
+    }
+    public Map<String, Object> updateTask(Long userId, String sessionId, String taskId, String status) {
+        return quota.locked(userId, sessionId, () -> updateTaskLocked(userId, sessionId, taskId, status));
+    }
+    public void deleteSession(Long userId, String sessionId) {
+        quota.locked(userId, sessionId, () -> {
+            requireSession(userId, sessionId);
+            String operation = quota.begin(userId, sessionId, "workspace", 0, 0, true);
+            workspaces.deleteByUserIdAndSessionId(userId, sessionId);
+            quota.deleted(userId, sessionId, "workspace", operation);
+            return null;
+        });
+    }
 
     // ----- attachments -----
 
@@ -58,11 +89,14 @@ public class AgentWorkspaceService {
         return attachments(workspace(userId, sessionId, false));
     }
 
-    public Map<String, Object> upload(Long userId, String sessionId, MultipartFile file) {
+    private Map<String, Object> uploadLocked(Long userId, String sessionId, MultipartFile file) {
         AgentWorkspace workspace = workspace(userId, sessionId, true);
         String name = file == null ? null : file.getOriginalFilename();
         String suffix = checkUpload(file, name);
         byte[] bytes = read(file);
+        if (bytes.length == 0 || bytes.length > MAX_UPLOAD_BYTES || bytes.length != file.getSize()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "The upload size does not match the file");
+        }
 
         Map<String, Object> extracted;
         try {
@@ -101,19 +135,20 @@ public class AgentWorkspaceService {
         existing.add(attachment);
         workspace.setNextSourceNumber(workspace.getNextSourceNumber() + 1);
         workspace.getUploadBytes().put(id, bytes);
-        save(workspace, existing, tasks(workspace));
+        save(workspace, existing, tasks(workspace), id, bytes.length, false);
         return new LinkedHashMap<>(attachment);
     }
 
-    public void deleteAttachment(Long userId, String sessionId, String attachmentId) {
+    private void deleteAttachmentLocked(Long userId, String sessionId, String attachmentId) {
         AgentWorkspace workspace = workspace(userId, sessionId, false);
         List<Map<String, Object>> existing = attachments(workspace);
-        if (existing.stream().noneMatch(item -> attachmentId.equals(item.get("id")))) {
+        if (existing.stream().noneMatch(item -> attachmentId.equals(item.get("id")))
+                && !quota.known(userId, sessionId, attachmentId)) {
             throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Attachment not found");
         }
         existing.removeIf(item -> attachmentId.equals(item.get("id")));
         workspace.getUploadBytes().remove(attachmentId);
-        save(workspace, existing, tasks(workspace));
+        save(workspace, existing, tasks(workspace), attachmentId, 0, true);
     }
 
     /**
@@ -173,7 +208,7 @@ public class AgentWorkspaceService {
         return preview;
     }
 
-    public Map<String, Object> applyPatch(Long userId, String sessionId, String artifactId, String baseAttachmentId,
+    private Map<String, Object> applyPatchLocked(Long userId, String sessionId, String artifactId, String baseAttachmentId,
                                           String baseHash, String patchHash, boolean confirmed) {
         if (!confirmed) {
             throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "The patch must be confirmed");
@@ -210,11 +245,11 @@ public class AgentWorkspaceService {
         existing.add(version);  // the original stays exactly as uploaded
         workspace.setNextSourceNumber(workspace.getNextSourceNumber() + 1);
         workspace.getUploadBytes().put((String) version.get("id"), after.getBytes(StandardCharsets.UTF_8));
-        save(workspace, existing, tasks(workspace));
+        save(workspace, existing, tasks(workspace), (String) version.get("id"), 0, false);
         return new LinkedHashMap<>(version);
     }
 
-    public Map<String, Object> saveArtifact(Long userId, String sessionId, String artifactId) {
+    private Map<String, Object> saveArtifactLocked(Long userId, String sessionId, String artifactId) {
         AgentWorkspace workspace = workspace(userId, sessionId, false);
         Map<String, Object> artifact = runs.findArtifact(userId, sessionId, artifactId);
         String content = (String) artifact.get("content");
@@ -236,7 +271,7 @@ public class AgentWorkspaceService {
         existing.add(saved);
         workspace.setNextSourceNumber(workspace.getNextSourceNumber() + 1);
         workspace.getUploadBytes().put((String) saved.get("id"), content.getBytes(StandardCharsets.UTF_8));
-        save(workspace, existing, tasks(workspace));
+        save(workspace, existing, tasks(workspace), (String) saved.get("id"), 0, false);
         return new LinkedHashMap<>(saved);
     }
 
@@ -247,7 +282,7 @@ public class AgentWorkspaceService {
     }
 
     /** Create this artifact's tasks once. Repeating the request keeps the existing ones. */
-    public List<Map<String, Object>> createTasks(Long userId, String sessionId, String artifactId) {
+    private List<Map<String, Object>> createTasksLocked(Long userId, String sessionId, String artifactId) {
         AgentWorkspace workspace = workspace(userId, sessionId, false);
         Map<String, Object> artifact = runs.findArtifact(userId, sessionId, artifactId);
         List<Map<String, Object>> current = tasks(workspace);
@@ -278,7 +313,7 @@ public class AgentWorkspaceService {
         return copy;
     }
 
-    public Map<String, Object> updateTask(Long userId, String sessionId, String taskId, String status) {
+    private Map<String, Object> updateTaskLocked(Long userId, String sessionId, String taskId, String status) {
         if (!Set.of("pending", "done").contains(status)) {
             throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task status must be pending or done");
         }
@@ -292,10 +327,6 @@ public class AgentWorkspaceService {
         return new LinkedHashMap<>(found);
     }
 
-    public void deleteSession(Long userId, String sessionId) {
-        requireSession(userId, sessionId);
-        workspaces.deleteByUserIdAndSessionId(userId, sessionId);
-    }
 
     // ----- storage -----
 
@@ -327,10 +358,25 @@ public class AgentWorkspaceService {
     }
 
     private void save(AgentWorkspace workspace, List<Map<String, Object>> attachments, List<Map<String, Object>> tasks) {
-        workspace.setAttachmentsJson(write(attachments));
-        workspace.setTasksJson(write(tasks));
+        save(workspace, attachments, tasks, "metadata", 0, false);
+    }
+
+    private void save(AgentWorkspace workspace, List<Map<String, Object>> attachments, List<Map<String, Object>> tasks,
+                      String attachment, long incoming, boolean deleting) {
+        String attachmentJson = write(attachments);
+        String taskJson = write(tasks);
+        long snapshot = Math.addExact(attachmentJson.getBytes(StandardCharsets.UTF_8).length,
+                taskJson.getBytes(StandardCharsets.UTF_8).length);
+        for (byte[] payload : workspace.getUploadBytes().values()) snapshot = Math.addExact(snapshot, payload.length);
+        // Reserve the entire replacement snapshot while the old BLOB + JSON snapshot
+        // still exists. begin commits independently before the repository write.
+        String operation = quota.begin(workspace.getUserId(), workspace.getSessionId(), attachment, snapshot, incoming, deleting);
+        workspace.setAttachmentsJson(attachmentJson);
+        workspace.setTasksJson(taskJson);
         workspace.setRevision(workspace.getRevision() == null ? 1 : workspace.getRevision() + 1);
         workspaces.saveAndFlush(workspace);
+        if (deleting) quota.deleted(workspace.getUserId(), workspace.getSessionId(), attachment, operation);
+        else quota.receipt(workspace.getUserId(), workspace.getSessionId(), operation, snapshot);
     }
 
     private List<Map<String, Object>> attachments(AgentWorkspace workspace) {
