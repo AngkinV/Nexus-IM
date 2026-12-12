@@ -31,6 +31,7 @@
         </div>
         <MiddlePanel
           v-else
+          ref="middlePanelRef"
           class="panel-middle"
           :class="{ 'mobile-active': mobileMiddleVisible }"
           :inert="isMobile && !mobileMiddleVisible"
@@ -38,9 +39,11 @@
           v-model:welcome-draft="welcomeDraft"
           :welcome-busy="welcomeBusy || agentStore.streaming || agentStore.switching"
           :welcome-error="welcomeError"
+          :handoff-busy="handoffBusy"
           @open-new-chat="handleOpenNewChat"
           @submit-ai-prompt="sendWelcomePrompt"
           @open-ai="openAiAssistant"
+          @handoff-to-workbench="handleChatAiHandoff"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
       </div>
@@ -79,9 +82,10 @@
 </template>
 
 <script setup>
-import { ref, inject, provide, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, inject, provide, nextTick, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent } from '@/router/navigation'
+import { resolveHandoffTargets, shouldCancelHandoffOnNavigation } from '@/components/chat/chatAi.mjs'
 import NavRail from '@/components/layout/NavRail.vue'
 import TopBar from '@/components/layout/TopBar.vue'
 import LeftPanel from '@/components/layout/LeftPanel.vue'
@@ -124,7 +128,14 @@ const route = useRoute()
 const router = useRouter()
 let mainAlive = true
 const navigationIntent = createNavigationIntent()
-onUnmounted(() => { mainAlive = false; navigationIntent.invalidate() })
+const middlePanelRef = ref(null)
+const handoffBusy = ref(false)
+let handoffRequest = 0, handoffDestination = null, handoffSessionId = null
+onUnmounted(() => {
+  mainAlive = false
+  handoffRequest++; handoffDestination = null; handoffSessionId = null
+  navigationIntent.invalidate()
+})
 // The existing /main route carries its module; a remount must not reset it.
 const activeView = computed(() => readMainState(route.query).view)
 const width = ref(window.innerWidth)
@@ -341,27 +352,130 @@ const openAiAssistant = async () => {
   activateAssistantChat()
 }
 
-// Homepage prompts use the same owned session, scope binding and SSE turn as the workbench.
+// Which contact / group the directory panes have selected. Declared before welcome guards
+// so directory detail cards are never overwritten by a welcome empty-state submission.
+const selectedContactId = ref(readMainState(route.query).contactId)
+const selectedGroupId = ref(readMainState(route.query).groupId)
+
+// Welcome empty-state prompts use the same owned session, scope binding and SSE turn as the workbench.
 // No persisted chat, attachment, KB selection or read authorization is fabricated here.
 const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref('')
+const WELCOME_EMPTY_VIEWS = new Set(['chats', 'contacts', 'groups', 'ai'])
 let welcomeRequest = 0, welcomeDestination = null
-watch(() => [route.fullPath, chatStore.activeChat?.id], ([path, chatId]) => {
-  if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID)) return
+const isWelcomeEmptyView = (view) =>
+  WELCOME_EMPTY_VIEWS.has(view) &&
+  !chatStore.activeChat &&
+  !isAiChat.value &&
+  !(view === 'contacts' && (selectedContactId.value != null || Boolean(route.query?.contactId))) &&
+  !(view === 'groups' && (selectedGroupId.value != null || Boolean(route.query?.groupId)))
+watch(() => [route.fullPath, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value], ([path, chatId, contactId, groupId]) => {
+  if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID) && contactId == null && groupId == null) return
   welcomeRequest++; welcomeDestination = null; welcomeBusy.value = false
+}, { flush: 'sync' })
+watch(() => [route.fullPath, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value], ([path, chatId, contactId, groupId]) => {
+  if (!handoffBusy.value && handoffDestination === null && handoffSessionId === null) return
+  if (!shouldCancelHandoffOnNavigation({
+    destination: handoffDestination,
+    path,
+    chatId,
+    contactId,
+    groupId,
+    aiChatId: AI_ASSISTANT_CHAT_ID
+  })) return
+  handoffRequest++; handoffDestination = null; handoffSessionId = null; handoffBusy.value = false
+}, { flush: 'sync' })
+watch(() => agentStore.sessionId, (sid) => {
+  if (handoffSessionId !== null && sid !== handoffSessionId) {
+    handoffRequest++; handoffDestination = null; handoffSessionId = null; handoffBusy.value = false
+  }
 }, { flush: 'sync' })
 watch(() => [userStore.currentUser?.id, userStore.token], () => {
   welcomeRequest++; welcomeDestination = null
   welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false
+  handoffRequest++; handoffDestination = null; handoffSessionId = null; handoffBusy.value = false
 }, { flush: 'sync' })
+
+// Manual workbench handoff from regular chat private AI extraction:
+// creates a real session, navigates to AI workbench, waits for AgentChatView mount/hydration,
+// then applies unconfirmed scope preselection and truncated draft (never auto-confirms or sends).
+const handleChatAiHandoff = async ({ chat, title, draftText } = {}) => {
+  if (!chat?.id || !draftText || !mainAlive || route.name !== 'Main' || !userStore.isLoggedIn) return
+  if (handoffBusy.value || agentStore.streaming || agentStore.switching || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) return
+  if (String(chatStore.activeChat?.id) !== String(chat.id)) return
+
+  const request = ++handoffRequest
+  const account = userStore.captureSession()
+  const startChatId = chat.id
+  const startPath = route.fullPath
+  const targets = resolveHandoffTargets(chat, userStore.currentUser?.id)
+  const sameAccount = () => {
+    const current = userStore.captureSession()
+    return mainAlive && current.revision === account.revision && current.owner === account.owner && current.token === account.token && current.storedToken === account.storedToken && current.storedUser === account.storedUser
+  }
+  const stillOnSource = () =>
+    request === handoffRequest &&
+    sameAccount() &&
+    route.name === 'Main' &&
+    route.fullPath === startPath &&
+    String(chatStore.activeChat?.id) === String(startChatId) &&
+    tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
+  const stillOnAi = (sid) =>
+    request === handoffRequest &&
+    sameAccount() &&
+    route.name === 'Main' &&
+    activeView.value === 'ai' &&
+    handoffDestination !== null &&
+    route.fullPath === handoffDestination &&
+    handoffSessionId === sid &&
+    agentStore.sessionId === sid &&
+    tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
+
+  handoffDestination = null
+  handoffSessionId = null
+  handoffBusy.value = true
+  try {
+    const sid = await agentStore.newSession(title)
+    if (!stillOnSource() || agentStore.sessionId !== sid) return
+    handoffSessionId = sid
+    handoffDestination = router.resolve(mainLocation('ai', route.query, {
+      view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id
+    })).fullPath
+    await setActiveView('ai')
+    if (!stillOnAi(sid)) return
+    activateAssistantChat()
+    await nextTick()
+    if (!stillOnAi(sid) || !isAiChat.value) return
+    const prepared = await middlePanelRef.value?.prepareAgentHandoff({
+      sid,
+      targets,
+      draftText,
+      isCurrent: () => stillOnAi(sid)
+    })
+    if (!prepared && stillOnAi(sid) && isAiChat.value) {
+      ElMessage.error(t('chat.ai.handoffFailed'))
+    }
+  } catch {
+    if (request === handoffRequest && sameAccount()) {
+      ElMessage.error(t('chat.ai.handoffFailed'))
+    }
+  } finally {
+    if (request === handoffRequest) {
+      handoffDestination = null
+      handoffSessionId = null
+      handoffBusy.value = false
+    }
+  }
+}
 const sendWelcomePrompt = async (value) => {
   const text = (value || '').trim()
-  if (!text || text.length > 4000 || !mainAlive || route.name !== 'Main' || activeView.value !== 'chats' || chatStore.activeChat || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  if (!text || text.length > 4000 || !mainAlive || route.name !== 'Main' || !isWelcomeEmptyView(activeView.value) || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const entryView = activeView.value
   const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession()
   const sameAccount = () => {
     const current = userStore.captureSession()
     return mainAlive && current.revision === account.revision && current.owner === account.owner && current.token === account.token && current.storedToken === account.storedToken && current.storedUser === account.storedUser
   }
-  const preparing = () => request === welcomeRequest && sameAccount() && route.name === 'Main' && activeView.value === 'chats' && !chatStore.activeChat
+  const preparing = () => request === welcomeRequest && sameAccount() && route.name === 'Main' && activeView.value === entryView && isWelcomeEmptyView(activeView.value) && tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
   let sid
   welcomeBusy.value = true; welcomeError.value = ''
   try {
@@ -377,7 +491,7 @@ const sendWelcomePrompt = async (value) => {
     })).fullPath
     // Reuse the existing AI entry steps, but only activate after this request's navigation succeeds.
     await setActiveView('ai')
-    if (request !== welcomeRequest || !sameAccount() || route.name !== 'Main' || activeView.value !== 'ai' || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
+    if (request !== welcomeRequest || !sameAccount() || route.name !== 'Main' || activeView.value !== 'ai' || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
     activateAssistantChat()
     if (!isAiChat.value) return
     welcomeDestination = null
@@ -562,10 +676,7 @@ const requestCreateGroup = async () => {
 }
 provide('requestCreateGroup', requestCreateGroup)
 
-// Which contact / group the directory panes have selected. The middle pane
-// shows that record's detail card (Prism c2 / c3); null keeps the old view.
-const selectedContactId = ref(readMainState(route.query).contactId)
-const selectedGroupId = ref(readMainState(route.query).groupId)
+// Directory selection refs are declared above so welcome guards can read them synchronously.
 provide('selectedContactId', selectedContactId)
 provide('selectedGroupId', selectedGroupId)
 watch(() => route.fullPath, () => {

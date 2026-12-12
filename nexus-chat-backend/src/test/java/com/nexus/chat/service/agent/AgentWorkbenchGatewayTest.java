@@ -334,6 +334,66 @@ class AgentWorkbenchGatewayTest {
         }
 
         @Test
+        void summarizeAndTodoExtractValidateInputsAndFailClosedWithoutCoercingNullTodos() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            var messages = (MessageRepository) ReflectionTestUtils.getField(controller, "messageRepository");
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            when(members.findByChatId(5L)).thenReturn(List.of());
+            when(messages.countByChatId(5L)).thenReturn(12L);
+
+            var badStyle = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            badStyle.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+            badStyle.setOutputStyle("MARKDOWN_TABLE");
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001,
+                    assertThrows(AgentException.class, () -> controller.summarize(5L, badStyle, http)).getCode());
+
+            var badVis = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            badVis.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+            badVis.setVisibility(AgentEnums.Visibility.PUBLISH_TO_CHAT);
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001,
+                    assertThrows(AgentException.class, () -> controller.summarize(5L, badVis, http)).getCode());
+
+            var sumReq = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            sumReq.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+            sumReq.setRangeValue(50);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), anyMap()))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "error", "answer", "")))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "answer", "- 主题：对齐排期", "toolCalls", List.of(), "usage", Map.of("totalTokens", 42))));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202,
+                    assertThrows(AgentException.class, () -> controller.summarize(5L, sumReq, http)).getCode());
+            var sumOk = controller.summarize(5L, sumReq, http).getBody().getData();
+            assertEquals("- 主题：对齐排期", sumOk.get("summary"));
+            assertEquals(12L, sumOk.get("messageCount"));
+
+            var todoBadVis = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
+            todoBadVis.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_24H);
+            todoBadVis.setVisibility(AgentEnums.Visibility.PUBLISH_TO_CHAT);
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001,
+                    assertThrows(AgentException.class, () -> controller.todoExtract(5L, todoBadVis, http)).getCode());
+
+            var todoReq = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
+            todoReq.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_24H);
+            var invalidTodoResult = new java.util.LinkedHashMap<String, Object>();
+            invalidTodoResult.put("finishReason", "invalid_output");
+            invalidTodoResult.put("outputError", "输出中没有合法的 JSON");
+            invalidTodoResult.put("todos", null);
+            var nullTodoResult = new java.util.LinkedHashMap<String, Object>();
+            nullTodoResult.put("finishReason", "stop");
+            nullTodoResult.put("todos", null);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.TODO_EXTRACT), anyString(), eq(5L), anyMap()))
+                    .thenReturn(Map.of("result", invalidTodoResult))
+                    .thenReturn(Map.of("result", nullTodoResult))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "todos", List.of(), "answer", "{\"todos\":[]}", "toolCalls", List.of(), "usage", Map.of("totalTokens", 18))));
+            var invEx = assertThrows(AgentException.class, () -> controller.todoExtract(5L, todoReq, http));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202, invEx.getCode());
+            assertEquals("invalid_output", invEx.getDetails().get("finishReason"));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202,
+                    assertThrows(AgentException.class, () -> controller.todoExtract(5L, todoReq, http)).getCode());
+            var emptyOk = controller.todoExtract(5L, todoReq, http).getBody().getData();
+            assertEquals(List.of(), emptyOk.get("todos"));
+        }
+
+        @Test
         void ownedListDoesNotReplaceLegacyMessages() {
             var rows = List.of(Map.<String, Object>of("runId", "run_test_01", "answer", "answer"));
             when(runs.list(7L, "as_test")).thenReturn(rows);
@@ -389,6 +449,43 @@ class AgentWorkbenchGatewayTest {
         verify(scopes).invalidate(7L,sessions.get(0),true);verify(scopes).revokeSession(7L,sessions.get(0));python.verify();
         assertThrows(AgentException.class,()->gateway.invokeOneShot(7L,"alice",AgentEnums.OperationType.REPLY_SUGGEST,"input",5L,Map.of("scope","forged")));
         verify(scopes,times(1)).authorizeOneShotChat(eq(7L),anyString(),anyString(),eq(5L));
+    }
+
+    @Test
+    void oneShotAllowsOutputStyleOnlyForChatSummaryAndTranslatesPythonErrors() {
+        var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class);
+        gateway.setScopeService(scopes);
+        when(scopes.authorizeOneShotChat(eq(7L), anyString(), anyString(), eq(5L))).thenAnswer(i -> {
+            String session = i.getArgument(1), run = i.getArgument(2);
+            var range = com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded();
+            return new com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope(1, "one_grant", 7L, session, run, 1, 1, 1, List.of(5L), List.of(), range,
+                    com.nexus.chat.service.agent.scope.AgentScopeService.key(7L, session, 1, List.of(5L), List.of(), range));
+        });
+
+        // outputStyle rejected for non-CHAT_SUMMARY
+        assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
+                assertThrows(AgentException.class, () -> gateway.invokeOneShot(
+                        7L, "alice", AgentEnums.OperationType.TODO_EXTRACT, "提取待办", 5L,
+                        Map.of("outputStyle", "BULLET"))).getCode());
+        verify(scopes, never()).authorizeOneShotChat(eq(7L), anyString(), anyString(), eq(5L));
+
+        // CHAT_SUMMARY forwards outputStyle and translates Python 400 CONFIG failure while still revoking scope
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertEquals("BULLET", body.at("/input/outputStyle").asText());
+        }).andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"code\":\"AGENT_PARAM_40001\",\"reason\":\"CONFIG\",\"finishReason\":\"error\",\"message\":\"No model provider configured for this operation\"}"));
+        python.expect(requestTo("http://python/v1/agent/runs/purge")).andRespond(withSuccess("{\"purged\":0}", MediaType.APPLICATION_JSON));
+
+        var ex = assertThrows(AgentException.class, () -> gateway.invokeOneShot(
+                7L, "alice", AgentEnums.OperationType.CHAT_SUMMARY, "总结最近消息", 5L,
+                Map.of("summaryRangeType", "LAST_N_MESSAGES", "rangeValue", 80, "outputStyle", "BULLET")));
+        assertEquals(AgentErrorCode.AGENT_PARAM_40001, ex.getCode());
+        assertEquals("CONFIG", ex.getDetails().get("reason"));
+        verify(scopes, times(1)).invalidate(eq(7L), anyString(), eq(true));
+        verify(scopes, times(1)).revokeSession(eq(7L), anyString());
+        python.verify();
     }
 
     @Test

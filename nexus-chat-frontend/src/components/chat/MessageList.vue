@@ -2,7 +2,15 @@
   <div class="message-list" ref="listRef" @scroll="handleScroll">
     <el-button v-if="pendingNew" class="new-message-notice" @click="scrollToBottom" aria-live="polite">{{ pendingNew }} ↓</el-button>
     <div class="message-stream" ref="streamRef">
-    <el-button v-if="hasOlder" class="older-message-entry" :loading="loadingOlder" :disabled="loadingOlder" :aria-label="$t('historyLoadOlder')" @click="$emit('loadMore')">{{ $t('historyLoadOlder') }} ↑</el-button>
+    <el-button v-if="hasOlder && !loadingOlder" class="older-message-entry" :aria-label="$t('historyLoadOlder')" @click="$emit('loadMore')">{{ $t('historyLoadOlder') }} ↑</el-button>
+    <div v-else-if="loadingOlder" class="older-message-loading">
+      <ParticleSphereLoader
+        size="sm"
+        :visible="loadingOlder"
+        :active="loadingOlder"
+        :aria-label="$t('historyLoadOlder')"
+      />
+    </div>
     <template v-for="(msg, i) in messages" :key="msg.id">
     <div v-if="startsNewDay(i)" class="date-divider">
       <span class="date-pill">{{ formatDayLabel(msg.timestamp) }}</span>
@@ -44,6 +52,14 @@
             </svg>
           </span>
           <div class="message-actions">
+            <button
+              v-if="canCopyMessage(msg)"
+              type="button"
+              class="inline-action"
+              :title="$t('chat.copyText')"
+              :aria-label="$t('chat.copyText')"
+              @click="handleCopyText(msg.content)"
+            ><span class="material-symbols-outlined">content_copy</span></button>
             <button class="inline-action" :title="$t('chat.reply')" :aria-label="$t('chat.reply')" @click="$emit('reply', msg)"><span class="material-symbols-outlined">reply</span></button>
             <el-popover
               placement="top"
@@ -88,7 +104,28 @@
 
           <!-- Text Message -->
           <div v-else-if="msg.type === 'TEXT'" class="message-text">
-            {{ msg.content }}
+            <template v-if="messageSegments(msg.content)">
+              <template v-for="(seg, segIdx) in messageSegments(msg.content)" :key="segIdx">
+                <span v-if="seg.type === 'text'" class="message-text-segment">{{ seg.text }}</span>
+                <div v-else class="message-code-block">
+                  <div class="message-code-header">
+                    <span class="message-code-lang">{{ seg.lang || 'code' }}</span>
+                    <button
+                      type="button"
+                      class="message-code-copy"
+                      :title="$t('chat.copyCode')"
+                      :aria-label="$t('chat.copyCode')"
+                      @click="handleCopyText(seg.code)"
+                    >
+                      <span class="material-symbols-outlined">content_copy</span>
+                      <span>{{ $t('chat.copyCode') }}</span>
+                    </button>
+                  </div>
+                  <pre class="message-code-pre"><code>{{ seg.code }}</code></pre>
+                </div>
+              </template>
+            </template>
+            <template v-else>{{ msg.content }}</template>
           </div>
 
           <!-- Image Message -->
@@ -178,14 +215,17 @@
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { WarningFilled, Download, PictureFilled, Loading } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import { fileAPI } from '@/services/api'
 import { useSettingsStore } from '@/stores/settings'
 import { useUserStore } from '@/stores/user'
 import { createMessageFiles } from '@/utils/messageFiles.mjs'
+import { copyToClipboard, splitMessageCodeBlocks } from './chatAi.mjs'
 
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
@@ -282,6 +322,20 @@ const isGroupedWithPrev = (i) => {
   if (!cur || !prev) return false
   if (prev.senderId !== cur.senderId) return false
   return (messageCreatedMs(cur) - messageCreatedMs(prev)) < GROUP_GAP_MS
+}
+
+const canCopyMessage = (msg) =>
+  Boolean(msg && !msg.isRecalled && msg.type === 'TEXT' && typeof msg.content === 'string' && msg.content.length > 0)
+
+const messageSegments = (content) => splitMessageCodeBlocks(content)
+
+const handleCopyText = async (text) => {
+  try {
+    await copyToClipboard(text)
+    ElMessage.success(t('chat.copied'))
+  } catch {
+    ElMessage.error(t('chat.copyFailed'))
+  }
 }
 
 const canEditMessage = (msg) => {
@@ -440,8 +494,9 @@ const handleAvatarClick = (senderId) => {
 
 <style scoped>
 .message-stream { display: flex; flex-direction: column; flex-shrink: 0; width: 100%; }
-.older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); }
-.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--nx-text-primary); }
+.older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); background: var(--nx-chat-pill-bg, var(--nx-surface)); border-color: var(--nx-chat-pill-border, var(--nx-border)); }
+.older-message-loading { align-self: center; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; color: var(--nx-text-strong); }
+.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--nx-text-primary); background: var(--nx-chat-pill-bg, var(--nx-surface)); border-color: var(--nx-chat-pill-border, var(--nx-border)); }
 .message-list {
   overflow-anchor: none;
   box-sizing: border-box;
@@ -482,8 +537,8 @@ const handleAvatarClick = (senderId) => {
 .date-pill {
   padding: 4px 12px;
   border-radius: 9999px;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-chat-pill-bg, var(--nx-surface));
+  border: 1px solid var(--nx-chat-pill-border, var(--nx-border-subtle));
   color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
@@ -575,7 +630,7 @@ const handleAvatarClick = (senderId) => {
   color: var(--tg-message-in-text);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  border: 1px solid var(--nx-border-subtle);
+  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border-subtle));
   border-radius: 0 12px 12px 12px;
   box-shadow: var(--nx-shadow-sm);
 }
@@ -586,6 +641,7 @@ const handleAvatarClick = (senderId) => {
 
 .bubble-out {
   background: var(--tg-message-out);
+  border: 1px solid var(--nx-chat-bubble-out-border, transparent);
   border-radius: 12px 0 12px 12px;
   color: var(--tg-message-out-text);
   box-shadow: var(--nx-shadow-sm);
@@ -619,6 +675,68 @@ const handleAvatarClick = (senderId) => {
   letter-spacing: -0.005em;
   word-wrap: break-word;
   white-space: pre-wrap;
+}
+
+.message-text-segment {
+  white-space: pre-wrap;
+}
+
+.message-code-block {
+  margin: 6px 0;
+  border-radius: 8px;
+  border: 1px solid var(--nx-chat-border, var(--nx-border));
+  background: var(--nx-chat-code-bg, var(--nx-surface-deep));
+  overflow: hidden;
+  text-align: left;
+}
+
+.message-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--nx-chat-border, var(--nx-border-subtle));
+  font-size: 11px;
+  color: var(--nx-text-muted);
+}
+
+.message-code-lang {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  text-transform: lowercase;
+}
+
+.message-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--nx-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.message-code-copy:hover {
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
+}
+
+.message-code-copy .material-symbols-outlined {
+  font-size: 13px;
+}
+
+.message-code-pre {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+  color: var(--nx-text-primary);
 }
 
 .message-recalled {
@@ -696,8 +814,8 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  border: 1px solid var(--nx-border);
-  background: var(--nx-surface);
+  border: 1px solid var(--nx-chat-pill-border, var(--nx-border));
+  background: var(--nx-chat-pill-bg, var(--nx-surface));
   border-radius: 999px;
   font-size: 11px;
   color: var(--nx-text-secondary);
@@ -710,9 +828,9 @@ const handleAvatarClick = (senderId) => {
 }
 
 .reaction-pill.active {
-  border-color: var(--nx-primary);
-  color: var(--nx-text-strong);
-  background: var(--nx-tint-2);
+  border-color: var(--nx-chat-accent, var(--nx-primary));
+  color: var(--nx-chat-accent, var(--nx-text-strong));
+  background: var(--nx-chat-accent-soft, var(--nx-tint-2));
 }
 
 /* ── Attachments ────────────────────────────────────────── */
@@ -820,8 +938,8 @@ const handleAvatarClick = (senderId) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-border);
+  background: var(--nx-chat-code-bg, var(--nx-surface-hover));
+  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border));
   border-radius: 8px;
   color: var(--nx-text-strong);
   flex-shrink: 0;
@@ -880,8 +998,8 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-border);
+  background: var(--nx-chat-code-bg, var(--nx-surface-hover));
+  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border));
   color: var(--nx-text-strong);
   transition: all 0.15s ease;
   flex-shrink: 0;
@@ -1011,8 +1129,8 @@ const handleAvatarClick = (senderId) => {
     top: 50%;
     transform: translateY(-50%);
     padding: 2px;
-    background: var(--nx-surface);
-    border: 1px solid var(--nx-border);
+    background: var(--nx-chat-pill-bg, var(--nx-surface));
+    border: 1px solid var(--nx-chat-pill-border, var(--nx-border));
     box-shadow: var(--nx-shadow-sm);
     border-radius: 6px;
     opacity: 0;
@@ -1065,7 +1183,7 @@ const handleAvatarClick = (senderId) => {
 }
 
 .check-icon.read {
-  color: var(--nx-text-strong);
+  color: var(--nx-chat-accent, var(--nx-text-strong));
 }
 
 .failed-status {

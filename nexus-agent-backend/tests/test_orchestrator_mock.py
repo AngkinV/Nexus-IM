@@ -58,12 +58,12 @@ def _patch_tools(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_summary_emits_meta_tool_delta_done():
+async def test_chat_summary_fails_closed_without_real_model():
     req = InvokeRequest(
         traceId="tr_test_1",
         actor=Actor(userId=1001, username="alice"),
         session=Session(sessionId="as_test_1", operationType="CHAT_SUMMARY"),
-        input=InputPayload(text="总结一下", chatId=20001),
+        input=InputPayload(text="总结一下", chatId=20001, outputStyle="BULLET"),
         options=Options(),
         runId=(run_id := next_run_id("run_mock")),
         scope=make_scope(1001, session_id="as_test_1", run_id=run_id, chats=[20001]),
@@ -71,15 +71,124 @@ async def test_chat_summary_emits_meta_tool_delta_done():
     events = [e async for e in orchestrator.run_agent(req)]
     names = [e.name for e in events]
     assert names[0] == "meta"
-    assert "tool_call" in names and "tool_result" in names
-    assert "delta" in names
-    assert "usage" in names
+    assert "error" in names
+    assert "delta" not in names
     assert names[-2] == "done"
     assert names[-1] == "__final__"
 
+    err = next(e for e in events if e.name == "error")
+    assert err.data["code"] == "AGENT_PARAM_40001"
+    assert err.data["reason"] == "CONFIG"
     final = events[-1].data["result"]
-    assert final["answer"]
-    assert any(tc["toolName"] == "get_recent_messages" and tc["status"] == "SUCCESS" for tc in final["toolCalls"])
+    assert final["finishReason"] == "error"
+    assert final["answer"] == ""
+
+
+@pytest.mark.asyncio
+async def test_todo_extract_fails_closed_without_real_model():
+    req = InvokeRequest(
+        traceId="tr_test_todo_1",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_test_todo_1", operationType="TODO_EXTRACT"),
+        input=InputPayload(text="提取待办", chatId=20001),
+        options=Options(),
+        runId=(run_id := next_run_id("run_mock")),
+        scope=make_scope(1001, session_id="as_test_todo_1", run_id=run_id, chats=[20001]),
+    )
+    events = [e async for e in orchestrator.run_agent(req)]
+    err = next(e for e in events if e.name == "error")
+    assert err.data["code"] == "AGENT_PARAM_40001"
+    assert err.data["reason"] == "CONFIG"
+    final = events[-1].data["result"]
+    assert final["finishReason"] == "error"
+    assert final["todos"] is None
+
+
+@pytest.mark.asyncio
+async def test_invoke_route_fail_closed_for_summary_and_todo_and_keeps_empty_todos(monkeypatch):
+    import json
+    from app import routes
+    from app.llm import LLMChunk, ProviderConfig
+
+    # 1. No configured model -> HTTP 400 AGENT_PARAM_40001 (never fake 200)
+    sum_req = InvokeRequest(
+        traceId="tr_route_1",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_route_1", operationType="CHAT_SUMMARY"),
+        input=InputPayload(text="总结", chatId=20001, outputStyle="BULLET"),
+        options=Options(),
+        runId=(rid := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_route_1", run_id=rid, chats=[20001]),
+    )
+    res_unconfigured = await routes.invoke(sum_req, ctx={"actorUserId": 1001, "traceId": "tr_route_1", "provider": None})
+    assert res_unconfigured.status_code == 400
+    body = json.loads(res_unconfigured.body)
+    assert body["code"] == "AGENT_PARAM_40001"
+    assert body["reason"] == "CONFIG"
+
+    # 2. Real model returns invalid JSON for TODO_EXTRACT -> HTTP 502 invalid_output (never 200 with [])
+    monkeypatch.setattr(
+        orchestrator,
+        "_resolve_provider_config",
+        lambda provider: ProviderConfig(name="openai", base_url=None, model="m", api_key="sk-test"),
+    )
+
+    def _install_fake(chunks):
+        class _Client:
+            async def complete(self, messages, tools=None, **kw):
+                for item in chunks:
+                    if isinstance(item, Exception):
+                        raise item
+                    yield item
+
+        monkeypatch.setattr(orchestrator, "build_client", lambda cfg: _Client())
+
+    _install_fake([LLMChunk(kind="text", text="not json"), LLMChunk(kind="finish", finish_reason="stop")])
+    todo_invalid = InvokeRequest(
+        traceId="tr_route_2",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_route_2", operationType="TODO_EXTRACT"),
+        input=InputPayload(text="提取待办", chatId=20001),
+        options=Options(maxIterations=1),
+        runId=(rid2 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_route_2", run_id=rid2, chats=[20001]),
+    )
+    res_invalid = await routes.invoke(todo_invalid, ctx={"actorUserId": 1001, "traceId": "tr_route_2", "provider": None})
+    assert res_invalid.status_code == 502
+    invalid_body = json.loads(res_invalid.body)
+    assert invalid_body["code"] == "AGENT_MODEL_50202"
+    assert invalid_body["finishReason"] == "invalid_output"
+    assert invalid_body.get("outputError")
+
+    # 3. Real model raises -> HTTP 502 AGENT_MODEL_50202 (never 200 with display error text)
+    _install_fake([RuntimeError("upstream failure")])
+    sum_err = InvokeRequest(
+        traceId="tr_route_3",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_route_3", operationType="CHAT_SUMMARY"),
+        input=InputPayload(text="总结", chatId=20001, outputStyle="BULLET"),
+        options=Options(),
+        runId=(rid3 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_route_3", run_id=rid3, chats=[20001]),
+    )
+    res_err = await routes.invoke(sum_err, ctx={"actorUserId": 1001, "traceId": "tr_route_3", "provider": None})
+    assert res_err.status_code == 502
+    assert json.loads(res_err.body)["code"] == "AGENT_MODEL_50202"
+
+    # 4. Real model returns legitimate empty todos -> HTTP 200 with todos=[]
+    _install_fake([LLMChunk(kind="text", text='```json\n{"todos": []}\n```'), LLMChunk(kind="finish", finish_reason="stop")])
+    todo_empty = InvokeRequest(
+        traceId="tr_route_4",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_route_4", operationType="TODO_EXTRACT"),
+        input=InputPayload(text="提取待办", chatId=20001),
+        options=Options(),
+        runId=(rid4 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_route_4", run_id=rid4, chats=[20001]),
+    )
+    res_empty = await routes.invoke(todo_empty, ctx={"actorUserId": 1001, "traceId": "tr_route_4", "provider": None})
+    assert res_empty.result.finishReason == "stop"
+    assert res_empty.result.todos == []
 
 
 @pytest.mark.asyncio

@@ -206,8 +206,9 @@ const handleUploadError = (error) => {
   gap: 8px;
   padding: 6px 10px;
   margin-bottom: 8px;
-  background: var(--nx-surface-deep);
-  border-left: 2px solid var(--nx-primary);
+  background: var(--nx-chat-pinned-bg, var(--nx-surface-deep));
+  border: 1px solid var(--nx-chat-border, transparent);
+  border-left: 2px solid var(--nx-chat-accent, var(--nx-primary));
   border-radius: 3px;
 }
 
@@ -265,16 +266,16 @@ const handleUploadError = (error) => {
   padding: 6px;
   background: var(--field-bg);
   border-radius: 22px;
-  box-shadow: 0 0 0 1px var(--field-ring) inset;
+  box-shadow: 0 0 0 1px var(--field-ring) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
   transition: box-shadow var(--field-ease);
 }
 
 .composer:hover {
-  box-shadow: 0 0 0 1px var(--field-ring-hover) inset;
+  box-shadow: 0 0 0 1px var(--field-ring-hover) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
 }
 
 .composer:focus-within {
-  box-shadow: 0 0 0 1px var(--field-ring-focus) inset;
+  box-shadow: 0 0 0 1px var(--field-ring-focus) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
 }
 
 .composer-tools {
@@ -363,12 +364,12 @@ const handleUploadError = (error) => {
 }
 
 .send-btn {
-  background: var(--nx-primary);
-  color: var(--nx-on-primary);
+  background: var(--nx-chat-send-bg, var(--nx-primary));
+  color: var(--nx-chat-send-text, var(--nx-on-primary));
 }
 
 .send-btn:hover {
-  background: var(--nx-primary-hover);
+  background: var(--nx-chat-send-hover, var(--nx-primary-hover));
 }
 
 @media (max-width: 768px), (pointer: coarse) {

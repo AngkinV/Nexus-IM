@@ -113,9 +113,9 @@ export const agentAPI = {
     resetLongTermMemory: () =>
         apiClient.post('/agent/memory/reset', {}),
 
-    /** Mode B endpoints — exposed but not wired in the first iteration. */
-    summarize: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/summarize`, payload),
-    todoExtract: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/todo-extract`, payload),
+    /** Mode B endpoints — explicit user-triggered private chat actions. */
+    summarize: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/summarize`, payload, config),
+    todoExtract: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/todo-extract`, payload, config),
     replySuggest: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/reply-suggest`, payload),
     replyPublish: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/reply-publish`, payload),
 

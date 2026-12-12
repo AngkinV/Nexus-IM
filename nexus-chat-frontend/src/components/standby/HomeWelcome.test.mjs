@@ -26,14 +26,20 @@ function keyboardFixture({ mobile = false, loggedIn = true } = {}) {
 }
 const key = extra => ({ key: 'Enter', preventDefault() {}, ...extra })
 
-test('only the unselected chat homepage chooses HomeWelcome before the retained standby', () => {
-  const branch = block(middle, '<HomeWelcome', '<!-- Existing standby')
-  assert.match(branch, /v-else-if="activeView === 'chats'"/)
-  assert.doesNotMatch(branch, /ComputerEye|grid-overlay|standby-telemetry/)
-  assert.ok(middle.indexOf('v-else-if="chatStore.activeChat"') < middle.indexOf('<HomeWelcome'))
-  assert.ok(middle.indexOf('v-else-if="detailContact"') < middle.indexOf('<HomeWelcome'))
-  assert.ok(middle.indexOf('v-else-if="detailGroup"') < middle.indexOf('<HomeWelcome'))
-  assert.match(middle, /<ComputerEye \/>/, 'Other standby uses are not removed')
+test('unselected chats, directory views and AI transient state unify on HomeWelcome with contextual actions and zero ComputerEye mounts', () => {
+  const branch = block(middle, '<div v-else class="welcome-empty-stage">', '\n  </div>\n</template>')
+  assert.match(branch, /<HomeWelcome/)
+  assert.match(branch, /showDirectoryActions/)
+  assert.match(branch, /openAddContact/)
+  assert.match(branch, /openNewGroup/)
+  assert.match(branch, /openNewChat/)
+  assert.doesNotMatch(middle, /<ComputerEye\b|import ComputerEye\b/, 'MiddlePanel no longer mounts ComputerEye')
+  assert.doesNotMatch(branch, /grid-overlay|standby-telemetry/)
+  assert.ok(middle.indexOf('v-if="isAiAssistant"') < middle.indexOf('class="welcome-empty-stage"'))
+  assert.ok(middle.indexOf('v-else-if="detailContact"') < middle.indexOf('class="welcome-empty-stage"'))
+  assert.ok(middle.indexOf('v-else-if="detailGroup"') < middle.indexOf('class="welcome-empty-stage"'))
+  assert.ok(middle.indexOf('v-else-if="chatStore.activeChat"') < middle.indexOf('class="welcome-empty-stage"'))
+  assert.ok(readFileSync(new URL('./ComputerEye.vue', import.meta.url), 'utf8').length > 0, 'Shared ComputerEye file is preserved')
   assert.match(main, /v-model:welcome-draft="welcomeDraft"/)
   assert.match(main, /@submit-ai-prompt="sendWelcomePrompt"/)
   assert.match(main, /@open-ai="openAiAssistant"/)
@@ -102,7 +108,13 @@ test('local theme, small-screen wrapping, reduced motion, page visibility and ke
 function mainFixture(overrides = {}) {
   const calls = [], watchers = []
   const ref = value => ({ value })
-  const route = { name: 'Main', fullPath: '/main', query: {} }, activeView = ref('chats'), isAiChat = ref(false)
+  const initialView = overrides.view || 'chats'
+  const route = { name: 'Main', fullPath: initialView === 'chats' ? '/main' : `/main?view=${initialView}`, query: { ...(overrides.query || {}) } }
+  const activeView = ref(initialView), isAiChat = ref(false)
+  const selectedContactId = ref(overrides.contactId ?? null)
+  const selectedGroupId = ref(overrides.groupId ?? null)
+  const ENTRANCE_PHASE = { IDLE: 'idle', ENTERING: 'entering' }
+  const tavernEntrance = { state: { phase: overrides.tavernPhase || ENTRANCE_PHASE.IDLE } }
   const chatStore = { activeChat: null }
   const fixtureToken = Symbol('isolated session identity')
   const account = { revision: 1, owner: 7, token: fixtureToken, storedToken: fixtureToken, storedUser: '{"id":7}' }
@@ -136,13 +148,13 @@ function mainFixture(overrides = {}) {
     flush()
   }
   const code = block(main, "const welcomeDraft = ref('')", '\nconst agentHistoryFocusSignal')
-  const state = new Function('ref', 'watch', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
+  const state = new Function('ref', 'watch', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'selectedContactId', 'selectedGroupId', 'tavernEntrance', 'ENTRANCE_PHASE', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
     `let mainAlive = true;\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false } };`)(
-    ref, watch, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, () => workspace,
+    ref, watch, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, selectedContactId, selectedGroupId, tavernEntrance, ENTRANCE_PHASE, () => workspace,
     { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), ref(null), ref(null), setActiveView, activateAssistantChat,
     { error: value => calls.push(['error', value]) }, value => value)
   state.welcomeDraft.value = '  hello  '
-  return { ...state, calls, account, userStore, agentStore, route, activeView, chatStore, flush }
+  return { ...state, calls, account, userStore, agentStore, route, activeView, chatStore, selectedContactId, selectedGroupId, tavernEntrance, flush }
 }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 
@@ -192,4 +204,35 @@ test('leaving home, changing account, unmounting or losing AI navigation prevent
   const navigation = mainFixture({ destination: '/main?view=groups' })
   await navigation.sendWelcomePrompt('hello')
   assert.equal(navigation.calls.some(call => call[0] === 'send'), false)
+})
+
+test('unselected contacts, groups and transient AI empty states can submit welcome prompts, while open details and tavern remain blocked', async () => {
+  for (const view of ['contacts', 'groups', 'ai']) {
+    const fixture = mainFixture({ view })
+    await fixture.sendWelcomePrompt('hello')
+    assert.deepEqual(fixture.calls, [['create'], ['select', 'session-home'], ['scope', 'session-home'], ['open'], ['activate'], ['send', 'hello', []]], view)
+    assert.equal(fixture.welcomeDraft.value, '')
+    assert.equal(fixture.welcomeBusy.value, false)
+  }
+
+  for (const blocked of [
+    mainFixture({ view: 'contacts', contactId: 42 }),
+    mainFixture({ view: 'contacts', query: { contactId: '42' } }),
+    mainFixture({ view: 'groups', groupId: 9 }),
+    mainFixture({ view: 'groups', query: { groupId: '9' } }),
+    mainFixture({ view: 'companion' }),
+    mainFixture({ view: 'chats', tavernPhase: 'entering' })
+  ]) {
+    await blocked.sendWelcomePrompt('hello')
+    assert.deepEqual(blocked.calls, [])
+  }
+
+  const creation = deferred()
+  const openedDetailMidFlight = mainFixture({ view: 'contacts', create: () => creation.promise })
+  const pending = openedDetailMidFlight.sendWelcomePrompt('hello')
+  openedDetailMidFlight.selectedContactId.value = 12
+  openedDetailMidFlight.flush()
+  creation.resolve('session-home')
+  await pending
+  assert.deepEqual(openedDetailMidFlight.calls, [['create']])
 })

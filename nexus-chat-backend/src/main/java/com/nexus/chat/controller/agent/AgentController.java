@@ -399,19 +399,32 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String username = getUsername(httpRequest);
         checkChatMembershipIfPresent(userId, chatId);
+        if (request.getVisibility() != null && request.getVisibility() != AgentEnums.Visibility.PRIVATE_ONLY) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Only PRIVATE_ONLY visibility is supported for chat summary");
+        }
+        String outputStyle = request.getOutputStyle() == null || request.getOutputStyle().isBlank()
+                ? "BULLET" : request.getOutputStyle().trim();
+        if (!"BULLET".equals(outputStyle)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Unsupported outputStyle: " + outputStyle);
+        }
 
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("summaryRangeType", request.getSummaryRangeType().name());
         extra.put("rangeValue", request.getRangeValue() == null ? 80 : request.getRangeValue());
-        extra.put("outputStyle", request.getOutputStyle());
+        extra.put("outputStyle", outputStyle);
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.CHAT_SUMMARY,
                 "总结本会话最近 " + extra.get("rangeValue") + " 条消息", chatId, extra);
         Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+        requireOneShotSuccess(result, "Chat summary");
+        if (!(result.get("answer") instanceof String summary) || summary.isBlank()) {
+            throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Chat summary returned empty content",
+                    Map.of("finishReason", "invalid_output"));
+        }
 
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("summary", result.getOrDefault("answer", ""));
+        data.put("summary", summary);
         data.put("participants", chatMemberRepository.findByChatId(chatId).stream().map(cm -> "u_" + cm.getUserId()).toList());
         data.put("messageCount", messageRepository.countByChatId(chatId));
         data.put("toolCalls", result.get("toolCalls"));
@@ -428,6 +441,9 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String username = getUsername(httpRequest);
         checkChatMembershipIfPresent(userId, chatId);
+        if (request.getVisibility() != null && request.getVisibility() != AgentEnums.Visibility.PRIVATE_ONLY) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Only PRIVATE_ONLY visibility is supported for todo extraction");
+        }
 
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("summaryRangeType", request.getSummaryRangeType().name());
@@ -437,10 +453,19 @@ public class AgentController {
                 userId, username, AgentEnums.OperationType.TODO_EXTRACT,
                 "从最近的会话消息中提炼待办事项", chatId, extra);
         Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+        requireOneShotSuccess(result, "Todo extraction");
+        Object todos = result.get("todos");
+        if (!(todos instanceof List<?>)) {
+            String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("finishReason", "invalid_output");
+            if (outputError != null) details.put("outputError", outputError);
+            throw new AgentException(AgentErrorCode.AGENT_MODEL_50202,
+                    outputError != null ? outputError : "Todo extraction returned invalid structured output", details);
+        }
 
         Map<String, Object> data = new LinkedHashMap<>();
-        Object todos = result.get("todos");
-        data.put("todos", todos instanceof List<?> ? todos : List.of());
+        data.put("todos", todos);
         data.put("rawAnswer", result.getOrDefault("answer", ""));
         data.put("toolCalls", result.get("toolCalls"));
         data.put("usage", result.get("usage"));
@@ -533,6 +558,25 @@ public class AgentController {
             try { cleanup.run(); } catch(RuntimeException e) { if(failure == null) failure=e; }
         }
         if(failure != null) throw failure;
+    }
+
+    private void requireOneShotSuccess(Map<String, Object> result, String operationLabel) {
+        Object finishReason = result.get("finishReason");
+        if (finishReason == null || "stop".equals(finishReason)) {
+            return;
+        }
+        String finish = String.valueOf(finishReason);
+        String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("finishReason", finish);
+        if (outputError != null) {
+            details.put("outputError", outputError);
+        }
+        if ("timeout".equals(finish)) {
+            throw new AgentException(AgentErrorCode.AGENT_TIMEOUT_50401, operationLabel + " timed out", details);
+        }
+        throw new AgentException(AgentErrorCode.AGENT_MODEL_50202,
+                outputError != null ? outputError : operationLabel + " failed", details);
     }
 
     private Integer toInt(Object value) {

@@ -11,24 +11,35 @@
       </el-dropdown-menu></template></el-dropdown></div>
     </header>
     <div class="board-dock"><AgentExecutionBoard :run="lastReply" :model-label="modelLabel" @preview="openArtifact" /></div>
-    <div ref="feed" class="feed" @scroll.passive="checkScroll"><div class="reading-column">
-      <section v-if="!agent.hasMessages" class="welcome"><h3>{{ g('agent.welcomeTitle') }}</h3><p>{{ g('agent.welcomeBody') }}</p><div class="suggestions"><button v-for="item in examples" :key="item" type="button" @click="composer?.prefill(g(`agent.examples.${item}`))">{{ g(`agent.examples.${item}`) }} <span aria-hidden="true">↗</span></button></div></section>
-      <article v-for="msg in agent.messages" :key="msg.id" :class="msg.role === 'user' ? 'user-message' : 'assistant-message'">
-        <template v-if="msg.role === 'user'"><div class="user-copy"><p>{{ msg.content }}</p><small>{{ time(msg.createdAt) }}<span v-if="msg.createdAt"> · </span>{{ user.currentUser?.nickname || g('agent.you') }}</small></div><span class="avatar"><img v-if="user.currentUser?.avatar" :src="user.currentUser.avatar" alt="" /><span v-else aria-hidden="true" class="material-symbols-outlined">person</span></span></template>
-        <template v-else><span class="avatar ai" aria-hidden="true"><span class="material-symbols-outlined">smart_toy</span></span><div class="reply">
-          <AgentTrace v-if="msg.scopeState !== 'unavailable' && (msg.trace?.length || msg.status === 'streaming')" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
-          <div v-if="msg.scopeState === 'unavailable' || msg.content || msg.status !== 'streaming'" class="answer-card"><AgentMarkdown v-if="msg.content" :content="msg.content" :sources="msg.sources || []" @source="s => openSources(msg, s)" />
-            <p v-if="msg.scopeState === 'unavailable'" class="diagnostic" role="status">{{ g('agentScope.resultUnavailable') }}</p>
-            <p v-else-if="msg.error" class="diagnostic" role="alert">{{ errorText(msg.error) }}<small>{{ describeModelError(msg.error).detail }}</small></p>
-            <p v-else-if="['interrupted','cancelled','limited','failed','partial','stop_requested'].includes(stateOfRun(msg))" class="diagnostic">{{ t('state.' + stateOfRun(msg)) }}<span v-if="msg.finishReason && stateOfRun(msg) !== 'stop_requested'"> · {{ msg.finishReason }}</span></p>
-            <CompanionContextNote v-if="msg.scopeState !== 'unavailable'" :show-skills="false" :receipt="msg.trace?.findLast(s => s.kind === 'context') || null" />
-            <div v-if="msg.artifacts?.length" class="reply-files"><button v-for="f in msg.artifacts" :key="f.id" type="button" @click="openArtifact(f)"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ f.name }}</button></div>
-            <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
-          </div>
-        </div></template>
-      </article>
-    </div></div>
-    <AgentComposer ref="composer" :options="options" @manage-kb="kbOpen = true" />
+    <div class="workbench-chat-surface nx-chat-reference">
+      <div ref="feed" class="feed" @scroll.passive="checkScroll"><div class="reading-column">
+        <div v-if="(agent.switching || refreshing) && !agent.hasMessages" class="feed-loading">
+          <ParticleSphereLoader size="md" :visible="agent.switching || refreshing" :active="agent.switching || refreshing" :aria-label="g('common.loading')" />
+        </div>
+        <section v-else-if="!agent.hasMessages" class="welcome"><h3>{{ g('agent.welcomeTitle') }}</h3><p>{{ g('agent.welcomeBody') }}</p><div class="suggestions"><button v-for="item in examples" :key="item" type="button" @click="composer?.prefill(g(`agent.examples.${item}`))">{{ g(`agent.examples.${item}`) }} <span aria-hidden="true">↗</span></button></div></section>
+        <div v-if="(agent.switching || refreshing) && agent.hasMessages" class="feed-refreshing">
+          <ParticleSphereLoader size="sm" :visible="agent.switching || refreshing" :active="agent.switching || refreshing" :aria-label="g('common.loading')" />
+        </div>
+        <article v-for="msg in agent.messages" :key="msg.id" :class="msg.role === 'user' ? 'user-message' : 'assistant-message'">
+          <template v-if="msg.role === 'user'"><div class="user-copy"><p>{{ msg.content }}</p><small>{{ time(msg.createdAt) }}<span v-if="msg.createdAt"> · </span>{{ user.currentUser?.nickname || g('agent.you') }}</small></div><span class="avatar"><img v-if="user.currentUser?.avatar" :src="user.currentUser.avatar" alt="" /><span v-else aria-hidden="true" class="material-symbols-outlined">person</span></span></template>
+          <template v-else><span class="avatar ai" aria-hidden="true"><span class="material-symbols-outlined">smart_toy</span></span><div class="reply">
+            <AgentTrace v-if="msg.scopeState !== 'unavailable' && (msg.trace?.length || msg.status === 'streaming')" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
+            <div v-if="isLivePendingReply(msg)" class="live-pending-loader">
+              <ParticleSphereLoader size="sm" :visible="isLivePendingReply(msg)" :active="isLivePendingReply(msg)" :aria-label="g('common.loading')" />
+            </div>
+            <div v-if="msg.scopeState === 'unavailable' || msg.content || msg.status !== 'streaming'" class="answer-card"><AgentMarkdown v-if="msg.content" :content="msg.content" :sources="msg.sources || []" @source="s => openSources(msg, s)" />
+              <p v-if="msg.scopeState === 'unavailable'" class="diagnostic" role="status">{{ g('agentScope.resultUnavailable') }}</p>
+              <p v-else-if="msg.error" class="diagnostic" role="alert">{{ errorText(msg.error) }}<small>{{ describeModelError(msg.error).detail }}</small></p>
+              <p v-else-if="['interrupted','cancelled','limited','failed','partial','stop_requested'].includes(stateOfRun(msg))" class="diagnostic">{{ t('state.' + stateOfRun(msg)) }}<span v-if="msg.finishReason && stateOfRun(msg) !== 'stop_requested'"> · {{ msg.finishReason }}</span></p>
+              <CompanionContextNote v-if="msg.scopeState !== 'unavailable'" :show-skills="false" :receipt="msg.trace?.findLast(s => s.kind === 'context') || null" />
+              <div v-if="msg.artifacts?.length" class="reply-files"><button v-for="f in msg.artifacts" :key="f.id" type="button" @click="openArtifact(f)"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ f.name }}</button></div>
+              <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
+            </div>
+          </div></template>
+        </article>
+      </div></div>
+      <AgentComposer ref="composer" :options="options" @manage-kb="kbOpen = true" />
+    </div>
     <AgentArtifactDrawer v-model:visible="drawerOpen" :session-id="agent.sessionId || ''" :artifact="selectedFile" :run="fileRun" :artifacts="files" @select="openArtifact" />
     <AgentProviderSettings v-model:visible="providersOpen" /><KnowledgeBaseManager v-model:visible="kbOpen" />
     <el-dialog v-model="memoryOpen" :title="t('memories')" width="min(600px,94vw)" append-to-body destroy-on-close><AgentMemoryPanel v-if="memoryOpen" :session-id="agent.sessionId || ''" /></el-dialog>
@@ -47,6 +58,10 @@ import { describeModelError, useAgentProvidersStore } from '@/stores/agentProvid
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
+import { agentOwnerId } from '@/services/agentApi'
+import { executeWorkbenchHandoff, isLivePendingAgentReply } from '@/components/chat/chatAi.mjs'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
+import '@/styles/chat-reference.css'
 import AgentComposer from './AgentComposer.vue'
 import AgentTrace from './AgentTrace.vue'
 import AgentExecutionBoard from './AgentExecutionBoard.vue'
@@ -79,6 +94,11 @@ const activeChannel = computed(() => providers.chatProviders.find(x => x.id === 
 const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p.displayName || p.provider,p.defaultModel].filter(Boolean).join(' · ') : t('server') })
 const sessionTitle = computed(() => agent.activeSession?.title || g('agent.title'))
 const stateOfRun = run => buildRunPresentation(run.trace || [], { runId: run.runId, status: run.status, live: agent.streaming && run.status === 'streaming' }).summary.state
+const isLivePendingReply = msg => isLivePendingAgentReply(msg, {
+  lastReplyId: lastReply.value?.id,
+  streaming: agent.streaming,
+  runState: stateOfRun(msg)
+})
 const stateLabel = computed(() => { const run = lastReply.value; return t('state.' + (run ? stateOfRun(run) : agent.streaming ? 'unknown' : 'idle')) })
 const time = date => date && dayjs(date).isValid() ? dayjs(date).format('HH:mm:ss') : ''
 // Declining a confirmation dialog is a decision, not a failure to report.
@@ -142,17 +162,56 @@ watch(() => agent.sessionId, sid => {
 })
 watch(() => agent.messages.length, async () => { await nextTick(); if (agent.hasMessages) bottom() })
 watch(() => { const m = lastReply.value; return [m?.content?.length,m?.trace?.length,m?.trace?.at(-1)?.text?.length] }, async () => { if (follow.value) { await nextTick(); bottom() } })
-onMounted(async () => {
+let alive = true
+let mountHydration = Promise.resolve()
+onMounted(() => {
   window.addEventListener('keydown', shortcut)
-  try { await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()]); /* Older pickers also stored embedding credential IDs. Never send those for chat. */ if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null); if (agent.sessionId) await workspace.load(agent.sessionId) } catch(e) { fail(e) }
+  mountHydration = (async () => {
+    try { await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()]); /* Older pickers also stored embedding credential IDs. Never send those for chat. */ if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null); if (agent.sessionId) await workspace.load(agent.sessionId) } catch(e) { fail(e) }
+  })()
 })
-onUnmounted(() => { clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
+onUnmounted(() => { alive = false; clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
+
+function prepareHandoff({ sid, targets, draftText, isCurrent: callerCurrent } = {}) {
+  const startOwner = agentOwnerId()
+  const startRevision = user.captureSession().revision
+  return executeWorkbenchHandoff({
+    sid,
+    targets,
+    draftText,
+    waitReady: () => mountHydration,
+    isCurrent: () =>
+      alive &&
+      activeView.value === 'ai' &&
+      startOwner != null &&
+      agentOwnerId() === startOwner &&
+      user.captureSession().revision === startRevision &&
+      agent.sessionId === sid &&
+      (typeof callerCurrent !== 'function' || callerCurrent()),
+    workspace,
+    nextTick,
+    prefill: text => {
+      if (!composer.value) return false
+      composer.value.prefill(text)
+      return true
+    }
+  })
+}
+defineExpose({ prepareHandoff })
 </script>
 
 <style scoped>
 .workbench{--wb-base:var(--nx-bg);--wb-panel:var(--nx-surface);--wb-card:var(--nx-surface-deep);--wb-line:var(--nx-border);--wb-mono:'JetBrains Mono',ui-monospace,monospace;display:flex;flex-flow:column;flex:1;min-width:0;height:100%;min-height:0;background:var(--wb-base);color:var(--nx-text-primary);overflow:hidden;font-family:'Geist Sans',system-ui,sans-serif}.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;min-height:44px;border-bottom:1px solid var(--wb-line);padding:3px 14px;background:var(--nx-bg-rail)}.breadcrumb,.header-actions,.state-pill,.model-btn,.output-count,.reply-actions,.reply-files{display:flex;align-items:center;gap:6px}.breadcrumb{min-width:0}.breadcrumb h2,.root-name,.model-text{font:12px/1.5 var(--wb-mono);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.root-name{color:var(--nx-text-muted);flex:none}.state-pill,.output-count,.model-btn,.icon-btn{border-radius:5px}.state-pill,.output-count,.model-btn{font:11px/1.4 var(--wb-mono);background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:3px 6px}.state-pill{white-space:nowrap;font-size:10px;gap:4px}.state-pill i{display:inline-block;background:var(--nx-text-muted);width:5px;height:5px;border-radius:50%}.state-pill i.active{background:var(--nx-primary)}.icon-btn{display:grid;place-items:center;width:28px;height:28px;flex:none;color:var(--nx-text-secondary)}.header-actions{flex:none}.model-text{max-width:150px;font-size:11px}.material-symbols-outlined{font-size:17px}.controls button:hover,.reply-actions button:hover,.suggestions button:hover,.reply-files button:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}.workbench button:focus-visible{outline:2px solid var(--nx-primary);outline-offset:2px}.workbench button:disabled{opacity:.4;cursor:not-allowed}.board-dock{position:relative;z-index:3;flex:none;min-width:0;padding:8px 16px 0}.board-dock>*{max-width:1120px;margin:0 auto}
 .feed{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:thin;scrollbar-color:var(--nx-border-strong) transparent;padding:16px}.reading-column{max-width:1120px;margin:0 auto;display:grid;gap:22px;min-width:0;padding-bottom:4px}.welcome h3{font-size:20px;font-weight:600;color:var(--nx-text-strong)}.welcome p,.source-list p{margin:7px 0;color:var(--nx-text-secondary);font-size:14px;line-height:1.6}.suggestions,.reply-files{display:flex;gap:6px;flex-wrap:wrap}.suggestions{margin-top:10px}.suggestions button,.reply-files button{font-size:12px;background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);border-radius:16px;padding:4px 9px;overflow-wrap:anywhere}.user-message,.assistant-message{display:flex;align-items:flex-start;gap:10px;min-width:0}.user-message{justify-content:flex-end;padding-left:32px}.user-copy{min-width:0;text-align:right;max-width:84%}.user-copy p{text-align:start;background:var(--nx-surface-card);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:10px 14px;border-radius:14px 3px 14px 14px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6}.user-copy small,.reply-actions small,.source-list small{font:10.5px/1.5 var(--wb-mono);color:var(--nx-text-muted)}.avatar{flex:none;display:grid;place-items:center;border:1px solid var(--nx-border);border-radius:50%;width:30px;height:30px;background:var(--nx-surface-hover);color:var(--nx-text-primary);overflow:hidden}.avatar img{width:100%;height:100%;object-fit:cover}.reply{display:grid;gap:9px;flex:1;min-width:0}.answer-card{max-width:768px;background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:14px;border-radius:12px}.reply-actions,.reply-files{margin-top:10px}.reply-actions{flex-wrap:wrap;border-top:1px solid var(--nx-border-subtle);padding-top:5px;gap:4px}.reply-actions button,.reply-files button{display:inline-flex;align-items:center;gap:3px}.reply-actions button{font-size:11px;padding:4px;border-radius:4px;color:var(--nx-text-secondary)}.reply-actions small{margin-left:auto}.reply-actions .material-symbols-outlined,.reply-files .material-symbols-outlined{font-size:14px}.diagnostic{font-size:13px;padding:6px 0;overflow-wrap:anywhere}.source-list section{display:grid;gap:4px;padding:10px 0;border-bottom:1px solid var(--nx-border)}.source-list p{white-space:pre-wrap}.source-list a{overflow-wrap:anywhere;text-decoration:underline;color:var(--nx-text-strong)}.params{display:grid;gap:12px}.params label{display:grid;gap:4px}.params input{height:36px;padding:0 14px;border-radius:var(--field-radius);background:var(--field-bg);box-shadow:0 0 0 1px var(--field-ring) inset;color:var(--field-text);caret-color:var(--field-caret);font-size:13.5px;transition:box-shadow var(--field-ease)}.params input:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}.params input:focus{box-shadow:0 0 0 1px var(--field-ring-focus) inset}.params .action-primary{height:36px;padding:0 16px;border-radius:999px}.action-primary{background:var(--nx-primary);color:var(--nx-on-primary-strong);padding:7px 11px;border-radius:5px}.reading-column>*{min-width:0}@media(max-width:1120px){.root-name{display:none}.model-text{max-width:105px}}@media(max-width:850px){.state-pill{display:none}.model-text{max-width:80px}.controls{padding-inline:7px}.header-actions{gap:3px}}@media(max-width:650px){.model-text,.root-name{display:none}.board-dock{padding:6px 10px 0}.feed{padding:10px}.reading-column{gap:16px}.user-message{padding-left:16px}.assistant-message{gap:5px}.assistant-message>.avatar{display:none}.answer-card{padding:10px}.breadcrumb h2{font-size:11px}}
 @media(pointer:coarse){.icon-btn,.reply-actions button,.model-btn,.output-count{min-height:44px}.icon-btn{min-width:38px}.user-copy p{font-size:16px}}
+.workbench-chat-surface{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--nx-chat-canvas,var(--wb-base))}
+.workbench-chat-surface .feed{background:var(--nx-chat-canvas,var(--wb-base))}
+.workbench-chat-surface :deep(.composer-foot){background:var(--nx-chat-canvas,var(--wb-base,var(--nx-bg)))}
+.workbench-chat-surface .user-copy p{background:var(--nx-chat-bubble-out-bg,var(--nx-surface-card));border-color:var(--nx-chat-bubble-out-border,var(--nx-border));color:var(--nx-chat-bubble-out-text,var(--nx-text-primary))}
+.workbench-chat-surface .answer-card{background:var(--nx-chat-bubble-in-bg,var(--nx-surface));border-color:var(--nx-chat-bubble-in-border,var(--nx-border));color:var(--nx-chat-bubble-in-text,var(--nx-text-primary))}
+.feed-loading{min-height:180px;display:flex;align-items:center;justify-content:center;color:var(--nx-text-strong)}
+.feed-refreshing{display:flex;align-items:center;justify-content:center;padding:2px 0;color:var(--nx-text-strong)}
+.live-pending-loader{display:inline-flex;align-items:center;padding:4px 2px;color:var(--nx-text-strong)}
 .diagnostic small{display:block;margin-top:2px;font-family:var(--wb-mono);font-size:11px;opacity:.6}
 @media(max-width:768px),(max-width:1024px) and (max-height:480px) and (pointer:coarse){.controls{flex-wrap:wrap;padding:4px 8px}.breadcrumb{flex:1 1 100%}.header-actions{width:100%;min-width:0;justify-content:flex-end;gap:4px}.icon-btn,.output-count{min-width:44px;min-height:44px}.params input{font-size:16px;min-height:44px}.params .action-primary{min-height:44px}.feed{overflow-x:hidden}}
 </style>

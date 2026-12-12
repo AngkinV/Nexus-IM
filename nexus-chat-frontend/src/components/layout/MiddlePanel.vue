@@ -2,7 +2,7 @@
   <div class="middle-panel">
     <!-- AI Assistant view (Mode A) -->
     <template v-if="isAiAssistant">
-      <AgentChatView />
+      <AgentChatView ref="agentChatRef" />
     </template>
 
     <!-- Prism c2 / c3: directory detail cards for the selected contact / group -->
@@ -22,7 +22,7 @@
       @close="selectedGroupId = null"
     />
 
-    <template v-else-if="chatStore.activeChat">
+    <div v-else-if="chatStore.activeChat" class="chat-stage nx-chat-reference">
       <!-- Conversation header — Prism 56px bar -->
       <header class="chat-header">
         <div class="header-info" @click="toggleRightPanel">
@@ -70,6 +70,27 @@
         </div>
 
         <div class="header-actions">
+          <button
+            type="button"
+            class="action-btn action-btn--ai"
+            :title="$t('chat.ai.summarize')"
+            :aria-label="$t('chat.ai.summarize')"
+            :disabled="aiActionBusy || props.handoffBusy"
+            @click="chatAiRef?.trigger('summary')"
+          >
+            <span class="material-symbols-outlined">summarize</span>
+          </button>
+          <button
+            type="button"
+            class="action-btn action-btn--ai"
+            :title="$t('chat.ai.todoExtract')"
+            :aria-label="$t('chat.ai.todoExtract')"
+            :disabled="aiActionBusy || props.handoffBusy"
+            @click="chatAiRef?.trigger('todos')"
+          >
+            <span class="material-symbols-outlined">checklist</span>
+          </button>
+          <div class="action-divider"></div>
           <button class="action-btn" :title="$t('chat.audioCall')" :aria-label="$t('chat.audioCall')" @click="startAudioCall" :disabled="!canCall">
             <span class="material-symbols-outlined">call</span>
           </button>
@@ -86,13 +107,36 @@
         </div>
       </header>
 
+      <ChatAiActions
+        ref="chatAiRef"
+        :chat="chatStore.activeChat"
+        :handoff-busy="props.handoffBusy"
+        @update:busy="aiActionBusy = $event"
+        @handoff="emit('handoffToWorkbench', $event)"
+      />
+
       <!-- Message stream -->
       <div class="messages-container">
         <div class="grid-overlay"></div>
 
+        <!-- Cached list refresh indicator (non-blocking, local sm loader) -->
+        <div v-if="isLoadingMessages && currentMessages.length" class="msg-refresh-indicator">
+          <ParticleSphereLoader
+            size="sm"
+            :visible="isLoadingMessages && currentMessages.length > 0"
+            :active="isLoadingMessages && currentMessages.length > 0"
+            :aria-label="$t('chat.refreshingMessages')"
+          />
+        </div>
+
         <!-- Loading (cold start) -->
-        <div v-if="isLoadingMessages && !currentMessages.length" class="msg-state">
-          <span class="msg-spinner"></span>
+        <div v-if="isLoadingMessages && !currentMessages.length" class="msg-state msg-state--loading">
+          <ParticleSphereLoader
+            size="md"
+            :visible="isLoadingMessages && !currentMessages.length"
+            :active="isLoadingMessages && !currentMessages.length"
+            :aria-label="$t('common.loading')"
+          />
         </div>
         <!-- Load error -->
         <div v-else-if="messageLoadError && !currentMessages.length" class="msg-state">
@@ -111,7 +155,7 @@
           :messages="currentMessages"
           :chat-id="chatStore.activeChat.id"
           :has-older="hasOlder"
-          :loading-older="loadingOlder || isLoadingMessages"
+          :loading-older="loadingOlder"
           @load-more="loadMoreMessages"
           @reply="handleReply"
           @edit="handleEditMessage"
@@ -130,91 +174,55 @@
           @cancel-reply="replyToMessage = null"
         />
       </div>
-    </template>
+    </div>
 
-    <!-- Only the chat homepage changes; directory standby and open conversations stay intact. -->
-    <HomeWelcome
-      v-else-if="activeView === 'chats'"
-      :model-value="props.welcomeDraft"
-      :busy="props.welcomeBusy"
-      :error="props.welcomeError"
-      @update:model-value="emit('update:welcomeDraft', $event)"
-      @submit="emit('submitAiPrompt', $event)"
-      @open-ai="emit('openAi')"
-    />
-
-    <!-- Existing standby is still used outside the chat homepage. -->
-    <div v-else class="empty-state">
-      <div class="grid-overlay"></div>
-
-      <!-- Top alignment bar -->
-      <div class="standby-topbar">
-        <div class="standby-state">
-          <span class="material-symbols-outlined">visibility</span>
-          <span>{{ $t('chat.systemState') }}</span>
-        </div>
-        <div class="standby-telemetry">
-          <div class="standby-ping">
-            <span>{{ $t('chat.pingLabel') }}</span>
-            <span class="bright">{{ $t('chat.pingValue') }}</span>
-          </div>
-          <div class="standby-sep"></div>
-          <div>{{ $t('chat.cipherLabel') }}</div>
-        </div>
-      </div>
-
-      <!-- Centerpiece visual & copy -->
-      <div class="standby-center">
-        <div class="standby-eye-wrap">
-          <div class="standby-eye-halo"></div>
-          <div class="standby-eye" aria-hidden="true"><ComputerEye /></div>
-        </div>
-
-        <div class="standby-copy">
-          <div class="standby-pill">
-            <span class="standby-dot"></span>
-            {{ $t('chat.standbyMode') }}
-          </div>
-
-          <h2 class="welcome-title">{{ $t('chat.standbyTitle') }}</h2>
-
-          <i18n-t keypath="chat.standbyDesc" tag="p" class="welcome-subtitle" scope="global">
-            <template #kbd><kbd class="standby-inline-kbd">⌘N</kbd></template>
-          </i18n-t>
-        </div>
-
-        <div class="standby-actions">
-          <button class="standby-btn primary" type="button" @click="openNewChat">
-            <span class="material-symbols-outlined">add</span>
-            <span class="standby-btn-label">{{ $t('chat.startPrivateChat') }}</span>
-            <span class="standby-kbd">⌘N</span>
-          </button>
-          <button class="standby-btn" type="button" @click="openNewGroup">
-            <span class="material-symbols-outlined">group_add</span>
-            <span class="standby-btn-label">{{ $t('chat.newGroup') }}</span>
-            <span class="standby-kbd dim">⌘G</span>
-          </button>
-          <button class="standby-btn" type="button" @click="wakeAi">
-            <span class="material-symbols-outlined">auto_awesome</span>
-            <span class="standby-btn-label">{{ $t('chat.wakeAi') }}</span>
-            <span class="standby-kbd dim">⌘J</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Bottom hardware-inspired status strip -->
-      <div class="standby-strip">
-        <div class="standby-rule"></div>
-        <div class="standby-meta">
-          <span class="standby-meta-item">
-            <span class="material-symbols-outlined">lock</span>
-            {{ $t('chat.encryptReady') }}
-          </span>
-          <span>·</span>
-          <span>{{ $t('chat.latencyLabel') }}</span>
-          <span>·</span>
-          <span class="bright">{{ $t('chat.monoMode') }}</span>
-        </div>
+    <!-- Unified welcome empty state for unselected chats, directory views, and AI transient empty state. -->
+    <div v-else class="welcome-empty-stage">
+      <HomeWelcome
+        :model-value="props.welcomeDraft"
+        :busy="props.welcomeBusy"
+        :error="props.welcomeError"
+        @update:model-value="emit('update:welcomeDraft', $event)"
+        @submit="emit('submitAiPrompt', $event)"
+        @open-ai="emit('openAi')"
+      />
+      <div v-if="showDirectoryActions" class="welcome-context-actions">
+        <button
+          v-if="activeView === 'contacts'"
+          class="standby-btn primary"
+          type="button"
+          @click="openAddContact"
+        >
+          <span class="material-symbols-outlined">person_add</span>
+          <span class="standby-btn-label">{{ $t('contact.addContact') }}</span>
+        </button>
+        <button
+          v-if="activeView === 'groups'"
+          class="standby-btn primary"
+          type="button"
+          @click="openNewGroup"
+        >
+          <span class="material-symbols-outlined">group_add</span>
+          <span class="standby-btn-label">{{ $t('chat.newGroup') }}</span>
+        </button>
+        <button
+          v-if="activeView === 'contacts'"
+          class="standby-btn"
+          type="button"
+          @click="openNewGroup"
+        >
+          <span class="material-symbols-outlined">group_add</span>
+          <span class="standby-btn-label">{{ $t('chat.newGroup') }}</span>
+        </button>
+        <button
+          v-if="activeView === 'groups'"
+          class="standby-btn"
+          type="button"
+          @click="openNewChat"
+        >
+          <span class="material-symbols-outlined">add</span>
+          <span class="standby-btn-label">{{ $t('chat.startPrivateChat') }}</span>
+        </button>
       </div>
     </div>
   </div>
@@ -234,8 +242,10 @@ import websocket from '@/services/websocket'
 import offlineStore from '@/services/offlineStore'
 import MessageList from '@/components/chat/MessageList.vue'
 import MessageInput from '@/components/chat/MessageInput.vue'
-import ComputerEye from '@/components/standby/ComputerEye.vue'
+import ChatAiActions from '@/components/chat/ChatAiActions.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import HomeWelcome from '@/components/standby/HomeWelcome.vue'
+import '@/styles/chat-reference.css'
 import AgentChatView from '@/components/agent/AgentChatView.vue'
 import ContactDetail from '@/components/contact/ContactDetail.vue'
 import GroupDetail from '@/components/chat/GroupDetail.vue'
@@ -247,7 +257,8 @@ import { useI18n } from 'vue-i18n'
 const props = defineProps({
   welcomeDraft: { type: String, default: '' },
   welcomeBusy: Boolean,
-  welcomeError: { type: String, default: '' }
+  welcomeError: { type: String, default: '' },
+  handoffBusy: Boolean
 })
 const chatStore = useChatStore()
 const messageStore = useMessageStore()
@@ -255,6 +266,9 @@ const userStore = useUserStore()
 const callStore = useCallStore()
 const { t } = useI18n()
 const messageListRef = ref(null)
+const agentChatRef = ref(null)
+const chatAiRef = ref(null)
+const aiActionBusy = ref(false)
 const messageLocation = inject('messageLocation', ref(null))
 watch(messageLocation, async target => {
   if (!target || String(target.chatId) !== String(chatStore.activeChat?.id)) return
@@ -407,25 +421,33 @@ async function startVideoCall() {
 }
 
 // Emit event to open new chat modal (will be handled by parent)
-const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi'])
+const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi', 'handoffToWorkbench'])
+defineExpose({
+  prepareAgentHandoff: payload => agentChatRef.value?.prepareHandoff(payload) ?? Promise.resolve(false)
+})
 const openNewChat = () => {
   emit('openNewChat')
 }
 
-// ── Prism c0: standby actions ────────────────────────────────────────────────
+// ── Contextual directory actions on unified welcome empty state ──────────────
 const requestCreateGroup = inject('requestCreateGroup', null)
+const requestAddContact = inject('requestAddContact', null)
+const showDirectoryActions = computed(() => activeView.value === 'contacts' || activeView.value === 'groups')
+
+const openAddContact = () => {
+  if (requestAddContact) {
+    requestAddContact()
+    return
+  }
+  openNewChat()
+}
 
 const openNewGroup = () => {
   if (requestCreateGroup) {
     requestCreateGroup()
-  } else {
-    setActiveView('groups')
+    return
   }
-}
-const wakeAi = () => {
-  const aiChat = chatStore.sortedChats?.find((c) => c.id === 'ai-assistant')
-  setActiveView('ai')
-  if (aiChat) chatStore.setActiveChat(aiChat)
+  setActiveView('groups')
 }
 
 // Get messages for current chat from messageStore
@@ -737,6 +759,15 @@ const handleReactMessage = async (msg, emoji) => {
   min-width: 0;
 }
 
+.chat-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--nx-bg-chat);
+}
+
 /* Faint monochrome dot grid used across Prism panes */
 .grid-overlay {
   position: absolute;
@@ -1006,17 +1037,21 @@ const handleReactMessage = async (msg, emoji) => {
   background: var(--nx-surface-hover);
 }
 
-.msg-spinner {
-  width: 22px;
-  height: 22px;
-  border-radius: 9999px;
-  border: 2px solid var(--nx-surface-hover);
-  border-top-color: var(--nx-primary);
-  animation: spin 0.8s linear infinite;
+.msg-state--loading {
+  color: var(--nx-text-strong);
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.msg-refresh-indicator {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nx-text-strong);
 }
 
 /* ── Composer ───────────────────────────────────────────── */
@@ -1027,199 +1062,25 @@ const handleReactMessage = async (msg, emoji) => {
   z-index: 20;
 }
 
-/* ── Standby state (Prism c0) ─────────────────────────────
-   Values below are the exported screen's Tailwind classes resolved to CSS:
-   section = flex-col justify-between items-center px-space-lg py-space-xl. */
-.empty-state {
+/* ── Unified welcome empty state & directory actions ────── */
+.welcome-empty-stage {
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  position: relative;
   background: var(--nx-bg-chat);
-  overflow: hidden;
-  padding: 40px 24px;
 }
 
-.empty-state .grid-overlay {
-  opacity: 0.03;
-}
-
-/* Top alignment bar: w-full max-w-3xl, font-code */
-.standby-topbar {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  max-width: 768px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: var(--nx-text-secondary);
-}
-
-.standby-state {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  line-height: 22px;
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.standby-state .material-symbols-outlined {
-  font-size: 16px;
-  color: var(--nx-text-strong);
-}
-
-.standby-telemetry {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.standby-ping {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.standby-telemetry .bright {
-  color: var(--nx-text-strong);
-}
-
-.standby-sep {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--nx-outline-soft);
-}
-
-/* Centerpiece: my-auto max-w-xl */
-.standby-center {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  margin: auto 0;
-  max-width: 576px;
-}
-
-.standby-eye-wrap {
-  position: relative;
-  cursor: crosshair;
-  /* The bezel ring sits outside the canvas; keep it from clipping. */
-  margin: 6% 0;
-}
-
-.standby-eye-halo {
-  position: absolute;
-  inset: -16px;
-  border-radius: 9999px;
-  background: var(--nx-floating-bg);
-  filter: blur(24px);
-  opacity: 0.5;
-  transition: opacity 0.7s ease;
-  pointer-events: none;
-}
-
-.standby-eye-wrap:hover .standby-eye-halo {
-  opacity: 1;
-}
-
-.standby-eye {
-  /* The canvas hugs the eye: a wide, short box. A square canvas would leave
-     large empty bands above and below the almond and read as a panel. */
-  --eye-size: min(620px, 84vw, 58vh);
-  width: var(--eye-size);
-  height: calc(var(--eye-size) * 0.667);
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-  margin: 0 auto;
-}
-
-.standby-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin-top: -8px;
-}
-
-.standby-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  border-radius: 9999px;
-  background: var(--nx-surface);
-  color: var(--nx-text-secondary);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.standby-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--nx-primary);
-  display: inline-block;
-}
-
-.welcome-title {
-  font-size: 28px;
-  line-height: 1.25;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: var(--nx-text-strong);
-  margin: 0;
-}
-
-.welcome-subtitle {
-  max-width: 448px;
-  font-size: 14px;
-  line-height: 1.625;
-  letter-spacing: -0.005em;
-  font-weight: 400;
-  color: var(--nx-text-secondary);
-  margin: 0;
-}
-
-.standby-inline-kbd {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--nx-surface-hover);
-  color: var(--nx-text-strong);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-}
-
-.standby-actions {
+.welcome-context-actions {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 24px;
+  padding: 0 24px 24px;
+  background: var(--nx-bg-chat);
+  flex-shrink: 0;
 }
 
 .standby-btn {
@@ -1267,68 +1128,6 @@ const handleReactMessage = async (msg, emoji) => {
 
 .standby-btn.primary:hover {
   background: var(--nx-primary-hover);
-}
-
-.standby-kbd {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  opacity: 0.6;
-  margin-left: 2px;
-}
-
-.standby-kbd.dim {
-  color: var(--nx-text-secondary);
-  opacity: 1;
-}
-
-/* Bottom strip: w-full max-w-2xl, in flow (justify-between pins it) */
-.standby-strip {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  max-width: 672px;
-}
-
-.standby-rule {
-  height: 1px;
-  width: 96px;
-  background: var(--nx-border-strong);
-}
-
-.standby-meta {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  color: var(--nx-text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-align: center;
-}
-
-.standby-meta-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.standby-meta .material-symbols-outlined {
-  font-size: 14px;
-}
-
-.standby-meta .bright {
-  color: var(--nx-text-primary);
 }
 
 /* ── Mobile back button ─────────────────────────────────── */
@@ -1386,24 +1185,11 @@ const handleReactMessage = async (msg, emoji) => {
   }
 }
 
-/* ── Standby: compact layouts ───────────────────────────── */
+/* ── Directory welcome actions: compact layouts ─────────── */
 @media (max-width: 900px) {
-  .standby-eye {
-    --eye-size: min(320px, 64vw, 32vh);
-  }
-
-
-  .welcome-title {
-    font-size: 22px;
-  }
-
-  .welcome-subtitle {
-    font-size: 13px;
-  }
-
-  .standby-actions {
+  .welcome-context-actions {
     gap: 8px;
-    margin-top: 20px;
+    padding: 0 16px 20px;
   }
 
   .standby-btn {
@@ -1413,80 +1199,15 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 @media (max-width: 560px) {
-  .standby-topbar {
-    display: none;
-  }
-
-  .empty-state {
-    padding: 16px;
-    justify-content: flex-start;
-    padding-top: 12px;
-  }
-
-  .standby-eye {
-    --eye-size: min(200px, 58vw, 24vh);
-    margin-bottom: -4px;
-  }
-
-  .standby-copy {
-    gap: 6px;
-  }
-
-  .welcome-title {
-    font-size: 18px;
-  }
-
-  .welcome-subtitle {
-    font-size: 12px;
-    line-height: 1.55;
-  }
-
-  .standby-actions {
+  .welcome-context-actions {
     flex-direction: column;
-    width: 100%;
-    max-width: 260px;
-    margin-top: 16px;
+    align-items: stretch;
+    padding: 0 16px 16px;
   }
 
   .standby-btn {
     width: 100%;
     justify-content: center;
-  }
-
-  .standby-strip {
-    position: static;
-    transform: none;
-    margin-top: auto;
-    padding-top: 16px;
-    padding-bottom: 4px;
-    max-width: 100%;
-  }
-
-  .standby-meta {
-    gap: 8px;
-    font-size: 10px;
-  }
-}
-
-@media (max-height: 620px) and (min-width: 561px) {
-  .standby-topbar {
-    display: none;
-  }
-
-  .empty-state {
-    padding: 16px 24px;
-  }
-
-  .standby-eye {
-    --eye-size: min(220px, 55vw, 30vh);
-  }
-
-  .welcome-title {
-    font-size: 20px;
-  }
-
-  .standby-actions {
-    margin-top: 16px;
   }
 }
 </style>

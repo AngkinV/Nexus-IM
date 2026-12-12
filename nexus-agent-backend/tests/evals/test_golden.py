@@ -14,7 +14,19 @@ import pytest
 
 from app.prompts import build_messages
 from app.schemas import Actor, InputPayload, InvokeRequest, Options, Session
-from eval_harness import ACTOR_ID, ACTOR_NAME, check_expectations, check_invariants, install, load_cases, run_case
+from eval_harness import (
+    ACTOR_ID,
+    ACTOR_NAME,
+    EvalRun,
+    FakeJava,
+    RecordingMemory,
+    ScriptedModel,
+    check_expectations,
+    check_invariants,
+    install,
+    load_cases,
+    run_case,
+)
 
 CASES = load_cases()
 SNAPSHOTS = Path(__file__).parent / "snapshots"
@@ -105,3 +117,97 @@ async def test_model_is_offered_exactly_what_the_tool_server_lists(monkeypatch):
     assert offered["archive_chat"]["parameters"] == narrowed
     assert offered["archive_chat"]["description"] == "archive_chat (fake)"
     assert rig.java.requests == []  # listing tools is not calling them
+
+
+def _fake_event(name: str, data: dict):
+    return type("FakeEvent", (), {"name": name, "data": data})()
+
+
+def _synthetic_run(case: dict, *, finish_reason: str, error_events: list[dict], answer: str = "") -> EvalRun:
+    events = [_fake_event("meta", {"runId": "r_1"})]
+    events.extend(_fake_event("error", payload) for payload in error_events)
+    events.append(_fake_event("usage", {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}))
+    events.append(_fake_event("done", {"finishReason": finish_reason}))
+    events.append(_fake_event("__final__", {
+        "result": {"answer": answer, "finishReason": finish_reason, "toolCalls": []}
+    }))
+    return EvalRun(
+        request=_request(case["operation"], **case["input"]),
+        events=events,
+        model=ScriptedModel([]),
+        java=FakeJava({}),
+        memory=RecordingMemory([]),
+        rag_writes=[],
+    )
+
+
+def test_mock_pathway_summary_expected_error_contract_is_strict():
+    case = next(c for c in CASES if c["id"] == "mock_pathway_summary")
+    assert case["operation"] == "CHAT_SUMMARY"
+    assert case["provider"] == "mock"
+    assert case["expect"]["expectedError"] == {
+        "code": "AGENT_PARAM_40001",
+        "reason": "CONFIG",
+        "finishReason": "error",
+    }
+
+    exact = _synthetic_run(
+        case,
+        finish_reason="error",
+        error_events=[{"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": "No model provider configured"}],
+    )
+    check_expectations(case, exact)
+
+    # Normal completion must fail expectedError.
+    with pytest.raises(AssertionError):
+        check_expectations(case, _synthetic_run(case, finish_reason="stop", error_events=[], answer="fake summary"))
+    # Wrong error code must fail.
+    with pytest.raises(AssertionError):
+        check_expectations(
+            case,
+            _synthetic_run(case, finish_reason="error", error_events=[{"code": "AGENT_MODEL_50202", "reason": "CONFIG"}]),
+        )
+    # Wrong reason must fail.
+    with pytest.raises(AssertionError):
+        check_expectations(
+            case,
+            _synthetic_run(case, finish_reason="error", error_events=[{"code": "AGENT_PARAM_40001", "reason": "OTHER"}]),
+        )
+    # Wrong finishReason must fail.
+    with pytest.raises(AssertionError):
+        check_expectations(
+            case,
+            _synthetic_run(
+                case,
+                finish_reason="timeout",
+                error_events=[{"code": "AGENT_PARAM_40001", "reason": "CONFIG"}],
+            ),
+        )
+    # Extra unexpected error event with another code must fail.
+    with pytest.raises(AssertionError):
+        check_expectations(
+            case,
+            _synthetic_run(
+                case,
+                finish_reason="error",
+                error_events=[
+                    {"code": "AGENT_PARAM_40001", "reason": "CONFIG"},
+                    {"code": "AGENT_SYS_50001", "message": "boom"},
+                ],
+            ),
+        )
+
+
+async def test_expected_error_case_does_not_swallow_unexpected_exception(monkeypatch):
+    from app import orchestrator
+
+    case = next(c for c in CASES if c["id"] == "mock_pathway_summary")
+
+    async def _explode(*_args, **_kwargs):
+        raise RuntimeError("unexpected runner crash")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(orchestrator, "run_agent", _explode)
+    with pytest.raises(RuntimeError, match="unexpected runner crash"):
+        await run_case(case, monkeypatch)
+
