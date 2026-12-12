@@ -64,6 +64,9 @@ public final class AgentWorkbenchTestStore {
             return workspace != null && workspace.getUserId().equals(inv.getArgument(0))
                     ? Optional.of(copy(workspace)) : Optional.empty();
         });
+        when(workspaces.findByUserId(anyLong())).thenAnswer(inv -> savedWorkspaces.values().stream()
+                .filter(w -> w.getUserId().equals(inv.getArgument(0)))
+                .map(this::copy).toList());
         when(workspaces.saveAndFlush(any(AgentWorkspace.class))).thenAnswer(inv -> {
             AgentWorkspace workspace = inv.getArgument(0);
             if (workspace.getId() == null) workspace.setId(nextId++);

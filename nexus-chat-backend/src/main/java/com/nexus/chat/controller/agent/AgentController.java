@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/agent")
@@ -55,6 +56,21 @@ public class AgentController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.nexus.chat.service.agent.scope.AgentScopeResources scopeResources;
+
+    private static final int SYNC_LOCK_STRIPES = 64;
+    private static final int MAX_SYNC_RESERVATIONS = 2048;
+    private final Object[] syncSessionLocks = createSyncLocks();
+    private final Map<String, String> syncSessionReservations = new ConcurrentHashMap<>();
+
+    private static Object[] createSyncLocks() {
+        Object[] locks = new Object[SYNC_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) locks[i] = new Object();
+        return locks;
+    }
+
+    private Object syncLock(Long userId, String sourceKey) {
+        return syncSessionLocks[Math.floorMod((userId + ":" + sourceKey).hashCode(), SYNC_LOCK_STRIPES)];
+    }
 
     @GetMapping("/scope/resources")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> scopeResources(HttpServletRequest http) {
@@ -128,6 +144,82 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(requestId, data));
     }
 
+    @PostMapping("/sessions/sync")
+    public ResponseEntity<AgentCommonResponse<Map<String, Object>>> ensureSyncSession(
+            @Valid @RequestBody AgentSessionAndChatDtos.EnsureSyncSessionRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        Long userId = requireUserId(httpRequest);
+        String requestId = ensureRequestId(httpRequest);
+        requireScopeAuthority();
+        checkChatMembershipIfPresent(userId, request.getChatId());
+        AgentEnums.OperationType entryMode = request.getEntryMode() == null
+                ? AgentEnums.OperationType.ASSISTANT_CHAT
+                : request.getEntryMode();
+        if (entryMode != AgentEnums.OperationType.ASSISTANT_CHAT) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Only ASSISTANT_CHAT entryMode is supported for sync sessions");
+        }
+        String normalizedSourceKey = AgentWorkspaceService.normalizeStrictSourceKey(request.getSourceKey());
+        if (normalizedSourceKey == null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "sourceKey is required");
+        }
+        String reservationKey = userId + ":" + normalizedSourceKey;
+        synchronized (syncLock(userId, normalizedSourceKey)) {
+            Optional<String> existingSid = agentWorkspaceService.findSessionBySourceKey(userId, normalizedSourceKey);
+            if (existingSid.isEmpty()) {
+                String reserved = syncSessionReservations.get(reservationKey);
+                if (reserved != null) {
+                    if (agentSessionService.findOwned(userId, reserved).isPresent()) {
+                        existingSid = Optional.of(reserved);
+                    } else {
+                        syncSessionReservations.remove(reservationKey, reserved);
+                    }
+                }
+            }
+            if (existingSid.isPresent()) {
+                String sid = existingSid.get();
+                var entity = agentSessionService.mustOwn(userId, sid);
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("sessionId", sid);
+                data.put("reused", true);
+                data.put("entryMode", entryMode.name());
+                data.put("title", entity.getTitle());
+                data.put("boundChatId", entity.getBoundChatId());
+                data.put("scope", scopeService.get(userId, sid));
+                data.put("attachment", agentWorkspaceService.findAttachmentBySourceKey(userId, sid, normalizedSourceKey).orElse(null));
+                data.put("tasks", agentWorkspaceService.listTasks(userId, sid));
+                data.put("createdAt", entity.getCreatedAt() == null ? null : entity.getCreatedAt().toString());
+                data.put("updatedAt", entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().toString());
+                data.put("ownerUserId", userId);
+                return ResponseEntity.ok(AgentCommonResponse.ok(requestId, data));
+            }
+
+            // Never auto-authorize reading the source chat; initial scope stays empty until user confirms.
+            var selection = scopeService.checkedSelection(userId, scopeResources.selectionForChat(userId, null));
+            AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
+            agentSessionService.bindEntryChat(userId, created.getSessionId(), null);
+            var scope = scopeService.create(userId, created.getSessionId(), selection);
+            if (syncSessionReservations.size() >= MAX_SYNC_RESERVATIONS) {
+                syncSessionReservations.clear();
+            }
+            syncSessionReservations.put(reservationKey, created.getSessionId());
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("sessionId", created.getSessionId());
+            data.put("reused", false);
+            data.put("entryMode", entryMode.name());
+            data.put("title", created.getTitle());
+            data.put("boundChatId", null);
+            data.put("scope", scope);
+            data.put("attachment", null);
+            data.put("tasks", List.of());
+            data.put("createdAt", created.getCreatedAt());
+            data.put("updatedAt", created.getUpdatedAt());
+            data.put("ownerUserId", userId);
+            return ResponseEntity.ok(AgentCommonResponse.ok(requestId, data));
+        }
+    }
+
     @GetMapping("/sessions")
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
@@ -165,6 +257,8 @@ public class AgentController {
         revokeScopeIfPresent(userId, sessionId, true);
         purgeDerived(userId, sessionId, ensureRequestId(httpRequest));
         agentSessionService.delete(userId, sessionId);
+        String prefix = userId + ":";
+        syncSessionReservations.entrySet().removeIf(entry -> entry.getKey().startsWith(prefix) && sessionId.equals(entry.getValue()));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), Map.of("deleted", true)));
     }
 
@@ -481,6 +575,9 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String username = getUsername(httpRequest);
         checkChatMembershipIfPresent(userId, chatId);
+        if (request.getVisibility() != null && request.getVisibility() != AgentEnums.Visibility.PRIVATE_ONLY) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Only PRIVATE_ONLY visibility is supported for reply suggestion");
+        }
         var target = messageRepository.findScopeAttribution(request.getTargetMessageId())
                 .filter(m -> Objects.equals(m.getChatId(), chatId) && m.getCreatedAt()!=null)
                 .orElseThrow(() -> new AgentException(AgentErrorCode.AGENT_PARAM_40001, "targetMessageId not in chat",
@@ -495,15 +592,34 @@ public class AgentController {
                 userId, username, AgentEnums.OperationType.REPLY_SUGGEST,
                 "请先调用 get_message_by_id 读取 messageId=" + request.getTargetMessageId() + " 的授权正文，再据此生成回复建议；无法读取则不要编造回复", chatId, extra);
         Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+        requireOneShotSuccess(result, "Reply suggestion");
+
+        String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
+        Object rawDraft = result.get("draft");
+        if (!(rawDraft instanceof String draft) || draft.isBlank()) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("finishReason", "invalid_output");
+            if (outputError != null) details.put("outputError", outputError);
+            throw new AgentException(AgentErrorCode.AGENT_MODEL_50202,
+                    outputError != null ? outputError : "Reply suggestion returned invalid draft", details);
+        }
+        Object alternativesObj = result.get("alternatives");
+        List<String> alternatives;
+        if (alternativesObj == null) {
+            alternatives = List.of();
+        } else if (alternativesObj instanceof List<?> list && list.stream().allMatch(o -> o instanceof String)) {
+            alternatives = list.stream().map(String.class::cast).map(String::trim).filter(s -> !s.isEmpty()).toList();
+        } else {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("finishReason", "invalid_output");
+            if (outputError != null) details.put("outputError", outputError);
+            throw new AgentException(AgentErrorCode.AGENT_MODEL_50202,
+                    outputError != null ? outputError : "Reply suggestion returned invalid alternatives", details);
+        }
 
         AgentModeBDtos.ReplySuggestData data = new AgentModeBDtos.ReplySuggestData();
-        data.setDraft((String) result.getOrDefault("draft", result.getOrDefault("answer", "")));
-        Object alternatives = result.get("alternatives");
-        if (alternatives instanceof List<?> list) {
-            data.setAlternatives(list.stream().filter(o -> o instanceof String).map(String.class::cast).toList());
-        } else {
-            data.setAlternatives(List.of());
-        }
+        data.setDraft(draft.trim());
+        data.setAlternatives(alternatives);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
     }
 

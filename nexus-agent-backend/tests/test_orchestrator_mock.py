@@ -192,7 +192,7 @@ async def test_invoke_route_fail_closed_for_summary_and_todo_and_keeps_empty_tod
 
 
 @pytest.mark.asyncio
-async def test_reply_suggest_returns_structured_draft_and_alternatives():
+async def test_reply_suggest_fails_closed_without_real_model():
     req = InvokeRequest(
         traceId="tr_test_2",
         actor=Actor(userId=1001, username="alice"),
@@ -203,9 +203,103 @@ async def test_reply_suggest_returns_structured_draft_and_alternatives():
         scope=make_scope(1001, session_id="as_test_2", run_id=run_id, chats=[20001]),
     )
     events = [e async for e in orchestrator.run_agent(req)]
+    names = [e.name for e in events]
+    assert "error" in names
+    assert "delta" not in names
+    err = next(e for e in events if e.name == "error")
+    assert err.data["code"] == "AGENT_PARAM_40001"
+    assert err.data["reason"] == "CONFIG"
     final = events[-1].data["result"]
-    assert final["draft"]
-    assert isinstance(final["alternatives"], list) and len(final["alternatives"]) >= 1
+    assert final["finishReason"] == "error"
+    assert final["draft"] is None
+    assert final["alternatives"] is None
+
+
+@pytest.mark.asyncio
+async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(monkeypatch):
+    import json
+    from app import routes
+    from app.llm import LLMChunk, ProviderConfig
+
+    # 1. No configured model -> HTTP 400 AGENT_PARAM_40001 (never mock draft)
+    unconfigured_req = InvokeRequest(
+        traceId="tr_reply_1",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_reply_1", operationType="REPLY_SUGGEST"),
+        input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
+        options=Options(),
+        runId=(rid1 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_reply_1", run_id=rid1, chats=[20001]),
+    )
+    res_unconfigured = await routes.invoke(unconfigured_req, ctx={"actorUserId": 1001, "traceId": "tr_reply_1", "provider": None})
+    assert res_unconfigured.status_code == 400
+    body = json.loads(res_unconfigured.body)
+    assert body["code"] == "AGENT_PARAM_40001"
+    assert body["reason"] == "CONFIG"
+
+    monkeypatch.setattr(
+        orchestrator,
+        "_resolve_provider_config",
+        lambda provider: ProviderConfig(name="openai", base_url=None, model="m", api_key="sk-test"),
+    )
+
+    def _install_fake(chunks):
+        class _Client:
+            async def complete(self, messages, tools=None, **kw):
+                for item in chunks:
+                    if isinstance(item, Exception):
+                        raise item
+                    yield item
+
+        monkeypatch.setattr(orchestrator, "build_client", lambda cfg: _Client())
+
+    # 2. Whitespace-only draft -> HTTP 502 invalid_output
+    _install_fake([LLMChunk(kind="text", text='{"draft":"   ","alternatives":["收到"]}'), LLMChunk(kind="finish", finish_reason="stop")])
+    blank_req = InvokeRequest(
+        traceId="tr_reply_2",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_reply_2", operationType="REPLY_SUGGEST"),
+        input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
+        options=Options(maxIterations=1),
+        runId=(rid2 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_reply_2", run_id=rid2, chats=[20001]),
+    )
+    res_blank = await routes.invoke(blank_req, ctx={"actorUserId": 1001, "traceId": "tr_reply_2", "provider": None})
+    assert res_blank.status_code == 502
+    blank_body = json.loads(res_blank.body)
+    assert blank_body["code"] == "AGENT_MODEL_50202"
+    assert blank_body["finishReason"] == "invalid_output"
+
+    # 3. Non-string alternatives -> HTTP 502 invalid_output
+    _install_fake([LLMChunk(kind="text", text='{"draft":"收到","alternatives":[123]}'), LLMChunk(kind="finish", finish_reason="stop")])
+    bad_alt_req = InvokeRequest(
+        traceId="tr_reply_3",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_reply_3", operationType="REPLY_SUGGEST"),
+        input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
+        options=Options(maxIterations=1),
+        runId=(rid3 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_reply_3", run_id=rid3, chats=[20001]),
+    )
+    res_bad_alt = await routes.invoke(bad_alt_req, ctx={"actorUserId": 1001, "traceId": "tr_reply_3", "provider": None})
+    assert res_bad_alt.status_code == 502
+    assert json.loads(res_bad_alt.body)["finishReason"] == "invalid_output"
+
+    # 4. Valid structured output -> HTTP 200 with trimmed draft and alternatives
+    _install_fake([LLMChunk(kind="text", text='{"draft":" 今天下午发你。 ","alternatives":["稍后同步。"]}'), LLMChunk(kind="finish", finish_reason="stop")])
+    ok_req = InvokeRequest(
+        traceId="tr_reply_4",
+        actor=Actor(userId=1001, username="alice"),
+        session=Session(sessionId="as_reply_4", operationType="REPLY_SUGGEST"),
+        input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
+        options=Options(maxIterations=1),
+        runId=(rid4 := next_run_id("run_route")),
+        scope=make_scope(1001, session_id="as_reply_4", run_id=rid4, chats=[20001]),
+    )
+    res_ok = await routes.invoke(ok_req, ctx={"actorUserId": 1001, "traceId": "tr_reply_4", "provider": None})
+    assert res_ok.result.finishReason == "stop"
+    assert res_ok.result.draft == "今天下午发你。"
+    assert res_ok.result.alternatives == ["稍后同步。"]
 
 
 @pytest.mark.asyncio

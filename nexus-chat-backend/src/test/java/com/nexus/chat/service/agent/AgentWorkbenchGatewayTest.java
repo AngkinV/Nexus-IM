@@ -394,6 +394,112 @@ class AgentWorkbenchGatewayTest {
         }
 
         @Test
+        void replySuggestEnforcesPrivateOnlyAndFailClosedDraftValidation() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            var messages = (MessageRepository) ReflectionTestUtils.getField(controller, "messageRepository");
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            var target = mock(MessageRepository.ScopeAttribution.class);
+            when(target.getChatId()).thenReturn(5L);
+            when(target.getCreatedAt()).thenReturn(java.time.LocalDateTime.of(2026, 11, 20, 8, 0));
+            when(messages.findScopeAttribution(101L)).thenReturn(java.util.Optional.of(target));
+
+            var badVis = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
+            badVis.setTargetMessageId(101L);
+            badVis.setVisibility(AgentEnums.Visibility.PUBLISH_TO_CHAT);
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001,
+                    assertThrows(AgentException.class, () -> controller.replySuggest(5L, badVis, http)).getCode());
+            verifyNoInteractions(rpc);
+
+            var req = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
+            req.setTargetMessageId(101L);
+            var badAltResult = new java.util.LinkedHashMap<String, Object>();
+            badAltResult.put("finishReason", "stop");
+            badAltResult.put("draft", "收到");
+            badAltResult.put("alternatives", List.of("好的", 123));
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.REPLY_SUGGEST), anyString(), eq(5L), anyMap()))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "error", "answer", "fallback should not pass")))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "timeout")))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "draft", "   ", "answer", "fallback")))
+                    .thenReturn(Map.of("result", badAltResult))
+                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "draft", " 好的，稍后同步。 ", "alternatives", List.of(" 收到，晚点发你。 ", "  "))));
+
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202,
+                    assertThrows(AgentException.class, () -> controller.replySuggest(5L, req, http)).getCode());
+            assertEquals(AgentErrorCode.AGENT_TIMEOUT_50401,
+                    assertThrows(AgentException.class, () -> controller.replySuggest(5L, req, http)).getCode());
+            var blankEx = assertThrows(AgentException.class, () -> controller.replySuggest(5L, req, http));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202, blankEx.getCode());
+            assertEquals("invalid_output", blankEx.getDetails().get("finishReason"));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202,
+                    assertThrows(AgentException.class, () -> controller.replySuggest(5L, req, http)).getCode());
+
+            var ok = controller.replySuggest(5L, req, http).getBody().getData();
+            assertEquals("好的，稍后同步。", ok.getDraft());
+            assertEquals(List.of("收到，晚点发你。"), ok.getAlternatives());
+        }
+
+        @Test
+        void ensureSyncSessionValidatesChatMembershipReusesBySourceKeyAndEvictsOnDelete() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            var scopeResources = mock(com.nexus.chat.service.agent.scope.AgentScopeResources.class);
+            var scopeService = (com.nexus.chat.service.agent.scope.AgentScopeService) ReflectionTestUtils.getField(controller, "scopeService");
+            ReflectionTestUtils.setField(controller, "scopeResources", scopeResources);
+            var emptySel = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(List.of(), null);
+            when(scopeResources.selectionForChat(7L, null)).thenReturn(emptySel);
+            when(scopeService.checkedSelection(7L, emptySel)).thenReturn(emptySel);
+            var binding = new com.nexus.chat.service.agent.scope.ScopeDtos.Binding(1L, 1L, emptySel);
+            when(scopeService.create(eq(7L), anyString(), eq(emptySel))).thenReturn(binding);
+            when(scopeService.get(eq(7L), anyString())).thenReturn(binding);
+
+            var req = new com.nexus.chat.dto.agent.AgentSessionAndChatDtos.EnsureSyncSessionRequest();
+            req.setChatId(5L);
+            req.setSourceKey("chat_5_todos_0011223344556677");
+            req.setTitle("研发群 · 待办提炼");
+
+            // Non-member fails closed 403 without creating any session
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(false);
+            assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
+                    assertThrows(AgentException.class, () -> controller.ensureSyncSession(req, http)).getCode());
+            verify(sessions, never()).create(anyLong(), anyString());
+
+            // Member creates once; repeat reuses same sessionId without creating a duplicate
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
+            var createdView = new com.nexus.chat.dto.agent.AgentSessionDtos.SessionView();
+            createdView.setSessionId("as_sync_1");
+            createdView.setTitle("研发群 · 待办提炼");
+            when(sessions.create(7L, "研发群 · 待办提炼")).thenReturn(createdView);
+            var ownedEntity = new com.nexus.chat.model.agent.AgentSession();
+            ownedEntity.setUserId(7L);
+            ownedEntity.setSessionId("as_sync_1");
+            ownedEntity.setTitle("研发群 · 待办提炼");
+            when(sessions.findOwned(7L, "as_sync_1")).thenReturn(java.util.Optional.of(ownedEntity));
+            when(sessions.mustOwn(7L, "as_sync_1")).thenReturn(ownedEntity);
+            when(workspace.findAttachmentBySourceKey(7L, "as_sync_1", "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
+            when(workspace.listTasks(7L, "as_sync_1")).thenReturn(List.of());
+
+            var first = controller.ensureSyncSession(req, http).getBody().getData();
+            assertEquals("as_sync_1", first.get("sessionId"));
+            assertEquals(false, first.get("reused"));
+            assertNull(first.get("boundChatId"));
+
+            var second = controller.ensureSyncSession(req, http).getBody().getData();
+            assertEquals("as_sync_1", second.get("sessionId"));
+            assertEquals(true, second.get("reused"));
+            verify(sessions, times(1)).create(7L, "研发群 · 待办提炼");
+            verify(sessions, times(1)).bindEntryChat(7L, "as_sync_1", null);
+
+            // Persisted workspace lookup recovers across fresh reservation state
+            when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.of("as_sync_1"));
+            var savedAtt = Map.<String, Object>of("id", "att_sync_1", "fileName", "chat-todos-5.md", "sourceKey", "chat_5_todos_0011223344556677");
+            when(workspace.findAttachmentBySourceKey(7L, "as_sync_1", "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.of(savedAtt));
+            var recovered = controller.ensureSyncSession(req, http).getBody().getData();
+            assertEquals("as_sync_1", recovered.get("sessionId"));
+            assertEquals(true, recovered.get("reused"));
+            assertEquals(savedAtt, recovered.get("attachment"));
+        }
+
+        @Test
         void ownedListDoesNotReplaceLegacyMessages() {
             var rows = List.of(Map.<String, Object>of("runId", "run_test_01", "answer", "answer"));
             when(runs.list(7L, "as_test")).thenReturn(rows);

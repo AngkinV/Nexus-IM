@@ -83,7 +83,7 @@ def health():
     }
 
 
-_FAIL_CLOSED_INVOKE_OPS = {"CHAT_SUMMARY", "TODO_EXTRACT"}
+_FAIL_CLOSED_INVOKE_OPS = {"CHAT_SUMMARY", "TODO_EXTRACT", "REPLY_SUGGEST"}
 
 
 def _invoke_error_response(
@@ -165,6 +165,20 @@ async def invoke(request: InvokeRequest, ctx: dict = Depends(verify_internal_sig
                 message="Chat summary returned empty content",
                 finish_reason="invalid_output",
             )
+        if op == "REPLY_SUGGEST":
+            draft = final.get("draft")
+            alternatives = final.get("alternatives")
+            valid_alternatives = alternatives is None or (
+                isinstance(alternatives, list) and all(isinstance(item, str) for item in alternatives)
+            )
+            if not isinstance(draft, str) or not draft.strip() or not valid_alternatives:
+                return _invoke_error_response(
+                    request.traceId,
+                    code="AGENT_MODEL_50202",
+                    message=output_error or "Reply suggestion did not return a valid draft",
+                    finish_reason="invalid_output",
+                    output_error=output_error,
+                )
         return InvokeResponse(traceId=request.traceId, result=InvokeResult(**final))
 
     if final is None:

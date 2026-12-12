@@ -78,7 +78,8 @@
             :disabled="aiActionBusy || props.handoffBusy"
             @click="chatAiRef?.trigger('summary')"
           >
-            <span class="material-symbols-outlined">summarize</span>
+            <span class="material-symbols-outlined" aria-hidden="true">summarize</span>
+            <span class="action-btn-label">{{ $t('chat.ai.summarize') }}</span>
           </button>
           <button
             type="button"
@@ -88,7 +89,19 @@
             :disabled="aiActionBusy || props.handoffBusy"
             @click="chatAiRef?.trigger('todos')"
           >
-            <span class="material-symbols-outlined">checklist</span>
+            <span class="material-symbols-outlined" aria-hidden="true">checklist</span>
+            <span class="action-btn-label">{{ $t('chat.ai.todoExtract') }}</span>
+          </button>
+          <button
+            type="button"
+            class="action-btn action-btn--ai"
+            :title="$t('chat.ai.replySuggest')"
+            :aria-label="$t('chat.ai.replySuggest')"
+            :disabled="aiActionBusy || props.handoffBusy || !suggestTargetMessageId"
+            @click="chatAiRef?.trigger('reply', { targetMessageId: suggestTargetMessageId })"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">quickreply</span>
+            <span class="action-btn-label">{{ $t('chat.ai.replySuggest') }}</span>
           </button>
           <div class="action-divider"></div>
           <button class="action-btn" :title="$t('chat.audioCall')" :aria-label="$t('chat.audioCall')" @click="startAudioCall" :disabled="!canCall">
@@ -113,6 +126,7 @@
         :handoff-busy="props.handoffBusy"
         @update:busy="aiActionBusy = $event"
         @handoff="emit('handoffToWorkbench', $event)"
+        @prefill-input="handlePrefillInput"
       />
 
       <!-- Message stream -->
@@ -163,12 +177,14 @@
           @react="handleReactMessage"
           @view-edit-history="handleViewEditHistory"
           @resend="handleResend"
+          @suggest-reply="handleSuggestReply"
         />
       </div>
 
       <!-- Composer -->
       <div class="input-area">
         <MessageInput
+          ref="messageInputRef"
           :reply-to="replyToMessage"
           @send="handleSendMessage"
           @cancel-reply="replyToMessage = null"
@@ -243,6 +259,7 @@ import offlineStore from '@/services/offlineStore'
 import MessageList from '@/components/chat/MessageList.vue'
 import MessageInput from '@/components/chat/MessageInput.vue'
 import ChatAiActions from '@/components/chat/ChatAiActions.vue'
+import { pickReplySuggestTarget } from '@/components/chat/chatAi.mjs'
 import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import HomeWelcome from '@/components/standby/HomeWelcome.vue'
 import '@/styles/chat-reference.css'
@@ -266,6 +283,7 @@ const userStore = useUserStore()
 const callStore = useCallStore()
 const { t } = useI18n()
 const messageListRef = ref(null)
+const messageInputRef = ref(null)
 const agentChatRef = ref(null)
 const chatAiRef = ref(null)
 const aiActionBusy = ref(false)
@@ -326,7 +344,9 @@ const detailGroup = computed(() => {
 
 const openContactChat = async (contact) => {
   await chatStore.createDirectChat(userStore.currentUser?.id, contact)
-  setActiveView('chats')
+  selectedContactId.value = null
+  selectedGroupId.value = null
+  await setActiveView('chats', { clearDirectorySelection: true })
 }
 
 const callContact = async (contact, type) => {
@@ -373,7 +393,9 @@ const selectMutual = (user) => {
 
 const enterGroup = (group) => {
   chatStore.setActiveChat(group)
-  setActiveView('chats')
+  selectedContactId.value = null
+  selectedGroupId.value = null
+  return setActiveView('chats', { clearDirectorySelection: true })
 }
 
 // Handle mobile back - clear active chat to return to chat list
@@ -455,6 +477,19 @@ const currentMessages = computed(() => {
   if (!chatStore.activeChat) return []
   return messageStore.getMessages(chatStore.activeChat.id)
 })
+
+const suggestTargetMessageId = computed(() =>
+  pickReplySuggestTarget(currentMessages.value, replyToMessage.value)
+)
+
+const handlePrefillInput = (text) => {
+  messageInputRef.value?.prefill(text)
+}
+
+const handleSuggestReply = (msg) => {
+  if (!msg?.id) return
+  chatAiRef.value?.trigger('reply', { targetMessageId: msg.id })
+}
 
 const isLoadingMessages = ref(false)
 const messageLoadError = ref(false)
@@ -944,6 +979,34 @@ const handleReactMessage = async (msg, emoji) => {
 
 .action-btn .material-symbols-outlined {
   font-size: 18px;
+}
+
+.action-btn--ai {
+  width: auto;
+  height: 30px;
+  padding: 0 10px;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-chat-pill-border, var(--nx-border));
+  background: var(--nx-chat-pill-bg, var(--nx-surface));
+  color: var(--nx-chat-accent, var(--nx-text-strong));
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.action-btn--ai .material-symbols-outlined {
+  font-size: 15px;
+}
+
+.action-btn--ai:hover:not(:disabled) {
+  background: var(--nx-chat-accent-soft, var(--nx-surface-hover));
+  border-color: var(--nx-chat-accent, var(--nx-border-hover));
+  color: var(--nx-chat-accent, var(--nx-text-strong));
+}
+
+.action-btn-label {
+  line-height: 1;
 }
 
 .action-btn:hover:not(:disabled) {

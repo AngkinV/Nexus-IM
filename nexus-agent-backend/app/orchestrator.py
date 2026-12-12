@@ -925,7 +925,7 @@ async def _tools(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     return update
 
 
-_NO_MOCK_OPERATIONS = {"CHAT_SUMMARY", "TODO_EXTRACT"}
+_NO_MOCK_OPERATIONS = {"CHAT_SUMMARY", "TODO_EXTRACT", "REPLY_SUGGEST"}
 
 
 async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:

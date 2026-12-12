@@ -60,6 +60,14 @@
               :aria-label="$t('chat.copyText')"
               @click="handleCopyText(msg.content)"
             ><span class="material-symbols-outlined">content_copy</span></button>
+            <button
+              v-if="canSuggestReply(msg)"
+              type="button"
+              class="inline-action"
+              :title="$t('chat.ai.replySuggest')"
+              :aria-label="$t('chat.ai.replySuggest')"
+              @click="$emit('suggestReply', msg)"
+            ><span class="material-symbols-outlined">quickreply</span></button>
             <button class="inline-action" :title="$t('chat.reply')" :aria-label="$t('chat.reply')" @click="$emit('reply', msg)"><span class="material-symbols-outlined">reply</span></button>
             <el-popover
               placement="top"
@@ -109,7 +117,10 @@
                 <span v-if="seg.type === 'text'" class="message-text-segment">{{ seg.text }}</span>
                 <div v-else class="message-code-block">
                   <div class="message-code-header">
-                    <span class="message-code-lang">{{ seg.lang || 'code' }}</span>
+                    <span class="message-code-title">
+                      <span class="message-code-lang">{{ seg.lang || 'code' }}</span>
+                      <span class="message-code-lines">{{ $t('chat.codeLines', { count: codeLines(seg.code).length }) }}</span>
+                    </span>
                     <button
                       type="button"
                       class="message-code-copy"
@@ -121,7 +132,12 @@
                       <span>{{ $t('chat.copyCode') }}</span>
                     </button>
                   </div>
-                  <pre class="message-code-pre"><code>{{ seg.code }}</code></pre>
+                  <div class="message-code-pre" role="region" :aria-label="seg.lang || 'code'">
+                    <div v-for="(line, lineIdx) in codeLines(seg.code)" :key="lineIdx" class="message-code-row">
+                      <span class="message-code-ln" aria-hidden="true">{{ lineIdx + 1 }}</span>
+                      <code class="message-code-line">{{ line || ' ' }}</code>
+                    </div>
+                  </div>
                 </div>
               </template>
             </template>
@@ -225,7 +241,7 @@ import { fileAPI } from '@/services/api'
 import { useSettingsStore } from '@/stores/settings'
 import { useUserStore } from '@/stores/user'
 import { createMessageFiles } from '@/utils/messageFiles.mjs'
-import { copyToClipboard, splitMessageCodeBlocks } from './chatAi.mjs'
+import { codeBlockLines, copyToClipboard, isValidServerMessageId, splitMessageCodeBlocks } from './chatAi.mjs'
 
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
@@ -247,7 +263,7 @@ const props = defineProps({
   loadingOlder: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend', 'loadMore'])
+const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend', 'loadMore', 'suggestReply'])
 
 const listRef = ref(null)
 const fileRevision = ref(0)
@@ -327,7 +343,11 @@ const isGroupedWithPrev = (i) => {
 const canCopyMessage = (msg) =>
   Boolean(msg && !msg.isRecalled && msg.type === 'TEXT' && typeof msg.content === 'string' && msg.content.length > 0)
 
+const canSuggestReply = (msg) =>
+  Boolean(canCopyMessage(msg) && isValidServerMessageId(msg.id))
+
 const messageSegments = (content) => splitMessageCodeBlocks(content)
+const codeLines = (code) => codeBlockLines(code)
 
 const handleCopyText = async (text) => {
   try {
@@ -701,9 +721,22 @@ const handleAvatarClick = (senderId) => {
   color: var(--nx-text-muted);
 }
 
+.message-code-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .message-code-lang {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   text-transform: lowercase;
+}
+
+.message-code-lines {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--nx-text-subtle);
 }
 
 .message-code-copy {
@@ -730,13 +763,33 @@ const handleAvatarClick = (senderId) => {
 
 .message-code-pre {
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 0;
   overflow-x: auto;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11.5px;
   line-height: 1.5;
-  white-space: pre;
   color: var(--nx-text-primary);
+}
+
+.message-code-row {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 10px;
+  min-width: max-content;
+}
+
+.message-code-ln {
+  flex: none;
+  min-width: 26px;
+  padding-right: 10px;
+  text-align: right;
+  color: var(--nx-text-subtle);
+  user-select: none;
+}
+
+.message-code-line {
+  white-space: pre;
+  font-family: inherit;
 }
 
 .message-recalled {

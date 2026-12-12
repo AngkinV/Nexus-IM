@@ -5,18 +5,35 @@ import {
   MAX_WORKBENCH_DRAFT_CHARS,
   SUMMARY_REQUEST,
   TODO_EXTRACT_REQUEST,
+  buildReplySuggestRequest,
+  buildSyncAttachmentFile,
+  buildSyncAttachmentMarkdown,
+  buildSyncSourceKey,
+  buildSyncTaskItems,
   buildWorkbenchHandoff,
+  codeBlockLines,
   copyToClipboard,
   executeWorkbenchHandoff,
   filterAuthorizedScopeTargets,
+  formatTaskDueAt,
   isLivePendingAgentReply,
+  isTaskScheduleConfirmed,
+  isValidServerMessageId,
+  isValidTaskDueAt,
+  localInputToIsoInstant,
   mapChatAiErrorKey,
+  parseReplySuggestResult,
   parseSummaryResult,
   parseTodoExtractResult,
+  pickReplySuggestTarget,
   resolveHandoffTargets,
   shouldCancelHandoffOnNavigation,
-  splitMessageCodeBlocks
+  splitMessageCodeBlocks,
+  summarizeTaskProgress,
+  syncChatResultToWorkbench,
+  toDateTimeLocalInput
 } from './chatAi.mjs'
+import { mainLocation, readMainState } from '../../router/navigation.js'
 
 describe('chatAi contract payloads & result parsing', () => {
   it('locks summarize and todoExtract requests to #22 standard private-only payloads', () => {
@@ -474,7 +491,7 @@ describe('static wiring & locale parity checks', () => {
     const zh = JSON.parse(await readFile(new URL('../../locales/zh.json', import.meta.url), 'utf8'))
     const en = JSON.parse(await readFile(new URL('../../locales/en.json', import.meta.url), 'utf8'))
     assert.deepEqual(Object.keys(zh.chat.ai).sort(), Object.keys(en.chat.ai).sort())
-    for (const key of ['copyText', 'copyCode', 'copied', 'copyFailed', 'refreshingMessages']) {
+    for (const key of ['copyText', 'copyCode', 'codeLines', 'copied', 'copyFailed', 'refreshingMessages']) {
       assert.equal(typeof zh.chat[key], 'string')
       assert.equal(typeof en.chat[key], 'string')
     }
@@ -484,15 +501,25 @@ describe('static wiring & locale parity checks', () => {
     const chatAiSfc = await readFile(new URL('./ChatAiActions.vue', import.meta.url), 'utf8')
     const agentChatSfc = await readFile(new URL('../agent/AgentChatView.vue', import.meta.url), 'utf8')
     const mainSfc = await readFile(new URL('../../views/Main.vue', import.meta.url), 'utf8')
+    const middleSfc = await readFile(new URL('../layout/MiddlePanel.vue', import.meta.url), 'utf8')
+    const msgListSfc = await readFile(new URL('./MessageList.vue', import.meta.url), 'utf8')
+    const msgInputSfc = await readFile(new URL('./MessageInput.vue', import.meta.url), 'utf8')
 
     assert.equal(chatAiSfc.includes('confirmScope'), false)
     assert.equal(chatAiSfc.includes('saveScope'), false)
     assert.equal(chatAiSfc.includes('sendMessage'), false)
+    assert.equal(chatAiSfc.includes('replyPublish'), false)
     assert.equal(chatAiSfc.includes('chat-ai-meta'), false)
     assert.equal(chatAiSfc.includes('result.messageCount'), false)
     assert.equal(chatAiSfc.includes('result.participants'), false)
     assert.equal(chatAiSfc.includes('result.summary'), true)
     assert.equal(chatAiSfc.includes('result.todos'), true)
+    assert.equal(chatAiSfc.includes('result.suggestions'), true)
+    assert.equal(middleSfc.includes('action-btn-label'), true)
+    assert.equal(middleSfc.includes('chat.ai.replySuggest'), true)
+    assert.equal(msgListSfc.includes('v-html'), false)
+    assert.equal(msgListSfc.includes('message-code-ln'), true)
+    assert.equal(msgInputSfc.includes('defineExpose({ prefill })'), true)
     assert.equal(agentChatSfc.includes('defineExpose({ prepareHandoff })'), true)
     assert.equal(agentChatSfc.includes('captureSession().revision'), true)
     assert.equal(agentChatSfc.includes('isLivePendingAgentReply'), true)
@@ -502,5 +529,392 @@ describe('static wiring & locale parity checks', () => {
     assert.equal(mainSfc.includes('handoffDestination'), true)
     assert.equal(mainSfc.includes('confirmScope'), false)
     assert.equal(mainSfc.includes('saveScope'), false)
+  })
+})
+
+describe('reply-suggest parsing, target selection, and code block line splitting', () => {
+  it('validates positive integer server IDs and selects reply target with replyTo priority', () => {
+    assert.equal(isValidServerMessageId(101), true)
+    assert.equal(isValidServerMessageId('202'), true)
+    assert.equal(isValidServerMessageId('temp_1'), false)
+    assert.equal(isValidServerMessageId(0), false)
+
+    const messages = [
+      { id: 10, type: 'TEXT', isSelf: true, isRecalled: false },
+      { id: 11, type: 'TEXT', isSelf: false, isRecalled: false },
+      { id: 'temp_9', type: 'TEXT', isSelf: false, isRecalled: false },
+      { id: 12, type: 'TEXT', isSelf: false, isRecalled: true },
+      { id: 13, type: 'TEXT', isSelf: true, isRecalled: false }
+    ]
+    assert.equal(pickReplySuggestTarget(messages, null), 11)
+    assert.equal(pickReplySuggestTarget(messages, { id: 10, isRecalled: false }), 10)
+    assert.equal(pickReplySuggestTarget([{ id: 13, type: 'TEXT', isSelf: true, isRecalled: false }], null), 13)
+    assert.deepEqual(buildReplySuggestRequest('11'), {
+      targetMessageId: 11,
+      tone: 'PROFESSIONAL',
+      length: 'SHORT',
+      visibility: 'PRIVATE_ONLY'
+    })
+    assert.equal(buildReplySuggestRequest('temp_9'), null)
+  })
+
+  it('parses reply-suggest draft and deduplicated alternatives, rejecting empty responses', () => {
+    const ok = parseReplySuggestResult({
+      draft: '  好的，我今天下午整理完同步给你。 ',
+      alternatives: ['好的，我今天下午整理完同步给你。', '收到，下午确认后发你。', '  ', 123]
+    })
+    assert.equal(ok.ok, true)
+    assert.equal(ok.draft, '好的，我今天下午整理完同步给你。')
+    assert.deepEqual(ok.alternatives, ['收到，下午确认后发你。'])
+    assert.deepEqual(ok.suggestions, ['好的，我今天下午整理完同步给你。', '收到，下午确认后发你。'])
+
+    for (const bad of [null, {}, { draft: '', alternatives: [] }, { draft: '   ', alternatives: ['  '] }]) {
+      const parsed = parseReplySuggestResult(bad)
+      assert.equal(parsed.ok, false)
+      assert.equal(parsed.errorKey, 'chat.ai.errorInvalidOutput')
+    }
+  })
+
+  it('computes real line arrays for fenced code blocks without HTML injection', () => {
+    assert.deepEqual(codeBlockLines('line1\nline2\r\nline3'), ['line1', 'line2', 'line3'])
+    assert.deepEqual(codeBlockLines('<b>raw</b>'), ['<b>raw</b>'])
+  })
+})
+
+describe('workbench full-context sync, partial retry idempotency, task progress, and schedule helpers', () => {
+  it('builds deterministic sourceKey, untruncated markdown attachment, and plain-text owner task items', async () => {
+    const longSummary = '要点：' + '长内容'.repeat(2000)
+    const key1 = buildSyncSourceKey({ chatId: 12, mode: 'summary', result: { summary: longSummary } })
+    const key2 = buildSyncSourceKey({ chatId: 12, mode: 'summary', result: { summary: longSummary } })
+    assert.equal(key1, key2)
+    assert.ok(key1.length <= 128)
+
+    const zhLabels = { summaryTitle: '会话纪要', sourcePrefix: '来源会话' }
+    const markdown = buildSyncAttachmentMarkdown({
+      mode: 'summary',
+      chatName: '研发群',
+      result: { summary: longSummary },
+      labels: zhLabels
+    })
+    assert.ok(markdown.length > MAX_WORKBENCH_DRAFT_CHARS)
+    assert.ok(markdown.includes(longSummary))
+    assert.ok(markdown.startsWith('# 研发群 · 会话纪要\n'))
+
+    const file = buildSyncAttachmentFile({
+      chatId: 12,
+      mode: 'summary',
+      chatName: '研发群',
+      result: { summary: longSummary },
+      labels: zhLabels
+    })
+    assert.equal(file.name, 'chat-summary-12.md')
+    assert.equal(await file.text(), markdown)
+
+    const enFile = buildSyncAttachmentFile({
+      chatId: 12,
+      mode: 'summary',
+      chatName: 'R&D Group',
+      result: { summary: 'English summary' },
+      labels: { summaryTitle: 'Summary' }
+    })
+    assert.ok((await enFile.text()).startsWith('# R&D Group · Summary\n'))
+
+    const defaultFile = buildSyncAttachmentFile({
+      chatId: 12,
+      mode: 'summary',
+      chatName: '研发群',
+      result: { summary: 'Default label fallback' }
+    })
+    assert.ok((await defaultFile.text()).startsWith('# 研发群 · Summary\n'))
+
+    const items = buildSyncTaskItems({
+      mode: 'todos',
+      chatName: '研发群',
+      result: { todos: [{ task: '补齐接口测试', owner: 'Alice', dueAt: '本周五' }] },
+      labels: { sourcePrefix: '来源会话' }
+    })
+    assert.deepEqual(items, [{
+      title: '补齐接口测试',
+      detail: '来源会话: 研发群',
+      owner: 'Alice',
+      dueAt: '本周五',
+      status: 'pending',
+      scheduleConfirmed: false
+    }])
+  })
+
+  it('reuses session & attachment across partial failure retries and reads back server tasks idempotently', async () => {
+    let createdSessions = 0
+    let uploadedFiles = 0
+    let taskBatchCalls = 0
+    const serverTasks = []
+
+    const firstAttempt = await syncChatResultToWorkbench({
+      chatId: 88,
+      chatName: '发布群',
+      mode: 'todos',
+      title: '发布群 · 待办提炼',
+      result: { todos: [{ task: '核对发布清单', owner: 'Bob', dueAt: '2026-12-20T10:00:00Z' }] },
+      createSession: async () => { createdSessions++; return 'as_sync_1' },
+      uploadAttachment: async (sid, file) => { uploadedFiles++; return { id: 'att_full_1', fileName: file.name } },
+      createTasksFromItems: async () => { taskBatchCalls++; throw new Error('temporary network error') },
+      listTasks: async () => serverTasks,
+      isCurrent: () => true
+    })
+
+    assert.equal(firstAttempt.ok, false)
+    assert.equal(firstAttempt.step, 'tasks')
+    assert.equal(firstAttempt.state.sid, 'as_sync_1')
+    assert.equal(firstAttempt.state.attachment.id, 'att_full_1')
+    assert.equal(createdSessions, 1)
+    assert.equal(uploadedFiles, 1)
+
+    const retryAttempt = await syncChatResultToWorkbench({
+      chatId: 88,
+      chatName: '发布群',
+      mode: 'todos',
+      title: '发布群 · 待办提炼',
+      result: { todos: [{ task: '核对发布清单', owner: 'Bob', dueAt: '2026-12-20T10:00:00Z' }] },
+      existing: firstAttempt.state,
+      createSession: async () => { createdSessions++; return 'as_sync_dup' },
+      uploadAttachment: async () => { uploadedFiles++; return { id: 'att_dup' } },
+      createTasksFromItems: async (sid, payload) => {
+        taskBatchCalls++
+        const created = [{ id: 'task_srv_1', title: payload.items[0].title, status: 'pending', sourceKey: payload.sourceKey, dueAt: payload.items[0].dueAt, scheduleConfirmed: false }]
+        serverTasks.splice(0, serverTasks.length, ...created)
+        return { tasks: created }
+      },
+      listTasks: async () => serverTasks,
+      isCurrent: () => true
+    })
+
+    assert.equal(retryAttempt.ok, true)
+    assert.equal(createdSessions, 1)
+    assert.equal(uploadedFiles, 1)
+    assert.equal(taskBatchCalls, 2)
+    assert.equal(retryAttempt.state.sid, 'as_sync_1')
+    assert.equal(retryAttempt.state.tasks.length, 1)
+    assert.equal(retryAttempt.state.tasks[0].id, 'task_srv_1')
+    assert.deepEqual(summarizeTaskProgress(retryAttempt.state.tasks), { total: 1, done: 0, percent: 0 })
+    assert.deepEqual(summarizeTaskProgress([{ status: 'done' }, { status: 'pending' }]), { total: 2, done: 1, percent: 50 })
+  })
+
+  it('requires explicit-timezone absolute ISO timestamps for confirmed schedules and rejects relative/negative/invalid calendar dates', async () => {
+    assert.equal(isValidTaskDueAt('2026-12-20T10:00:00Z'), true)
+    assert.equal(isValidTaskDueAt('2026-12-20T18:00:00+08:00'), true)
+    assert.equal(isValidTaskDueAt('2026-12-20T18:00+08:00'), true)
+    for (const invalid of [
+      'PT2H', 'P1D', '-PT1H', '-P2D',
+      '2026-12-20', '2026-12-20T09:00',
+      '2026-02-30T10:00:00Z', '2026-04-31T10:00:00+08:00',
+      '2026-12-20T10:00:00+25:00', '本周五', ''
+    ]) {
+      assert.equal(isValidTaskDueAt(invalid), false, `expected invalid dueAt: ${invalid}`)
+    }
+    // Legacy/corrupt tasks with relative or raw dueAt must never render as confirmed
+    assert.equal(isTaskScheduleConfirmed({ scheduleConfirmed: true, dueAt: '2026-12-20T10:00:00Z' }), true)
+    assert.equal(isTaskScheduleConfirmed({ scheduleConfirmed: true, dueAt: 'PT2H' }), false)
+    assert.equal(isTaskScheduleConfirmed({ scheduleConfirmed: true, dueAt: '本周五' }), false)
+    assert.equal(isTaskScheduleConfirmed({ scheduleConfirmed: false, dueAt: '2026-12-20T10:00:00Z' }), false)
+
+    assert.equal(toDateTimeLocalInput('本周五'), '')
+    assert.equal(toDateTimeLocalInput('PT2H'), '')
+    assert.equal(toDateTimeLocalInput('-PT1H'), '')
+    assert.equal(toDateTimeLocalInput('2026-02-30T10:00:00Z'), '')
+    assert.match(toDateTimeLocalInput('2026-12-20T10:00:00Z'), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    assert.equal(formatTaskDueAt('本周五'), '本周五')
+    assert.equal(formatTaskDueAt('PT2H'), 'PT2H')
+    assert.ok(localInputToIsoInstant('2026-12-20T10:30')?.endsWith('Z'))
+    assert.equal(localInputToIsoInstant('2026-02-30T10:30'), null)
+    assert.equal(localInputToIsoInstant('2026-04-31T09:00'), null)
+    assert.equal(localInputToIsoInstant('PT2H'), null)
+
+    let capturedNotice = null
+    let capturedMeta = null
+    const workspace = {
+      scopeSelection: { targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } },
+      scopeResources: { contacts: [], groups: [] },
+      select() {},
+      async load() {},
+      async loadScope() {},
+      setScope(selection) { this.scopeSelection = selection },
+      setHandoffNotice(notice) { capturedNotice = notice }
+    }
+    const ok = await executeWorkbenchHandoff({
+      sid: 'sid_unauth',
+      targets: [{ type: 'contact', id: 404 }],
+      chatType: 'DIRECT',
+      draftText: 'follow up',
+      attachmentId: 'att_1',
+      attachmentName: 'chat-todos-12.md',
+      taskCount: 2,
+      waitReady: () => Promise.resolve(),
+      isCurrent: () => true,
+      workspace,
+      nextTick: () => Promise.resolve(),
+      prefill: (_, meta) => { capturedMeta = meta; return true }
+    })
+    assert.equal(ok, true)
+    assert.deepEqual(workspace.scopeSelection.targets, [])
+    assert.equal(capturedNotice?.scopeReason, 'target_not_authorized')
+    assert.equal(capturedNotice?.attachmentId, 'att_1')
+    assert.equal(capturedMeta?.attachmentId, 'att_1')
+    assert.equal(capturedMeta?.scopeReason, 'target_not_authorized')
+  })
+
+  it('completes contacts->chat->ai and groups->chat->ai handoff without self-cancelling while cancelling external navigation', async () => {
+    // Entering a direct chat from Contacts clears contactId/groupId query while preserving unrelated query params
+    const contactChatLoc = mainLocation('chats', { view: 'contacts', contactId: '3', custom: 'keep' }, { clearDirectorySelection: true })
+    assert.equal(contactChatLoc.query.view, 'chats')
+    assert.equal(contactChatLoc.query.contactId, undefined)
+    assert.equal(contactChatLoc.query.groupId, undefined)
+    assert.equal(contactChatLoc.query.custom, 'keep')
+    assert.equal(readMainState(contactChatLoc.query).contactId, null)
+
+    // Entering a group chat from Groups clears groupId while keeping real group target resolution
+    const groupChatLoc = mainLocation('chats', { view: 'groups', groupId: '9', custom: 'keep' }, { clearDirectorySelection: true })
+    assert.equal(groupChatLoc.query.groupId, undefined)
+    assert.equal(groupChatLoc.query.custom, 'keep')
+
+    // Own handoff transition ticket allows clearing stale selection & moving from startPath -> ai destination
+    const aiLoc = mainLocation('ai', { view: 'chats', contactId: '3', custom: 'keep' }, { clearDirectorySelection: true })
+    assert.equal(aiLoc.query.view, 'ai')
+    assert.equal(aiLoc.query.contactId, undefined)
+    assert.equal(aiLoc.query.custom, 'keep')
+
+    assert.equal(shouldCancelHandoffOnNavigation({
+      destination: '/?view=ai&custom=keep',
+      path: '/?view=chats&contactId=3&custom=keep',
+      chatId: 10,
+      contactId: null,
+      groupId: null,
+      internalTicket: 5,
+      activeTicket: 5,
+      startPath: '/?view=chats&contactId=3&custom=keep',
+      startChatId: 10
+    }), false)
+    assert.equal(shouldCancelHandoffOnNavigation({
+      destination: '/?view=ai&custom=keep',
+      path: '/?view=ai&custom=keep',
+      chatId: 'ai-assistant',
+      contactId: 3,
+      groupId: null,
+      internalTicket: 5,
+      activeTicket: 5,
+      startPath: '/?view=chats&contactId=3&custom=keep',
+      startChatId: 10
+    }), false)
+    // External navigation or different chat or mismatched ticket cancels immediately
+    assert.equal(shouldCancelHandoffOnNavigation({
+      destination: '/?view=ai&custom=keep',
+      path: '/settings',
+      chatId: 10,
+      contactId: null,
+      groupId: null,
+      internalTicket: 5,
+      activeTicket: 5,
+      startPath: '/?view=chats&contactId=3&custom=keep',
+      startChatId: 10
+    }), true)
+    assert.equal(shouldCancelHandoffOnNavigation({
+      destination: '/?view=ai&custom=keep',
+      path: '/?view=chats&contactId=3&custom=keep',
+      chatId: 999,
+      contactId: null,
+      groupId: null,
+      internalTicket: 5,
+      activeTicket: 5,
+      startPath: '/?view=chats&contactId=3&custom=keep',
+      startChatId: 10
+    }), true)
+
+    // Real handoff from both direct chat (entered from contacts) and group chat (entered from groups) applies draft & scope
+    for (const scenario of [
+      { chat: { id: 10, type: 'DIRECT', contactId: 3 }, expected: [{ type: 'contact', id: 3 }], resources: { contacts: [{ type: 'contact', id: 3 }], groups: [] } },
+      { chat: { id: 9, type: 'GROUP' }, expected: [{ type: 'group', id: 9 }], resources: { contacts: [], groups: [{ type: 'group', id: 9 }] } }
+    ]) {
+      const targets = resolveHandoffTargets(scenario.chat, 1)
+      let prefilled = ''
+      const workspace = {
+        scopeSelection: { targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } },
+        scopeResources: scenario.resources,
+        select() {},
+        async load() {},
+        async loadScope() {},
+        setScope(selection) { this.scopeSelection = selection },
+        setHandoffNotice() {}
+      }
+      const ok = await executeWorkbenchHandoff({
+        sid: `sid_${scenario.chat.id}`,
+        targets,
+        chatType: scenario.chat.type,
+        draftText: '带入工作台草稿',
+        waitReady: () => Promise.resolve(),
+        isCurrent: () => true,
+        workspace,
+        nextTick: () => Promise.resolve(),
+        prefill: value => { prefilled = value; return true }
+      })
+      assert.equal(ok, true)
+      assert.equal(prefilled, '带入工作台草稿')
+      assert.deepEqual(workspace.scopeSelection.targets, scenario.expected)
+    }
+  })
+
+  it('recovers sid & attachment across refresh via ensureSyncSession, keeps sid on abort, and returns full serverTasks across two sources', async () => {
+    const sourceKeyA = buildSyncSourceKey({ chatId: 10, mode: 'todos', result: { todos: [{ task: 'A任务' }] } })
+    const sourceKeyB = buildSyncSourceKey({ chatId: 10, mode: 'todos', result: { todos: [{ task: 'B任务' }] } })
+    const allTasks = [
+      { id: 'task_a1', title: 'A任务', status: 'pending', sourceKey: sourceKeyA },
+      { id: 'task_b1', title: 'B任务', status: 'done', sourceKey: sourceKeyB }
+    ]
+
+    // 1. Mid-creation abort still preserves newly created sid on outcome.state
+    let alive = true
+    const aborted = await syncChatResultToWorkbench({
+      chatId: 10,
+      chatName: '研发群',
+      mode: 'summary',
+      title: '研发群 · 会话纪要',
+      result: { summary: '纪要正文' },
+      ensureSyncSession: async () => {
+        alive = false
+        return { sessionId: 'as_created_before_abort', reused: false, attachment: null, tasks: [] }
+      },
+      uploadAttachment: async () => { throw new Error('must not upload after abort') },
+      createTasksFromItems: async () => { throw new Error('must not create tasks after abort') },
+      listTasks: async () => [],
+      isCurrent: () => alive
+    })
+    assert.equal(aborted.aborted, true)
+    assert.equal(aborted.state.sid, 'as_created_before_abort')
+
+    // 2. Refresh recovery via ensureSyncSession reuses sid + attachment without re-upload and preserves multi-source serverTasks
+    let uploads = 0
+    const recovered = await syncChatResultToWorkbench({
+      chatId: 10,
+      chatName: '研发群',
+      mode: 'todos',
+      title: '研发群 · 待办提炼',
+      result: { todos: [{ task: 'B任务' }] },
+      existing: null,
+      ensureSyncSession: async ({ sourceKey }) => ({
+        sessionId: 'as_shared_1',
+        reused: true,
+        attachment: { id: 'att_saved_b', fileName: 'chat-todos-10.md', sourceKey },
+        tasks: allTasks
+      }),
+      uploadAttachment: async () => { uploads++; return { id: 'att_dup' } },
+      createTasksFromItems: async () => ({ tasks: [allTasks[1]] }),
+      listTasks: async () => allTasks,
+      isCurrent: () => true
+    })
+    assert.equal(recovered.ok, true)
+    assert.equal(uploads, 0)
+    assert.equal(recovered.state.sid, 'as_shared_1')
+    assert.equal(recovered.state.attachment.id, 'att_saved_b')
+    // Chat UI state.tasks is projected to sourceKeyB while outcome.serverTasks preserves BOTH sources
+    assert.deepEqual(recovered.state.tasks.map(t => t.id), ['task_b1'])
+    assert.deepEqual(recovered.serverTasks.map(t => t.id), ['task_a1', 'task_b1'])
   })
 })

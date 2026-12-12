@@ -29,6 +29,19 @@ public final class AgentSessionAndChatDtos {
     }
 
     @Data
+    public static class EnsureSyncSessionRequest {
+        @NotNull
+        private Long chatId;
+        @NotBlank
+        @Size(max = 128)
+        private String sourceKey;
+        @NotBlank
+        @Size(max = 100)
+        private String title;
+        private AgentEnums.OperationType entryMode = AgentEnums.OperationType.ASSISTANT_CHAT;
+    }
+
+    @Data
     public static class SessionChatRequest {
         @NotNull
         private AgentEnums.OperationType operationType;

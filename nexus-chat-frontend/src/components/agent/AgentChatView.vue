@@ -172,13 +172,17 @@ onMounted(() => {
 })
 onUnmounted(() => { alive = false; clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
 
-function prepareHandoff({ sid, targets, draftText, isCurrent: callerCurrent } = {}) {
+function prepareHandoff({ sid, targets, chatType = null, draftText, attachmentId = null, attachmentName = '', taskCount = 0, isCurrent: callerCurrent } = {}) {
   const startOwner = agentOwnerId()
   const startRevision = user.captureSession().revision
   return executeWorkbenchHandoff({
     sid,
     targets,
+    chatType,
     draftText,
+    attachmentId,
+    attachmentName,
+    taskCount,
     waitReady: () => mountHydration,
     isCurrent: () =>
       alive &&
@@ -190,9 +194,9 @@ function prepareHandoff({ sid, targets, draftText, isCurrent: callerCurrent } = 
       (typeof callerCurrent !== 'function' || callerCurrent()),
     workspace,
     nextTick,
-    prefill: text => {
+    prefill: (text, meta) => {
       if (!composer.value) return false
-      composer.value.prefill(text)
+      composer.value.prefill(text, meta)
       return true
     }
   })

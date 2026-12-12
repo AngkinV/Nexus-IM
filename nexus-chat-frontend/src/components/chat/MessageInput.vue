@@ -161,6 +161,13 @@ const sendMessage = () => {
   content.value = ''
 }
 
+const prefill = (text) => {
+  content.value = typeof text === 'string' ? text : ''
+  nextTick(() => editorRef.value?.focus())
+}
+
+defineExpose({ prefill })
+
 const triggerUpload = () => {
   fileUploadRef.value?.trigger()
 }

@@ -27,6 +27,10 @@ export function readMainState(query = {}) {
 
 export function mainLocation(view = 'chats', query = {}, origin = {}) {
   const next = { ...query, view: VIEWS.has(view) ? view : 'chats' }
+  if (origin.clearDirectorySelection) {
+    delete next.contactId
+    delete next.groupId
+  }
   if (next.view === 'companion') {
     const previous = origin.view ?? scalar(query.returnView)
     if (VIEWS.has(previous) && previous !== 'companion') next.returnView = previous
