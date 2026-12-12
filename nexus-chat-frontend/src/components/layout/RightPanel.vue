@@ -514,8 +514,8 @@ const closePanel = () => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #0e0e11;
-  border-left: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-bg-rail);
+  border-left: 1px solid var(--nx-border-subtle);
   min-width: 0;
 }
 
@@ -527,7 +527,7 @@ const closePanel = () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.2);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .panel-title {
@@ -535,7 +535,7 @@ const closePanel = () => {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .close-btn {
@@ -547,7 +547,7 @@ const closePanel = () => {
   border: none;
   background: transparent;
   border-radius: 4px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -557,8 +557,8 @@ const closePanel = () => {
 }
 
 .close-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 /* ── Scroll body ────────────────────────────────────────── */
@@ -578,12 +578,12 @@ const closePanel = () => {
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-surface-active);
   border-radius: 9999px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #8e9192;
+  background: var(--nx-text-muted);
 }
 
 /* ── Profile header ─────────────────────────────────────── */
@@ -600,8 +600,8 @@ const closePanel = () => {
   height: 72px;
   border-radius: 9999px;
   overflow: hidden;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-border);
   margin-bottom: 12px;
 }
 
@@ -616,7 +616,7 @@ const closePanel = () => {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .profile-status {
@@ -625,18 +625,18 @@ const closePanel = () => {
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .status-pip {
   width: 5px;
   height: 5px;
   border-radius: 9999px;
-  background: #6f7274;
+  background: var(--tg-offline);
 }
 
 .status-pip.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 /* ── Info rows ──────────────────────────────────────────── */
@@ -645,7 +645,7 @@ const closePanel = () => {
   flex-direction: column;
   gap: 6px;
   padding-top: 8px;
-  border-top: 1px solid rgba(68, 71, 72, 0.2);
+  border-top: 1px solid var(--nx-border-subtle);
 }
 
 .action-item {
@@ -654,13 +654,13 @@ const closePanel = () => {
   gap: 10px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: #16161a;
-  border: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
 }
 
 .action-icon {
   font-size: 16px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
@@ -674,12 +674,12 @@ const closePanel = () => {
 
 .action-text .label {
   font-size: 11px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .action-text .value {
   font-size: 12px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   white-space: nowrap;
   overflow: hidden;
@@ -704,7 +704,7 @@ const closePanel = () => {
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .add-member-header-btn {
@@ -716,7 +716,7 @@ const closePanel = () => {
   border: none;
   background: transparent;
   border-radius: 4px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -726,8 +726,8 @@ const closePanel = () => {
 }
 
 .add-member-header-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .members-grid {
@@ -749,7 +749,7 @@ const closePanel = () => {
 }
 
 .member-grid-item:hover {
-  background: #16161a;
+  background: var(--nx-surface-hover);
 }
 
 .member-avatar-box {
@@ -765,8 +765,8 @@ const closePanel = () => {
   height: 38px;
   border-radius: 9999px;
   object-fit: cover;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.35);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .online-indicator {
@@ -776,12 +776,12 @@ const closePanel = () => {
   width: 9px;
   height: 9px;
   border-radius: 9999px;
-  background: #6f7274;
-  box-shadow: 0 0 0 2px #0e0e11;
+  background: var(--tg-offline);
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
 }
 
 .online-indicator.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .role-indicator {
@@ -794,17 +794,17 @@ const closePanel = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 0 0 2px #0e0e11;
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
 }
 
 .role-indicator.owner {
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .role-indicator.admin {
-  background: #353438;
-  color: #e4e1e6;
+  background: var(--nx-surface-active);
+  color: var(--nx-text-primary);
 }
 
 .role-indicator .material-symbols-outlined {
@@ -813,7 +813,7 @@ const closePanel = () => {
 
 .member-label {
   font-size: 10px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
@@ -831,8 +831,8 @@ const closePanel = () => {
   justify-content: center;
   border: none;
   border-radius: 9999px;
-  background: #353438;
-  color: #e4e1e6;
+  background: var(--nx-surface-active);
+  color: var(--nx-text-primary);
   cursor: pointer;
 }
 
@@ -849,10 +849,10 @@ const closePanel = () => {
   height: 38px;
   margin-top: 6px;
   align-self: center;
-  border: 1px dashed rgba(68, 71, 72, 0.6);
+  border: 1px dashed var(--nx-outline-medium);
   border-radius: 9999px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -865,14 +865,14 @@ const closePanel = () => {
 }
 
 .add-member-btn:hover {
-  border-color: #8e9192;
-  color: #ffffff;
-  background: #16161a;
+  border-color: var(--nx-border-hover);
+  color: var(--nx-text-strong);
+  background: var(--nx-surface-hover);
 }
 
 .section-divider {
   height: 1px;
-  background: rgba(68, 71, 72, 0.2);
+  background: var(--nx-border-subtle);
   margin: 14px 0;
 }
 
@@ -892,31 +892,31 @@ const closePanel = () => {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   text-align: left;
   transition: background-color 0.15s ease;
 }
 
 .setting-item:hover {
-  background: #16161a;
+  background: var(--nx-surface-hover);
 }
 
 .setting-icon {
   font-size: 16px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
 .setting-text {
   flex: 1;
   font-size: 12px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .setting-arrow {
   font-size: 16px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   flex-shrink: 0;
 }
 
@@ -924,14 +924,14 @@ const closePanel = () => {
   width: 30px;
   height: 17px;
   border-radius: 9999px;
-  background: #353438;
+  background: var(--nx-toggle-track);
   position: relative;
   flex-shrink: 0;
   transition: background-color 0.18s ease;
 }
 
 .toggle-switch.active {
-  background: #ffffff;
+  background: var(--nx-toggle-track-on);
 }
 
 .toggle-thumb {
@@ -941,11 +941,12 @@ const closePanel = () => {
   width: 13px;
   height: 13px;
   border-radius: 9999px;
-  background: #0e0e11;
-  transition: transform 0.18s ease;
+  background: var(--nx-toggle-knob);
+  transition: transform 0.18s ease, background-color 0.18s ease;
 }
 
 .toggle-switch.active .toggle-thumb {
+  background: var(--nx-toggle-knob-on);
   transform: translateX(13px);
 }
 
@@ -953,7 +954,7 @@ const closePanel = () => {
 .bottom-actions {
   flex-shrink: 0;
   padding: 12px 16px;
-  border-top: 1px solid rgba(68, 71, 72, 0.2);
+  border-top: 1px solid var(--nx-border-subtle);
 }
 
 .leave-group-btn {
@@ -963,10 +964,10 @@ const closePanel = () => {
   justify-content: center;
   gap: 6px;
   padding: 8px;
-  border: 1px solid rgba(68, 71, 72, 0.6);
+  border: 1px solid var(--nx-border);
   border-radius: 4px;
   background: transparent;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -977,16 +978,16 @@ const closePanel = () => {
 }
 
 .leave-group-btn:hover {
-  background: #1b1b1e;
+  background: var(--nx-surface-hover);
 }
 
 .leave-group-btn.dissolve {
-  border-color: rgba(255, 180, 171, 0.4);
-  color: #ffb4ab;
+  border-color: var(--nx-danger-border);
+  color: var(--nx-danger);
 }
 
 .leave-group-btn.dissolve:hover {
-  background: rgba(255, 180, 171, 0.08);
+  background: var(--nx-danger-bg);
 }
 
 /* ── Dialog bits ────────────────────────────────────────── */
@@ -994,7 +995,7 @@ const closePanel = () => {
   margin: 0;
   font-size: 13px;
   line-height: 1.6;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .dialog-footer {
@@ -1007,10 +1008,10 @@ const closePanel = () => {
   font-size: 15px;
   margin-right: 6px;
   vertical-align: middle;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .text-danger {
-  color: #ffb4ab !important;
+  color: var(--nx-danger) !important;
 }
 </style>

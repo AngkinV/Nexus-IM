@@ -321,17 +321,18 @@ test('the App provider remains authoritative when a standalone fallback also exi
   assert.equal(state.isMobile.value, true)
 })
 
-function composerFixture(mobile = true) {
+function composerFixture(mobile = true, resolvedTheme = 'dark') {
   const isMobile = ref(mobile)
+  const settings = reactive({ resolvedTheme })
   const calls = { sends: [], uploads: 0, messages: [], focus: 0 }
-  const names = ['content', 'mobileToolsVisible', 'mobileEmojiVisible', 'pickerTheme', 'currentTheme', 'showComingSoon', 'triggerUpload', 'chooseMobileAction', 'closeMobilePopovers', 'onEmoji', 'handleEnter', 'sendMessage']
+  const names = ['content', 'mobileToolsVisible', 'mobileEmojiVisible', 'pickerTheme', 'showComingSoon', 'triggerUpload', 'chooseMobileAction', 'closeMobilePopovers', 'onEmoji', 'handleEnter', 'sendMessage']
   const code = productionCode('src/components/chat/MessageInput.vue', names)
-  const state = new Function('ref', 'isMobile', 'emit', 'fileUploadRef', 'editorRef', 'nextTick', 'ElMessage', 't', `${code}\nreturn { ${names.join(', ')} };`)(
-    ref, isMobile, (event, payload) => calls.sends.push([event, payload]), { value: { trigger() { calls.uploads++ } } },
+  const state = new Function('ref', 'computed', 'settings', 'isMobile', 'emit', 'fileUploadRef', 'editorRef', 'nextTick', 'ElMessage', 't', `${code}\nreturn { ${names.join(', ')} };`)(
+    ref, computed, settings, isMobile, (event, payload) => calls.sends.push([event, payload]), { value: { trigger() { calls.uploads++ } } },
     { value: { focus() { calls.focus++ } } }, callback => { callback?.(); return Promise.resolve() },
     { info(message) { calls.messages.push(message) } }, key => key)
   state.content.value = 'keep draft'
-  return { ...state, calls, isMobile }
+  return { ...state, calls, isMobile, settings }
 }
 
 test('phone Return creates a line instead of sending a compact composer draft', () => {
@@ -383,6 +384,8 @@ test('the compact menu preserves attachment/image triggers, the emoji picker and
   state.chooseMobileAction('emoji')
   assert.equal(state.mobileEmojiVisible.value, true)
   assert.equal(state.pickerTheme.value, 'dark')
+  state.settings.resolvedTheme = 'light'
+  assert.equal(state.pickerTheme.value, 'light', 'an already-open emoji picker tracks live theme changes')
   state.chooseMobileAction('voice')
   assert.deepEqual(state.calls.messages, ['common.comingSoon'])
   state.chooseMobileAction('unknown')

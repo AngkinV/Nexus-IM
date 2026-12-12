@@ -317,6 +317,13 @@
     "sectionNotifs": "消息与通知提醒",
     "sectionAi": "AI 角色与模型",
     "languageDesc": "界面与系统菜单语言，本机按账号保存",
+    "theme": "外观主题",
+    "themeDesc": "黑白单色浅深模式，本机按账号保存",
+    "themeLight": "浅色",
+    "themeDark": "深色",
+    "themeAuto": "跟随系统",
+    "themePreviewLight": "当前生效：浅色单色模式",
+    "themePreviewDark": "当前生效：深色单色模式",
     "hourCycle": "时间显示格式",
     "hourCycleDesc": "消息气泡与历史记录时间戳",
     "hour24": "24 小时制 (14:30)",
@@ -1478,7 +1485,10 @@
     "modeCinematic": "沉浸 · 全屏",
     "modeDockChat": "DOCK · 展开对话",
     "modeWideCanvas": "侧栏 · 宽画布",
-    "modeWorkspace": "双栏 · 工作区"
+    "modeWorkspace": "双栏 · 工作区",
+    "switchToLight": "切换为浅色主题",
+    "switchToDark": "切换为深色主题",
+    "themeBusy": "正在加载或同步设置，暂不可切换主题"
   },
   "leftPanel": {
     "contacts": "通讯录",

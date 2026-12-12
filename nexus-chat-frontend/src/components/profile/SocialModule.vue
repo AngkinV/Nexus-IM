@@ -35,12 +35,12 @@
           <svg viewBox="0 0 240 64" preserveAspectRatio="none" width="100%" height="56">
             <defs>
               <linearGradient id="fcFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#818cf8" stop-opacity="0.3" />
-                <stop offset="100%" stop-color="#818cf8" stop-opacity="0" />
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
               </linearGradient>
             </defs>
             <path d="M0,50 C28,46 46,30 70,30 C98,30 110,42 138,35 C168,27 196,14 240,9 L240,64 L0,64 Z" fill="url(#fcFill)" />
-            <path d="M0,50 C28,46 46,30 70,30 C98,30 110,42 138,35 C168,27 196,14 240,9" fill="none" stroke="#818cf8" stroke-width="2.5" stroke-linecap="round" />
+            <path d="M0,50 C28,46 46,30 70,30 C98,30 110,42 138,35 C168,27 196,14 240,9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
           </svg>
         </div>
         <button class="panel-link foot" @click="goContacts">
@@ -419,7 +419,7 @@ onMounted(async () => {
   bottom: 6px;
   width: 3px;
   border-radius: 2px;
-  background: linear-gradient(180deg, #818cf8 0%, #4f46e5 100%);
+  background: var(--nx-primary);
 }
 
 .sec-title {
@@ -427,13 +427,13 @@ onMounted(async () => {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: -0.4px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .sec-sub {
   margin: 6px 0 0;
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .so-quote {
@@ -444,7 +444,7 @@ onMounted(async () => {
   font-size: 13px;
   font-style: italic;
   line-height: 1.5;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   text-align: right;
   flex-shrink: 0;
 }
@@ -455,7 +455,7 @@ onMounted(async () => {
   font-size: 30px;
   font-style: normal;
   line-height: 1;
-  color: rgba(129, 140, 248, 0.38);
+  color: var(--nx-border-hover);
 }
 
 .so-quote::before { content: "\201C"; left: 0; top: -6px; }
@@ -479,8 +479,8 @@ onMounted(async () => {
 .panel {
   display: flex;
   flex-direction: column;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
   border-radius: 12px;
   padding: 20px 22px;
   box-shadow: none;
@@ -489,7 +489,7 @@ onMounted(async () => {
 
 .panel:hover {
   transform: translateY(-2px);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .panel-head {
@@ -520,7 +520,7 @@ onMounted(async () => {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .panel-link {
@@ -530,14 +530,14 @@ onMounted(async () => {
   padding: 0;
   border: none;
   background: transparent;
-  color: #a5b4fc;
+  color: var(--nx-text-secondary);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.panel-link:hover { color: #c7d2fe; }
+.panel-link:hover { color: var(--nx-text-strong); }
 
 .panel-link.foot {
   margin-top: auto;
@@ -546,12 +546,12 @@ onMounted(async () => {
 }
 
 /* ===== Icon tones ===== */
-.blue { background: rgba(96, 165, 250, 0.14); color: #7eb6fb; }
-.green { background: rgba(52, 211, 153, 0.14); color: #34d399; }
-.purple { background: rgba(167, 139, 250, 0.14); color: #b39bfb; }
-.orange { background: rgba(251, 146, 60, 0.14); color: #fb923c; }
-.teal { background: rgba(45, 212, 191, 0.14); color: #2dd4bf; }
-.red { background: rgba(242, 184, 181, 0.12); color: #f2b8b5; }
+.blue,
+.green,
+.purple,
+.orange,
+.teal { background: var(--nx-tint-2); color: var(--nx-text-primary); }
+.red { background: var(--nx-danger-bg); color: var(--nx-danger); }
 
 /* ===== Friend count ===== */
 .fc-stat {
@@ -564,12 +564,12 @@ onMounted(async () => {
   font-size: 38px;
   font-weight: 800;
   line-height: 1;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .dm-count-label {
   font-size: 13px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .fc-delta {
@@ -579,17 +579,18 @@ onMounted(async () => {
   margin-top: 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .fc-delta .el-icon { font-size: 12px; }
-.fc-delta.up { color: #4ade80; }
-.fc-delta.down { color: #f2b8b5; }
-.fc-delta.flat { color: #6f7274; }
+.fc-delta.up { color: var(--tg-online); }
+.fc-delta.down { color: var(--nx-danger); }
+.fc-delta.flat { color: var(--nx-text-subtle); }
 
 .fc-spark {
   margin-top: 12px;
   line-height: 0;
+  color: var(--nx-text-muted);
 }
 
 /* ===== Rows ===== */
@@ -603,7 +604,7 @@ onMounted(async () => {
   align-items: center;
   gap: 12px;
   padding: 11px 0;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.18);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .row:last-child { border-bottom: none; }
@@ -617,7 +618,7 @@ onMounted(async () => {
   border-radius: 8px;
 }
 
-.row.clickable:hover { background: #222225; }
+.row.clickable:hover { background: var(--nx-surface-hover); }
 
 .row-main {
   flex: 1;
@@ -630,7 +631,7 @@ onMounted(async () => {
 .row-name {
   font-size: 13.5px;
   font-weight: 600;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -638,18 +639,18 @@ onMounted(async () => {
 
 .row-sub {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.row-sub.ok { color: #4ade80; }
+.row-sub.ok { color: var(--tg-online); }
 
 .list-empty {
   padding: 18px 4px;
   font-size: 13px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .list-empty.tall { padding: 32px 4px; text-align: center; }
@@ -664,13 +665,13 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   border-radius: 999px;
-  background: rgba(129, 140, 248, 0.16);
-  color: #a5b4fc;
+  background: var(--nx-tint-2);
+  color: var(--nx-text-primary);
   font-size: 12px;
   font-weight: 700;
 }
 
-.req-count.red { background: rgba(242, 184, 181, 0.12); color: #f2b8b5; }
+.req-count.red { background: var(--nx-danger-bg); color: var(--nx-danger); }
 
 .req-actions {
   display: flex;
@@ -693,22 +694,22 @@ onMounted(async () => {
 
 .req-btn:disabled { opacity: 0.5; cursor: default; }
 .req-btn:not(:disabled):hover { transform: scale(1.06); }
-.req-btn.accept { background: rgba(74, 222, 128, 0.14); color: #4ade80; }
-.req-btn.reject { background: rgba(242, 184, 181, 0.12); color: #f2b8b5; }
+.req-btn.accept { background: rgba(34, 197, 94, 0.14); color: var(--tg-online); }
+.req-btn.reject { background: var(--nx-danger-bg); color: var(--nx-danger); }
 
 /* ===== Row action (unblock) ===== */
 .row-action {
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.row-action:hover { color: #f2b8b5; }
+.row-action:hover { color: var(--nx-danger); }
 .row-action:disabled { opacity: 0.5; cursor: default; }
 
 .row-avatar {
@@ -730,26 +731,26 @@ onMounted(async () => {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #6f7274;
-  border: 2px solid #131316;
+  background: var(--tg-offline);
+  border: 2px solid var(--nx-surface);
 }
 
 .online-dot.on {
-  background: #4ade80;
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.16);
+  background: var(--tg-online);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
 
 /* ===== Preferences ===== */
 .row.pref { align-items: center; }
 
-/* Checked switches take the tab's indigo instead of the global white. */
+/* Checked switches follow the global monochrome semantic toggle pair. */
 .row.pref :deep(.el-switch.is-checked .el-switch__core) {
-  background: #6366f1;
-  border-color: #6366f1;
+  background: var(--nx-toggle-track-on);
+  border-color: var(--nx-toggle-track-on);
 }
 
 .row.pref :deep(.el-switch.is-checked .el-switch__action) {
-  background: #ffffff;
+  background: var(--nx-toggle-knob-on);
 }
 
 /* ===== Responsive ===== */

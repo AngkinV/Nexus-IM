@@ -131,9 +131,9 @@ const formatTime = (time) => {
   width: 52px;
   height: 52px;
   border-radius: 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #6f7274;
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-subtle);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -147,12 +147,12 @@ const formatTime = (time) => {
 .empty-title {
   font-size: 14px;
   font-weight: 600;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   margin: 0 0 6px;
 }
 
 .empty-text {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 14px;
   line-height: 1.6;
   margin: 0;
@@ -173,13 +173,13 @@ const formatTime = (time) => {
 }
 
 .group-item:hover {
-  background: #1b1b1e;
+  background: var(--nx-surface-hover);
 }
 
-/* Selected: bg-surface-container + border-outline-variant/40 */
+/* Selected: semantic active surface + border */
 .group-item.active {
-  background: #1f1f22;
-  border-color: rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border);
 }
 
 .avatar-frame {
@@ -189,8 +189,8 @@ const formatTime = (time) => {
   flex-shrink: 0;
   padding: 2px;
   border-radius: 4px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -210,8 +210,8 @@ const formatTime = (time) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #e4e1e6;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-primary);
   font-size: 13px;
   font-weight: 500;
 }
@@ -222,9 +222,9 @@ const formatTime = (time) => {
   bottom: -4px;
   padding: 0 4px;
   border-radius: 4px;
-  background: #353438;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background: var(--nx-surface-active);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9px;
   line-height: 1.25;
@@ -248,7 +248,7 @@ const formatTime = (time) => {
   line-height: 18px;
   letter-spacing: 0.01em;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -256,11 +256,11 @@ const formatTime = (time) => {
 }
 
 .group-item:hover .group-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .group-item.active .group-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-weight: 600;
 }
 
@@ -271,7 +271,7 @@ const formatTime = (time) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
 }
 
 .group-footer {
@@ -287,7 +287,7 @@ const formatTime = (time) => {
   min-width: 0;
   font-size: 14px;
   line-height: 24px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -299,8 +299,8 @@ const formatTime = (time) => {
   min-width: 16px;
   padding: 0 4px;
   border-radius: 9999px;
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   font-weight: 700;
@@ -322,8 +322,8 @@ const formatTime = (time) => {
   gap: 3px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #2a2a2d;
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   font-size: 10px;
   line-height: 16px;
   font-weight: 500;
@@ -338,7 +338,7 @@ const formatTime = (time) => {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
 }
 
 .group-flags .material-symbols-outlined {
@@ -346,7 +346,7 @@ const formatTime = (time) => {
 }
 
 .group-flags .pinned {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 /* ── Mobile ─────────────────────────────────────────────── */

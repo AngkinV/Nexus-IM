@@ -2,6 +2,18 @@
   <div class="login-container">
     <!-- Drag region for window dragging -->
     <div class="drag-region"></div>
+    <button
+      type="button"
+      class="login-theme-toggle"
+      :disabled="themeToggleDisabled"
+      :aria-busy="themeToggleDisabled"
+      :title="themeToggleLabel"
+      :aria-label="themeToggleLabel"
+      :aria-pressed="settings.resolvedTheme === 'light'"
+      @click="settings.toggleTheme()"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">{{ settings.resolvedTheme === 'light' ? 'dark_mode' : 'light_mode' }}</span>
+    </button>
     <div class="login-card">
       <div class="logo-area">
         <div class="logo-circle">
@@ -248,6 +260,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { loginDestination } from '@/router/navigation'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
+import { useSettingsStore } from '@/stores/settings'
 import { authAPI, userAPI, resolveFileUrl } from '@/services/api'
 import {
   DEFAULT_REGISTRATION_POLICY, normalizeRegistrationPolicy, isRegisterFormComplete, registerPayload, inviteForEmailCode
@@ -260,6 +273,12 @@ const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
+const settings = useSettingsStore()
+const themeToggleDisabled = computed(() => !settings.ready || settings.busy)
+const themeToggleLabel = computed(() => {
+  if (themeToggleDisabled.value) return t('topBar.themeBusy')
+  return settings.resolvedTheme === 'light' ? t('topBar.switchToDark') : t('topBar.switchToLight')
+})
 
 const isLoginMode = ref(true)
 const loading = ref(false)
@@ -553,9 +572,43 @@ onUnmounted(() => {
   display: flex;
   justify-content: center;
   align-items: center;
-  background-color: #131316;
+  background-color: var(--nx-bg);
+  color: var(--nx-text-primary);
   font-family: 'Geist Sans', sans-serif;
   position: relative;
+}
+
+.login-theme-toggle {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 1001;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.login-theme-toggle:hover:not(:disabled) {
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
+}
+
+.login-theme-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.login-theme-toggle .material-symbols-outlined {
+  font-size: 18px;
 }
 
 /* Drag region for window dragging */
@@ -570,12 +623,12 @@ onUnmounted(() => {
 }
 
 .login-card {
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
   width: 100%;
   max-width: 420px;
   border-radius: 12px;
-  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
+  box-shadow: var(--nx-shadow-lg);
   padding: 40px;
   text-align: center;
   max-height: 90vh;
@@ -604,12 +657,12 @@ onUnmounted(() => {
 h1 {
   font-size: 24px;
   font-weight: 700;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   margin-bottom: 4px;
 }
 
 p {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 14px;
 }
 
@@ -617,7 +670,7 @@ p {
   width: 80px;
   height: 80px;
   border-radius: 50%;
-  background: #222225;
+  background: var(--nx-surface-raised);
   margin: 0 auto 24px;
   display: flex;
   justify-content: center;
@@ -625,12 +678,12 @@ p {
   cursor: pointer;
   overflow: hidden;
   transition: all 0.3s ease;
-  border: 1px dashed rgba(68, 71, 72, 0.6);
+  border: 1px dashed var(--nx-outline-medium);
 }
 
 .avatar-upload:hover {
-  border-color: #ffffff;
-  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--nx-primary);
+  background: var(--nx-tint-2);
 }
 
 .avatar-preview {
@@ -643,7 +696,7 @@ p {
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 10px;
 }
 
@@ -686,27 +739,29 @@ p {
   border-radius: 999px;
   font-size: 16px;
   font-weight: 600;
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   border: none;
   margin-bottom: 16px;
 }
 
 .login-btn:hover {
-  background: #e2e2e2;
+  background: var(--nx-primary-hover);
+  color: var(--nx-on-primary);
 }
 
 .login-btn:disabled {
-  background: #444748;
+  background: var(--nx-primary-disabled-bg);
+  color: var(--nx-primary-disabled-fg);
 }
 
 .toggle-mode {
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .toggle-mode a {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   text-decoration: none;
   font-weight: 600;
   margin-left: 4px;
@@ -717,9 +772,9 @@ p {
 }
 
 .second-factor, .login-feedback { text-align: left; }
-.second-factor label { color: var(--tg-text-primary, #e4e1e6); font-size: 14px; }
+.second-factor label { color: var(--nx-text-primary); font-size: 14px; }
 .second-factor p, .login-feedback { line-height: 1.6; overflow-wrap: anywhere; }
-.login-feedback { color: var(--tg-text-primary, #e4e1e6); }
+.login-feedback { color: var(--nx-text-primary); }
 
 /* Scrollbar styling for the card */
 .login-card::-webkit-scrollbar {
@@ -727,7 +782,7 @@ p {
 }
 
 .login-card::-webkit-scrollbar-thumb {
-  background-color: #353438;
+  background-color: var(--nx-surface-active);
   border-radius: 2px;
 }
 

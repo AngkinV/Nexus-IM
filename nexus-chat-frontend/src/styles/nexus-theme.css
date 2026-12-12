@@ -1,10 +1,12 @@
-/* Nexus-inspired theme colors and variables */
-:root {
-    --site-bg: #ffffff;
+/* Nexus-inspired theme colors and variables — unified monochrome foundation.
+   prism.css imports after this file and refines the active Prism monochrome skin. */
+:root,
+[data-theme="dark"] {
+    --site-bg: #131316;
     --site-fg: #e4e1e6;
     --site-accent: #ffffff;
     --site-on-accent: #2f3131;
-    --site-surface: #131316;
+    --site-surface: #1b1b1e;
     --site-muted: #8e9192;
     --site-border: #2c2c30;
     --site-font: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -13,7 +15,6 @@
     --site-type: 1;
     --site-motion: 1;
 
-    /* Light mode colors */
     --tg-primary: var(--site-accent);
     --tg-primary-dark: #e2e2e2;
     --tg-secondary: #c4c7c8;
@@ -23,10 +24,10 @@
     --tg-background-chat: #131316;
     --tg-divider: var(--site-border);
     --tg-text-primary: var(--site-fg);
-    --tg-text-secondary: var(--site-muted);
+    --tg-text-secondary: #c4c7c8;
     --tg-text-tertiary: var(--site-muted);
 
-    /* Legacy accent ramp — neutralised for the Prism monochrome palette */
+    /* Legacy accent ramp — neutralised for monochrome palette */
     --teal-50: #1f1f22;
     --teal-100: #222225;
     --teal-200: #2a2a2d;
@@ -41,15 +42,17 @@
     --emerald-500: #c4c7c8;
 
     /* Message bubble colors */
-    --tg-message-out: #222225;
+    --tg-message-out: #ffffff;
+    --tg-message-out-text: #18181b;
     --tg-message-in: #1f1f22;
+    --tg-message-in-text: #e4e1e6;
 
     /* Status colors */
-    --tg-online: #ffffff;
+    --tg-online: #22c55e;
     --tg-offline: #8e9192;
-    --tg-unread: #f2b8b5;
+    --tg-unread: #ffffff;
 
-    /* Border radius - Updated for modern look */
+    /* Border radius */
     --tg-radius-sm: 8px;
     --tg-radius-md: var(--site-radius);
     --tg-radius-lg: 20px;
@@ -64,15 +67,15 @@
     --tg-space-xl: calc(24px * var(--site-space, 1));
 
     /* Shadows */
-    --tg-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-    --tg-shadow-md: 0 4px 6px rgba(0, 0, 0, 0.1);
-    --tg-shadow-lg: 0 10px 30px -10px rgba(0, 0, 0, 0.1);
-    --tg-shadow-glow: 0 0 20px -5px rgba(255, 255, 255, 0.3);
-    --tg-shadow-soft: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
+    --tg-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --tg-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
+    --tg-shadow-lg: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
+    --tg-shadow-glow: none;
+    --tg-shadow-soft: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
 
-    /* Gradients */
-    --gradient-primary: linear-gradient(135deg, #c4c7c8 0%, #ffffff 100%);
-    --gradient-accent: linear-gradient(135deg, #ffffff 0%, #c4c7c8 100%);
+    /* Gradients (flat monochrome) */
+    --gradient-primary: #ffffff;
+    --gradient-accent: #ffffff;
 
     /* Transitions */
     --tg-transition: all calc(200ms * var(--site-motion, 1)) ease;
@@ -82,72 +85,108 @@
     /* Dialogs */
     --tg-dialog-bg: var(--tg-surface);
     --tg-dialog-border: var(--tg-divider);
-    --tg-dialog-shadow: 0 16px 40px -28px rgba(0, 0, 0, 0.55);
+    --tg-dialog-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.85);
     --tg-dialog-radius: 12px;
     --tg-dialog-header-padding: 14px 18px;
     --tg-dialog-body-padding: 16px 18px;
     --tg-dialog-footer-padding: 12px 18px;
     --tg-dialog-title-size: calc(15px * var(--site-type, 1));
     --tg-dialog-title-weight: 600;
-    --tg-dialog-close-bg: var(--tg-surface-hover);
-    --tg-dialog-close-color: var(--tg-text-secondary);
-    --tg-dialog-close-hover-bg: rgba(255, 255, 255, 0.16);
-    --tg-dialog-close-hover-color: var(--tg-primary-dark);
-    --tg-dialog-scrim: rgba(6, 6, 8, 0.72);
-
-    /* AI Assistant accent (coral) — scoped to the AI 助手 surface only */
-    --ai-coral: #ffffff;
-    --ai-coral-deep: #e2e2e2;
-    --ai-coral-grad: linear-gradient(135deg, #e4e1e6 0%, #ffffff 55%, #e2e2e2 100%);
-    --ai-coral-soft: rgba(255, 255, 255, 0.10);
-    --ai-coral-soft-hover: rgba(255, 255, 255, 0.16);
-    --ai-coral-border: rgba(255, 255, 255, 0.26);
-    --ai-coral-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.5);
-    --ai-hero-bg: linear-gradient(180deg, #131316 0%, #1f1f22 100%);
-    --ai-card-bg: rgba(255, 255, 255, 0.96);
-    --ai-card-border: rgba(255, 255, 255, 0.08);
-}
-
-/* Dark mode colors */
-[data-theme="dark"] {
-    --tg-primary: #c4c7c8;
-    --tg-primary-dark: #ffffff;
-    --tg-secondary: #e4e1e6;
-    --tg-background: #131316;
-    --tg-surface: #1b1b1e;
-    --tg-surface-hover: #2a2a2d;
-    --tg-background-chat: #131316;
-    --tg-divider: #2a2a2d;
-    --tg-text-primary: #e4e1e6;
-    --tg-text-secondary: #8e9192;
-    --tg-text-tertiary: #8e9192;
-
-    --tg-message-out: #ffffff;
-    --tg-message-in: #1b1b1e;
-
-    --tg-online: #ffffff;
-    --tg-offline: #8e9192;
-    --tg-unread: #f2b8b5;
-
-    --tg-shadow-glow: 0 0 20px -5px rgba(255, 255, 255, 0.4);
-    --tg-shadow-soft: 0 4px 20px -2px rgba(0, 0, 0, 0.3);
-
-    --tg-dialog-bg: var(--tg-surface);
-    --tg-dialog-border: var(--tg-divider);
-    --tg-dialog-shadow: 0 18px 48px -32px rgba(0, 0, 0, 0.6);
-    --tg-dialog-close-bg: rgba(255, 255, 255, 0.06);
-    --tg-dialog-close-color: var(--tg-text-secondary);
-    --tg-dialog-close-hover-bg: rgba(255, 255, 255, 0.22);
+    --tg-dialog-close-bg: transparent;
+    --tg-dialog-close-color: var(--tg-text-tertiary);
+    --tg-dialog-close-hover-bg: var(--tg-surface-hover);
     --tg-dialog-close-hover-color: var(--tg-primary);
     --tg-dialog-scrim: rgba(6, 6, 8, 0.72);
 
-    /* AI Assistant accent (coral) — dark overrides */
-    --ai-coral-soft: rgba(255, 255, 255, 0.14);
-    --ai-coral-soft-hover: rgba(255, 255, 255, 0.22);
-    --ai-coral-border: rgba(255, 255, 255, 0.30);
-    --ai-hero-bg: linear-gradient(180deg, rgba(20, 22, 28, 0) 0%, rgba(255, 255, 255, 0.06) 100%);
-    --ai-card-bg: rgba(27, 27, 30, 0.96);
-    --ai-card-border: rgba(51, 65, 85, 0.6);
+    /* AI Assistant surface tokens */
+    --ai-coral: #ffffff;
+    --ai-coral-deep: #e2e2e2;
+    --ai-coral-grad: #ffffff;
+    --ai-coral-soft: rgba(255, 255, 255, 0.08);
+    --ai-coral-soft-hover: rgba(255, 255, 255, 0.14);
+    --ai-coral-border: rgba(255, 255, 255, 0.18);
+    --ai-coral-shadow: none;
+    --ai-hero-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0) 100%);
+    --ai-card-bg: #1f1f22;
+    --ai-card-border: #2c2c30;
+
+    color-scheme: dark;
+}
+
+/* Light monochrome palette (paper & ink — DESIGN.md) */
+[data-theme="light"] {
+    --site-bg: #f4f4f6;
+    --site-fg: #1c1c21;
+    --site-accent: #1c1c21;
+    --site-on-accent: #ffffff;
+    --site-surface: #ffffff;
+    --site-muted: #6b6d75;
+    --site-border: #e2e3e8;
+
+    --tg-primary: var(--site-accent);
+    --tg-primary-dark: #32333a;
+    --tg-secondary: #45474e;
+    --tg-background: var(--site-bg);
+    --tg-surface: var(--site-surface);
+    --tg-surface-hover: #eceef2;
+    --tg-background-chat: #ffffff;
+    --tg-divider: var(--site-border);
+    --tg-text-primary: var(--site-fg);
+    --tg-text-secondary: #45474e;
+    --tg-text-tertiary: #71717a;
+
+    --teal-50: #f7f8fa;
+    --teal-100: #f1f1f4;
+    --teal-200: #e8e9ee;
+    --teal-300: #45474e;
+    --teal-400: #45474e;
+    --teal-500: #1c1c21;
+    --teal-600: #32333a;
+    --teal-700: #09090b;
+    --cyan-400: #45474e;
+    --cyan-500: #1c1c21;
+    --cyan-600: #32333a;
+    --emerald-500: #45474e;
+
+    --tg-message-out: #1c1c21;
+    --tg-message-out-text: #ffffff;
+    --tg-message-in: #f4f4f6;
+    --tg-message-in-text: #1c1c21;
+
+    --tg-online: #22c55e;
+    --tg-offline: #85858d;
+    --tg-unread: #1c1c21;
+
+    --tg-shadow-sm: 0 1px 2px rgba(28, 28, 33, 0.05);
+    --tg-shadow-md: 0 4px 12px rgba(28, 28, 33, 0.08);
+    --tg-shadow-lg: 0 12px 32px -12px rgba(28, 28, 33, 0.14);
+    --tg-shadow-glow: none;
+    --tg-shadow-soft: 0 8px 24px rgba(28, 28, 33, 0.08);
+
+    --gradient-primary: #1c1c21;
+    --gradient-accent: #1c1c21;
+
+    --tg-dialog-bg: var(--tg-surface);
+    --tg-dialog-border: var(--tg-divider);
+    --tg-dialog-shadow: 0 16px 40px -16px rgba(28, 28, 33, 0.18);
+    --tg-dialog-close-bg: transparent;
+    --tg-dialog-close-color: var(--tg-text-tertiary);
+    --tg-dialog-close-hover-bg: var(--tg-surface-hover);
+    --tg-dialog-close-hover-color: var(--tg-primary);
+    --tg-dialog-scrim: rgba(28, 28, 33, 0.36);
+
+    --ai-coral: #1c1c21;
+    --ai-coral-deep: #09090b;
+    --ai-coral-grad: #1c1c21;
+    --ai-coral-soft: rgba(28, 28, 33, 0.06);
+    --ai-coral-soft-hover: rgba(28, 28, 33, 0.1);
+    --ai-coral-border: rgba(28, 28, 33, 0.14);
+    --ai-coral-shadow: none;
+    --ai-hero-bg: linear-gradient(180deg, rgba(28, 28, 33, 0.03) 0%, rgba(28, 28, 33, 0) 100%);
+    --ai-card-bg: #ffffff;
+    --ai-card-border: #e2e3e8;
+
+    color-scheme: light;
 }
 
 /* Global styles */
@@ -251,7 +290,7 @@ body {
 
 .tg-badge {
     background: var(--tg-unread);
-    color: #2f3131;
+    color: var(--site-on-accent);
     border-radius: var(--tg-radius-full);
     padding: 2px 6px;
     font-size: 11px;
@@ -310,12 +349,12 @@ body {
 
 /* Hide scrollbar utility class */
 .hide-scrollbar {
-    scrollbar-width: none; /* Firefox */
-    -ms-overflow-style: none; /* IE and Edge */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
 }
 
 .hide-scrollbar::-webkit-scrollbar {
-    display: none; /* Chrome, Safari, Opera */
+    display: none;
     width: 0;
     height: 0;
 }
@@ -327,14 +366,10 @@ body {
 }
 
 /* Flat surface (was glass morphism) */
-.glass-effect {
-    background: #1b1b1e;
-    border: 1px solid rgba(68, 71, 72, 0.25);
-}
-
-[data-theme="dark"] .glass-effect {
-    background: #1b1b1e;
-    border: 1px solid rgba(68, 71, 72, 0.25);
+.glass-effect,
+.glass-panel {
+    background: var(--tg-surface);
+    border: 1px solid var(--tg-divider);
 }
 
 /* Gradient text utility */
@@ -343,17 +378,6 @@ body {
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
-}
-
-/* Flat panel (was glass panel) */
-.glass-panel {
-    background: #1b1b1e;
-    border: 1px solid rgba(68, 71, 72, 0.25);
-}
-
-[data-theme="dark"] .glass-panel {
-    background: #1b1b1e;
-    border: 1px solid rgba(68, 71, 72, 0.25);
 }
 
 /* Animations */
@@ -414,7 +438,6 @@ body {
     animation: pulse-slow 4s ease-in-out infinite;
 }
 
-/* Elegant hover transition */
 .elegant-hover {
     transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
 }
@@ -424,7 +447,6 @@ body {
     box-shadow: var(--tg-shadow-lg);
 }
 
-/* Scale hover effects */
 .hover-scale {
     transition: transform 0.3s ease;
 }
@@ -437,7 +459,6 @@ body {
     transform: scale(0.98);
 }
 
-/* No scrollbar utility */
 .no-scrollbar::-webkit-scrollbar {
     display: none;
 }
@@ -450,7 +471,7 @@ body {
 /* Dialogs */
 .el-overlay-dialog,
 .el-overlay.is-message-box {
-    background-color: var(--tg-dialog-scrim) !important;
+    background-color: var(--tg-dialog-scrim);
 }
 
 .el-dialog {
@@ -554,7 +575,6 @@ body {
    Mobile Responsive Styles
    ======================================== */
 
-/* Mobile CSS Variables */
 :root {
     --mobile-touch-target: 44px;
     --mobile-padding: 16px;
@@ -563,7 +583,6 @@ body {
     --mobile-input-height: 48px;
 }
 
-/* Mobile Base Styles */
 @media (max-width: 768px) {
     html, body {
         -webkit-text-size-adjust: 100%;
@@ -571,23 +590,19 @@ body {
         touch-action: manipulation;
     }
 
-    /* Prevent iOS zoom on input focus */
     input, textarea, select {
         font-size: 16px !important;
     }
 
-    /* Improve touch targets */
     button, .el-button, a {
         min-height: var(--mobile-touch-target);
     }
 
-    /* Mobile scrollbar - thinner */
     ::-webkit-scrollbar {
         width: 4px;
         height: 4px;
     }
 
-    /* Dialogs full width on mobile */
     .el-dialog {
         width: 92% !important;
         max-width: 92% !important;
@@ -605,24 +620,20 @@ body {
         padding: 12px 16px !important;
     }
 
-    /* Message box responsive */
     .el-message-box {
         width: 90% !important;
         max-width: 320px !important;
     }
 
-    /* Dropdown menus */
     .el-dropdown-menu {
         min-width: 140px;
     }
 
-    /* Select dropdown */
     .el-select-dropdown {
         max-width: 90vw;
     }
 }
 
-/* Small phones (iPhone SE, etc.) */
 @media (max-width: 375px) {
     :root {
         --mobile-padding: 12px;

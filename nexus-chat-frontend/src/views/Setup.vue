@@ -134,8 +134,8 @@ const completeSetup = async () => {
   justify-content: center;
   align-items: center;
   height: 100vh;
-  background-color: #131316;
-  color: #e4e1e6;
+  background-color: var(--nx-bg);
+  color: var(--nx-text-primary);
   position: relative;
 }
 
@@ -176,7 +176,7 @@ h1 {
 }
 
 .subtitle {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 16px;
   margin-bottom: 40px;
   line-height: 1.5;
@@ -195,7 +195,8 @@ h1 {
   width: 100px;
   height: 100px;
   border-radius: 50%;
-  background-color: #222225;
+  background-color: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -205,13 +206,13 @@ h1 {
 
 .camera-icon {
   font-size: 30px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   line-height: 1;
   transition: color 0.2s;
 }
 
 .avatar-upload:hover .camera-icon {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .avatar-upload:hover .avatar-preview {
@@ -219,7 +220,7 @@ h1 {
 }
 
 .upload-hint {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-size: 14px;
 }
 
@@ -227,8 +228,6 @@ h1 {
   display: none;
 }
 
-/* The label follows the input in the markup, so the column is reversed to
-   show it above the field. */
 .input-group {
   display: flex;
   flex-direction: column-reverse;
@@ -248,7 +247,7 @@ input[type="text"] {
   background: var(--field-bg);
   box-shadow: 0 0 0 1px var(--field-ring) inset;
   color: var(--field-text);
-  caret-color: #ffffff;
+  caret-color: var(--field-caret);
   font-size: 15px;
   transition: box-shadow var(--field-ease);
 }
@@ -267,31 +266,36 @@ input[type="text"]:focus {
 
 label {
   padding-left: 20px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12.5px;
   transition: color var(--field-ease);
 }
 
 input[type="text"]:focus ~ label,
 input[type="text"].has-value ~ label {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .submit-btn {
   width: 100%;
   padding: 16px;
-  background-color: #ffffff;
-  color: #2f3131;
+  background-color: var(--nx-primary);
+  color: var(--nx-on-primary);
   border: none;
   border-radius: 999px;
   font-size: 16px;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.1s, opacity 0.2s;
+  transition: transform 0.1s, opacity 0.2s, background-color 0.15s;
+}
+
+.submit-btn:hover:not(:disabled) {
+  background-color: var(--nx-primary-hover);
 }
 
 .submit-btn:disabled {
-  opacity: 0.5;
+  background-color: var(--nx-primary-disabled-bg);
+  color: var(--nx-primary-disabled-fg);
   cursor: not-allowed;
 }
 

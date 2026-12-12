@@ -226,7 +226,7 @@ const handleClose = () => {
 .results-header {
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin-bottom: 10px;
@@ -249,7 +249,7 @@ const handleClose = () => {
 }
 
 .message-item:hover {
-  background: #222225;
+  background: var(--nx-surface-hover);
 }
 
 .message-avatar {
@@ -260,8 +260,8 @@ const handleClose = () => {
   width: 28px;
   height: 28px;
   border-radius: 9999px;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-border);
   overflow: hidden;
   font-size: 12px;
 }
@@ -273,8 +273,8 @@ const handleClose = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   text-transform: uppercase;
@@ -296,18 +296,18 @@ const handleClose = () => {
 .sender-name {
   font-size: 12px;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .message-time {
   font-size: 10px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .message-text {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -317,8 +317,8 @@ const handleClose = () => {
 }
 
 .message-text :deep(mark) {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: var(--nx-tint-3);
+  color: var(--nx-text-strong);
   padding: 0 2px;
   border-radius: 2px;
 }
@@ -330,14 +330,14 @@ const handleClose = () => {
   align-items: center;
   justify-content: center;
   padding: 56px 20px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .empty-state .material-symbols-outlined,
 .initial-state .material-symbols-outlined {
   font-size: 32px;
   margin-bottom: 12px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .empty-state p,
@@ -355,7 +355,7 @@ const handleClose = () => {
 }
 
 .results-container::-webkit-scrollbar-thumb {
-  background: rgba(142, 145, 146, 0.25);
+  background: var(--nx-border-strong);
   border-radius: 20px;
 }
 </style>

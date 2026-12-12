@@ -58,6 +58,7 @@
               </template>
               <div class="emoji-grid">
                 <EmojiPicker
+                  :key="pickerTheme"
                   :native="true"
                   :theme="pickerTheme"
                   :disable-skin-tones="true"
@@ -177,7 +178,7 @@
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
-import { ref, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { WarningFilled, Download, PictureFilled, Loading } from '@element-plus/icons-vue'
 import { SERVER_BASE_URL } from '@/services/runtimeConfig'
@@ -227,17 +228,11 @@ watch([() => userStore.token, () => userStore.currentUser?.id], () => {
   refreshMessageFiles()
 }, { flush: 'sync' })
 
-// Emoji reaction picker open state (keyed by message id). Prism is dark-only.
+// Emoji reaction picker open state (keyed by message id).
 const openPicker = ref(null)
-const pickerTheme = ref('dark')
-const currentTheme = () => 'dark'
+const pickerTheme = computed(() => settings.resolvedTheme)
 const togglePicker = (id) => {
-  if (openPicker.value === id) {
-    openPicker.value = null
-  } else {
-    pickerTheme.value = currentTheme()
-    openPicker.value = id
-  }
+  openPicker.value = openPicker.value === id ? null : id
 }
 const pickEmoji = (msg, emoji) => {
   emit('react', msg, emoji)
@@ -445,8 +440,8 @@ const handleAvatarClick = (senderId) => {
 
 <style scoped>
 .message-stream { display: flex; flex-direction: column; flex-shrink: 0; width: 100%; }
-.older-message-entry { align-self: center; flex-shrink: 0; color: var(--text-primary); }
-.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--text-primary); }
+.older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); }
+.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--nx-text-primary); }
 .message-list {
   overflow-anchor: none;
   box-sizing: border-box;
@@ -487,9 +482,9 @@ const handleAvatarClick = (senderId) => {
 .date-pill {
   padding: 4px 12px;
   border-radius: 9999px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.2);
-  color: rgba(196, 199, 200, 0.7);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -529,8 +524,8 @@ const handleAvatarClick = (senderId) => {
 
 .message-avatar .identity-avatar {
   border-radius: 50%;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .avatar-initial {
@@ -540,9 +535,9 @@ const handleAvatarClick = (senderId) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #ffffff;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
+  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .clickable-avatar {
@@ -567,8 +562,7 @@ const handleAvatarClick = (senderId) => {
 }
 
 /* ── Bubbles ──────────────────────────────────────────────
-   Received: rounded-xl rounded-tl-none bg-surface-container-low/90 + border.
-   Sent:     rounded-xl rounded-tr-none bg-white text-zinc-900. */
+   Paired monochrome surfaces driven by --tg-message-in / --tg-message-out. */
 .message-bubble {
   padding: 16px;
   position: relative;
@@ -577,44 +571,46 @@ const handleAvatarClick = (senderId) => {
 }
 
 .bubble-in {
-  background: rgba(27, 27, 30, 0.9);
+  background: var(--tg-message-in);
+  color: var(--tg-message-in-text);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  border: 1px solid var(--nx-border-subtle);
   border-radius: 0 12px 12px 12px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .bubble-in:hover {
-  border-color: rgba(68, 71, 72, 0.5);
+  border-color: var(--nx-border-hover);
 }
 
 .bubble-out {
-  background: #ffffff;
+  background: var(--tg-message-out);
   border-radius: 12px 0 12px 12px;
-  color: #18181b;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  color: var(--tg-message-out-text);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .bubble-out ::selection {
-  background: #e2e2e2;
-  color: #131316;
+  background: var(--nx-surface-active);
+  color: var(--nx-text-strong);
 }
 
 .bubble-in .message-text {
-  color: #e4e1e6;
+  color: var(--tg-message-in-text);
 }
 
 .bubble-out .message-text {
-  color: #18181b;
+  color: var(--tg-message-out-text);
 }
 
 .bubble-out .reply-author {
-  color: #2f3131;
+  color: var(--tg-message-out-text);
 }
 
 .bubble-out .message-recalled {
-  color: rgba(19, 19, 22, 0.6);
+  color: var(--tg-message-out-text);
+  opacity: 0.65;
 }
 
 .message-text {
@@ -628,7 +624,7 @@ const handleAvatarClick = (senderId) => {
 .message-recalled {
   font-size: 12px;
   font-style: italic;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 /* ── Reply quote ────────────────────────────────────────── */
@@ -638,27 +634,28 @@ const handleAvatarClick = (senderId) => {
   gap: 6px;
   padding: 5px 8px;
   margin-bottom: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  border-left: 2px solid rgba(255, 255, 255, 0.4);
+  background: var(--nx-tint-1);
+  border-left: 2px solid var(--nx-border-hover);
   border-radius: 3px;
   max-width: 260px;
   overflow: hidden;
 }
 
 .bubble-out .reply-preview {
-  background: rgba(19, 19, 22, 0.06);
-  border-left-color: rgba(19, 19, 22, 0.4);
+  background: color-mix(in srgb, var(--tg-message-out-text) 8%, transparent);
+  border-left-color: color-mix(in srgb, var(--tg-message-out-text) 40%, transparent);
 }
 
 .reply-icon {
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
   margin-top: 1px;
 }
 
 .bubble-out .reply-icon {
-  color: rgba(19, 19, 22, 0.55);
+  color: var(--tg-message-out-text);
+  opacity: 0.6;
 }
 
 .reply-body {
@@ -699,23 +696,23 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #16161a;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface);
   border-radius: 999px;
   font-size: 11px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .reaction-pill:hover {
-  border-color: rgba(68, 71, 72, 0.7);
+  border-color: var(--nx-border-hover);
 }
 
 .reaction-pill.active {
-  border-color: #ffffff;
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--nx-primary);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-2);
 }
 
 /* ── Attachments ────────────────────────────────────────── */
@@ -739,7 +736,7 @@ const handleAvatarClick = (senderId) => {
   justify-content: center;
   gap: 8px;
   padding: 32px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
 }
 
@@ -751,7 +748,7 @@ const handleAvatarClick = (senderId) => {
   width: 100%;
   max-height: 240px;
   border-radius: 8px;
-  background: #0e0e11;
+  background: var(--nx-bg-rail);
   filter: grayscale(100%) contrast(1.05);
 }
 
@@ -775,7 +772,7 @@ const handleAvatarClick = (senderId) => {
 
 .file-label {
   font-size: 11px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -783,27 +780,30 @@ const handleAvatarClick = (senderId) => {
 }
 
 .bubble-out .file-label {
-  color: rgba(19, 19, 22, 0.65);
+  color: var(--tg-message-out-text);
+  opacity: 0.7;
 }
 
 .download-link {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  transition: color 0.15s ease;
+  transition: color 0.15s ease, opacity 0.15s ease;
 }
 
 .download-link:hover {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .bubble-out .download-link {
-  color: rgba(19, 19, 22, 0.6);
+  color: var(--tg-message-out-text);
+  opacity: 0.65;
 }
 
 .bubble-out .download-link:hover {
-  color: #2f3131;
+  color: var(--tg-message-out-text);
+  opacity: 1;
 }
 
 .message-file {
@@ -820,10 +820,10 @@ const handleAvatarClick = (senderId) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   flex-shrink: 0;
 }
 
@@ -832,9 +832,9 @@ const handleAvatarClick = (senderId) => {
 }
 
 .bubble-out .file-icon-wrapper {
-  background: rgba(19, 19, 22, 0.06);
-  border-color: rgba(19, 19, 22, 0.12);
-  color: #2f3131;
+  background: color-mix(in srgb, var(--tg-message-out-text) 10%, transparent);
+  border-color: color-mix(in srgb, var(--tg-message-out-text) 18%, transparent);
+  color: var(--tg-message-out-text);
 }
 
 .file-details {
@@ -849,14 +849,14 @@ const handleAvatarClick = (senderId) => {
   line-height: 18px;
   letter-spacing: 0.01em;
   font-weight: 500;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .bubble-out .file-name {
-  color: #2f3131;
+  color: var(--tg-message-out-text);
 }
 
 .file-meta {
@@ -864,12 +864,13 @@ const handleAvatarClick = (senderId) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
 
 .bubble-out .file-meta {
-  color: rgba(19, 19, 22, 0.55);
+  color: var(--tg-message-out-text);
+  opacity: 0.65;
 }
 
 .file-download-btn {
@@ -879,17 +880,17 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-strong);
   transition: all 0.15s ease;
   flex-shrink: 0;
   text-decoration: none;
 }
 
 .file-download-btn:hover {
-  background: #353438;
-  color: #ffffff;
+  background: var(--nx-surface-active);
+  color: var(--nx-text-strong);
 }
 
 .file-download-btn .material-symbols-outlined {
@@ -897,14 +898,14 @@ const handleAvatarClick = (senderId) => {
 }
 
 .bubble-out .file-download-btn {
-  background: rgba(19, 19, 22, 0.06);
-  border-color: rgba(19, 19, 22, 0.12);
-  color: rgba(19, 19, 22, 0.7);
+  background: color-mix(in srgb, var(--tg-message-out-text) 10%, transparent);
+  border-color: color-mix(in srgb, var(--tg-message-out-text) 18%, transparent);
+  color: var(--tg-message-out-text);
 }
 
 .bubble-out .file-download-btn:hover {
-  background: rgba(19, 19, 22, 0.08);
-  color: #2f3131;
+  background: color-mix(in srgb, var(--tg-message-out-text) 18%, transparent);
+  color: var(--tg-message-out-text);
 }
 
 /* ── Head row: name + time above the bubble ─────────────── */
@@ -924,13 +925,13 @@ const handleAvatarClick = (senderId) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 /* Sent rows read "14:20 我": status → time → name */
 .meta-sent .head-name {
   order: 3;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .meta-sent .message-time {
@@ -942,13 +943,13 @@ const handleAvatarClick = (senderId) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
 
 .edited-label {
   font-size: 10px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .edited-label.clickable {
@@ -961,7 +962,7 @@ const handleAvatarClick = (senderId) => {
 }
 
 .edited-label.clickable:hover {
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .message-actions {
@@ -978,7 +979,7 @@ const handleAvatarClick = (senderId) => {
   height: 24px;
   border: none;
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   border-radius: 4px;
   cursor: pointer;
   padding: 0;
@@ -986,13 +987,13 @@ const handleAvatarClick = (senderId) => {
 }
 
 .inline-action:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: var(--nx-tint-2);
+  color: var(--nx-text-strong);
 }
 
 .inline-action.danger:hover {
-  background: rgba(255, 180, 171, 0.12);
-  color: #ffb4ab;
+  background: var(--nx-danger-bg);
+  color: var(--nx-danger);
 }
 
 .inline-action .material-symbols-outlined {
@@ -1010,8 +1011,9 @@ const handleAvatarClick = (senderId) => {
     top: 50%;
     transform: translateY(-50%);
     padding: 2px;
-    background: #1b1b1e;
-    border: 1px solid rgba(68, 71, 72, 0.4);
+    background: var(--nx-surface);
+    border: 1px solid var(--nx-border);
+    box-shadow: var(--nx-shadow-sm);
     border-radius: 6px;
     opacity: 0;
     pointer-events: none;
@@ -1059,11 +1061,11 @@ const handleAvatarClick = (senderId) => {
 .check-icon {
   width: 14px;
   height: 14px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .check-icon.read {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .failed-status {
@@ -1072,13 +1074,14 @@ const handleAvatarClick = (senderId) => {
   cursor: pointer;
   border: none;
   background: transparent;
+  color: var(--nx-danger);
   padding: 0;
 }
 
 .sending-status {
   display: flex;
   align-items: center;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .sending-status .spin {
@@ -1160,6 +1163,6 @@ const handleAvatarClick = (senderId) => {
 .emoji-popper .v3-emoji-picker {
   width: 100% !important;
   border-radius: 8px !important;
-  box-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.7) !important;
+  box-shadow: var(--nx-shadow-lg) !important;
 }
 </style>

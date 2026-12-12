@@ -128,12 +128,12 @@ async function changeTask(task) { try { await workspace.updateTask(agent.session
 </script>
 
 <style scoped>
-.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,#131316);min-width:0}
+.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,var(--nx-bg));min-width:0}
 .prompt-box{padding:6px;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
 .prompt-box:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}
 .prompt-box:focus-within{box-shadow:0 0 0 1px var(--field-ring-focus) inset}
 .prompt-row{display:flex;align-items:flex-end;gap:8px}
-textarea{display:block;flex:1;min-width:0;resize:none;background:transparent;border:0;outline:0;color:var(--field-text);caret-color:#fff;font:inherit;font-size:13.5px;line-height:20px;min-height:32px;max-height:132px;padding:6px 2px;overflow-y:auto}
+textarea{display:block;flex:1;min-width:0;resize:none;background:transparent;border:0;outline:0;color:var(--field-text);caret-color:var(--field-caret);font:inherit;font-size:13.5px;line-height:20px;min-height:32px;max-height:132px;padding:6px 2px;overflow-y:auto}
 textarea::placeholder{color:var(--field-placeholder)}
 .control-line,.tools,.send-tools,.selected-files{display:flex;align-items:center;gap:4px}
 .control-line{justify-content:space-between;min-height:26px;margin-top:6px;padding:0 4px}
@@ -142,32 +142,32 @@ textarea::placeholder{color:var(--field-placeholder)}
 .send-tools{gap:6px;flex:none}
 .tool,.send{flex:none;display:grid;place-items:center;border-radius:50%;transition:background-color var(--field-ease),color var(--field-ease),opacity var(--field-ease)}
 .tool{width:28px;height:28px;color:var(--field-icon)}
-.tool:hover,.tool.on,.tool:focus-visible{color:#fff;background:var(--field-btn-bg)}
+.tool:hover,.tool.on,.tool:focus-visible{color:var(--nx-text-strong);background:var(--field-btn-bg)}
 .tool.attach,.send{width:var(--field-btn);height:var(--field-btn)}
 .tool.attach{color:var(--field-btn-ink);background:var(--field-btn-bg)}
-.tool.attach:hover,.tool.attach:focus-visible{color:#fff;background:var(--field-btn-bg-hover)}
-.send{background:#fff;color:#2f3131}
-.send:hover:not(:disabled){background:#e2e2e2}
-.send:disabled{background:var(--field-btn-bg);color:#6f7274}
+.tool.attach:hover,.tool.attach:focus-visible{color:var(--nx-text-strong);background:var(--field-btn-bg-hover)}
+.send{background:var(--nx-primary);color:var(--nx-on-primary)}
+.send:hover:not(:disabled){background:var(--nx-primary-hover)}
+.send:disabled{background:var(--nx-primary-disabled-bg);color:var(--nx-primary-disabled-fg)}
 .tool:disabled{opacity:.45}
 .material-symbols-outlined{font-size:17px}
 .tool.attach .material-symbols-outlined,.send .material-symbols-outlined{font-size:18px}
 .mcp-entry.el-button{width:28px;height:28px;min-width:0;min-height:0;padding:0;margin:0;color:var(--field-icon);background:transparent;border:0;border-radius:50%}
-.mcp-entry.el-button:hover,.mcp-entry.el-button:focus-visible{color:#fff;background:var(--field-btn-bg)}
+.mcp-entry.el-button:hover,.mcp-entry.el-button:focus-visible{color:var(--nx-text-strong);background:var(--field-btn-bg)}
 .count,.disclosure,.feedback{font:11px/1.5 var(--wb-mono,monospace);color:var(--field-icon)}
 .count{padding:0 4px;color:var(--field-placeholder)}
 .disclosure{display:flex;gap:6px;flex-wrap:wrap;margin:4px 8px 0}
 .selected-files{flex-wrap:wrap;padding:2px 2px 6px}
 .selected-files button{display:flex;align-items:center;gap:4px;border-radius:13px;padding:3px 9px;font-size:11px;color:var(--field-btn-ink);background:var(--field-btn-bg);transition:background-color var(--field-ease),color var(--field-ease)}
-.selected-files button:hover{color:#fff;background:var(--field-btn-bg-hover)}
+.selected-files button:hover{color:var(--nx-text-strong);background:var(--field-btn-bg-hover)}
 .selected-files .material-symbols-outlined{font-size:14px}
 .feedback button,.file-row button{text-decoration:underline}
 .feedback{margin:5px 8px 0}
 .workspace h4{font-weight:600;margin:14px 0 6px}
 .file-row,.task-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;overflow-wrap:anywhere}
-.workspace input{accent-color:#888}
+.workspace input{accent-color:var(--nx-primary)}
 .task-row{justify-content:flex-start}
-.composer-foot button:focus-visible{outline:2px solid #eee;outline-offset:2px}
+.composer-foot button:focus-visible{outline:2px solid var(--nx-primary);outline-offset:2px}
 .tools :deep(.kb-text){max-width:110px}
 @media(max-width:480px){.scope-context-tools :deep(.kb-text){display:none}}
 @media(max-width:700px){.composer-foot{padding-inline:10px}.tools :deep(.kb-text){max-width:68px}}

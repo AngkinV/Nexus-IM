@@ -299,7 +299,7 @@ async function save() {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(6, 6, 8, 0.35);
+  background: var(--nx-scrim);
   display: flex;
   justify-content: flex-end;
   align-items: flex-start;
@@ -313,9 +313,9 @@ async function save() {
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.45);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
+  box-shadow: var(--nx-shadow-lg);
   overflow: hidden;
 }
 
@@ -325,7 +325,7 @@ async function save() {
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.3);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .ms-head-left {
@@ -337,12 +337,12 @@ async function save() {
 
 .ms-head-left .material-symbols-outlined {
   font-size: 18px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-head-left h3 {
   margin: 0;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -351,9 +351,9 @@ async function save() {
 .ms-version {
   padding: 1px 6px;
   border-radius: 3px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #1f1f22;
-  color: #8e9192;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-raised);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
 }
@@ -367,14 +367,14 @@ async function save() {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .ms-icon-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .ms-icon-btn .material-symbols-outlined {
@@ -396,7 +396,7 @@ async function save() {
 }
 
 .ms-body::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-border-strong);
   border-radius: 9999px;
 }
 
@@ -408,7 +408,7 @@ async function save() {
 
 .ms-section--divided {
   padding-top: 14px;
-  border-top: 1px solid rgba(68, 71, 72, 0.25);
+  border-top: 1px solid var(--nx-border-subtle);
 }
 
 .ms-section-head {
@@ -423,7 +423,7 @@ async function save() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -431,12 +431,12 @@ async function save() {
 
 .ms-label .material-symbols-outlined {
   font-size: 13px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-hint,
 .ms-muted {
-  color: rgba(142, 145, 146, 0.6);
+  color: var(--nx-text-subtle);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
 }
@@ -447,7 +447,7 @@ async function save() {
 }
 
 .ms-accent {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-cards {
@@ -477,7 +477,7 @@ async function save() {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10.5px;
 }
@@ -490,8 +490,8 @@ async function save() {
   width: 100%;
   padding: 12px;
   border-radius: 8px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  background: #131316;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-deep);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
@@ -499,13 +499,13 @@ async function save() {
 }
 
 .ms-card:hover {
-  border-color: rgba(68, 71, 72, 0.6);
-  background: #1b1b1e;
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
 }
 
 .ms-card.is-active {
-  border-color: #ffffff;
-  background: #1f1f22;
+  border-color: var(--nx-primary);
+  background: var(--nx-surface-raised);
 }
 
 .ms-card-main {
@@ -522,14 +522,14 @@ async function save() {
   width: 24px;
   height: 24px;
   border-radius: 4px;
-  background: #2a2a2d;
-  color: #8e9192;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
 .ms-card-icon.is-active {
-  background: #ffffff;
-  color: #131316;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .ms-card-icon .material-symbols-outlined {
@@ -547,7 +547,7 @@ async function save() {
 }
 
 .ms-card-name {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12.5px;
   font-weight: 500;
   overflow: hidden;
@@ -556,15 +556,15 @@ async function save() {
 }
 
 .ms-card.is-active .ms-card-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-tag {
   padding: 0 5px;
   border-radius: 3px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #2a2a2d;
-  color: #8e9192;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9px;
   white-space: nowrap;
@@ -572,7 +572,7 @@ async function save() {
 
 .ms-card-desc {
   margin: 3px 0 0;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-secondary);
   font-size: 11.5px;
   line-height: 1.5;
 }
@@ -582,7 +582,7 @@ async function save() {
   align-items: center;
   gap: 6px;
   margin-top: 5px;
-  color: rgba(142, 145, 146, 0.75);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   overflow: hidden;
@@ -600,18 +600,18 @@ async function save() {
   width: 7px;
   height: 7px;
   border-radius: 9999px;
-  background: rgba(68, 71, 72, 0.6);
+  background: var(--nx-border-hover);
 }
 
 .ms-dot.is-on {
-  background: #ffffff;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.7);
+  background: var(--nx-primary);
+  box-shadow: 0 0 6px var(--nx-tint-4);
 }
 
 .ms-empty {
   margin: 0;
   padding: 14px 0;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
   text-align: center;
 }
@@ -622,7 +622,7 @@ async function save() {
   gap: 2px;
   border: none;
   background: transparent;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   cursor: pointer;
@@ -651,8 +651,8 @@ async function save() {
   gap: 12px;
   padding: 10px;
   border-radius: 8px;
-  background: rgba(27, 27, 30, 0.5);
-  border: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border-subtle);
 }
 
 .ms-field-head {
@@ -667,18 +667,18 @@ async function save() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 11px;
 }
 
 .ms-field-head label .material-symbols-outlined {
   font-size: 13px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-field-note {
   margin: 3px 0 0;
-  color: rgba(142, 145, 146, 0.7);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   line-height: 1.5;
@@ -699,9 +699,10 @@ async function save() {
   min-width: 0;
   padding: 6px 10px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  background: #1b1b1e;
-  color: #ffffff;
+  border: 1px solid var(--field-ring);
+  background: var(--field-bg);
+  color: var(--field-text);
+  caret-color: var(--field-caret);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   outline: none;
@@ -709,11 +710,11 @@ async function save() {
 }
 
 .ms-input:focus {
-  border-color: #ffffff;
+  border-color: var(--field-ring-focus);
 }
 
 .ms-input::placeholder {
-  color: rgba(142, 145, 146, 0.5);
+  color: var(--field-placeholder);
 }
 
 /* Shape and states come from the shared `nx-field`. */
@@ -732,9 +733,9 @@ async function save() {
   gap: 5px;
   padding: 6px 10px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #2a2a2d;
-  color: #ffffff;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
   font-family: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -743,7 +744,7 @@ async function save() {
 }
 
 .ms-btn:hover:not(:disabled) {
-  border-color: #ffffff;
+  border-color: var(--nx-primary);
 }
 
 .ms-btn:disabled {
@@ -758,23 +759,23 @@ async function save() {
 .ms-btn--ghost {
   background: transparent;
   border-color: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .ms-btn--ghost:hover {
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .ms-btn--primary {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #131316;
+  background: var(--nx-primary);
+  border-color: var(--nx-primary);
+  color: var(--nx-on-primary);
   font-weight: 500;
 }
 
 .ms-btn--primary:hover:not(:disabled) {
-  background: #d0d0d5;
+  background: var(--nx-primary-hover);
 }
 
 .ms-spin {
@@ -791,8 +792,8 @@ async function save() {
   gap: 5px;
   padding: 10px;
   border-radius: 8px;
-  background: rgba(27, 27, 30, 0.5);
-  border: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border-subtle);
 }
 
 .ms-slider-head {
@@ -805,19 +806,19 @@ async function save() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12px;
 }
 
 .ms-slider-label .material-symbols-outlined {
   font-size: 14px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ms-slider input[type='range'] {
   width: 100%;
   height: 3px;
-  accent-color: #ffffff;
+  accent-color: var(--nx-primary);
   cursor: pointer;
 }
 
@@ -825,7 +826,7 @@ async function save() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: rgba(142, 145, 146, 0.6);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9.5px;
 }
@@ -834,17 +835,17 @@ async function save() {
   margin: 0;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(27, 27, 30, 0.7);
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10.5px;
   line-height: 1.5;
 }
 
 .ms-status.is-bad {
-  border-color: rgba(255, 180, 171, 0.35);
-  color: #ffb4ab;
+  border-color: var(--nx-danger-border);
+  color: var(--nx-danger);
 }
 
 .ms-foot {
@@ -854,8 +855,8 @@ async function save() {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-top: 1px solid rgba(68, 71, 72, 0.3);
-  background: rgba(27, 27, 30, 0.8);
+  border-top: 1px solid var(--nx-border);
+  background: var(--nx-surface-raised);
 }
 
 .ms-foot-right {

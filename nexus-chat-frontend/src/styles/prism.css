@@ -1,17 +1,16 @@
 /* ─────────────────────────────────────────────────────────────
-   Prism design layer — transcribed 1:1 from the exported code.html
-   bundles (Monochrome Minimalist). Do not restyle: tokens here
-   must stay byte-comparable to the source `tailwind.config`.
+   Prism monochrome design layer — unified dark & light tokens.
+   Dark follows the exported Prism monochrome baseline; light
+   follows the cool-neutral paper-and-ink palette in DESIGN.md.
+   Imported after element-plus and nexus-theme.css so semantic
+   tokens win cleanly without blanket !important overrides.
    ───────────────────────────────────────────────────────────── */
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
 @import '@fontsource/material-symbols-outlined/400.css';
 
-/* Geist Sans, scoped to Latin with `unicode-range` (same ranges Google Fonts
-   serves the export with). The packaged file also carries half-width glyphs
-   for full-width CJK punctuation (，！？：), which squeezed every Chinese
-   sentence; with the range in place those fall through to the system CJK
-   font and keep their full-width advance. */
+/* Geist Sans, scoped to Latin with `unicode-range` so CJK punctuation keeps
+   its full-width advance from system CJK fonts. */
 @font-face {
   font-family: 'Geist Sans';
   font-style: normal;
@@ -56,45 +55,168 @@
     U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* ─────────────────────────────────────────────────────────────
-   Prism skin over the existing app tokens.
+/* Glass intensity, driven by Settings → 通用与界面 → 毛玻璃模糊强度. */
+:root {
+  --glass-blur-scale: 1;
+}
 
-   The whole app already reads its colours from `--tg-*` (nexus-theme.css),
-   so remapping those variables here re-skins every existing component —
-   message bubbles, inputs, modals, panels — without touching their logic.
-   This file is imported after nexus-theme.css, so it wins on equal
-   specificity.
+/* ─────────────────────────────────────────────────────────────
+   DARK MONOCHROME TOKENS (default & [data-theme="dark"])
    ───────────────────────────────────────────────────────────── */
 :root,
-[data-theme="dark"],
-[data-theme="light"] {
-  --tg-primary: #ffffff;
-  --tg-primary-dark: #e2e2e2;
-  --tg-secondary: #c4c7c8;
-  --tg-background: #131316;
-  --tg-surface: #1b1b1e;
-  --tg-surface-hover: #2a2a2d;
-  --tg-background-chat: #131316;
-  --tg-divider: #2c2c30;
-  --tg-text-primary: #e4e1e6;
-  --tg-text-secondary: #c4c7c8;
-  --tg-text-tertiary: #8e9192;
+[data-theme="dark"] {
+  color-scheme: dark;
 
-  /* Outgoing bubbles are solid white, incoming are raised surface. */
+  /* Tailwind RGB channels (support /opacity modifiers) */
+  --prism-background: 19 19 22;
+  --prism-surface: 19 19 22;
+  --prism-surface-dim: 19 19 22;
+  --prism-surface-bright: 57 57 60;
+  --prism-surface-container-lowest: 14 14 17;
+  --prism-surface-container-low: 27 27 30;
+  --prism-surface-container: 31 31 34;
+  --prism-surface-container-high: 42 42 45;
+  --prism-surface-container-highest: 53 52 56;
+  --prism-surface-variant: 53 52 56;
+  --prism-surface-tint: 198 198 199;
+  --prism-on-background: 228 225 230;
+  --prism-on-surface: 228 225 230;
+  --prism-on-surface-variant: 196 199 200;
+  --prism-inverse-surface: 228 225 230;
+  --prism-inverse-on-surface: 48 48 51;
+  --prism-outline: 142 145 146;
+  --prism-outline-variant: 68 71 72;
+  --prism-primary: 255 255 255;
+  --prism-on-primary: 47 49 49;
+  --prism-primary-container: 226 226 226;
+  --prism-on-primary-container: 99 101 101;
+  --prism-inverse-primary: 93 95 95;
+  --prism-primary-fixed: 226 226 226;
+  --prism-primary-fixed-dim: 198 198 199;
+  --prism-on-primary-fixed: 26 28 28;
+  --prism-on-primary-fixed-variant: 69 71 71;
+  --prism-secondary: 198 198 207;
+  --prism-on-secondary: 47 48 55;
+  --prism-secondary-container: 69 70 78;
+  --prism-on-secondary-container: 180 180 189;
+  --prism-secondary-fixed: 226 225 235;
+  --prism-secondary-fixed-dim: 198 198 207;
+  --prism-on-secondary-fixed: 26 27 34;
+  --prism-on-secondary-fixed-variant: 69 70 78;
+  --prism-tertiary: 255 255 255;
+  --prism-on-tertiary: 50 48 45;
+  --prism-tertiary-container: 231 225 221;
+  --prism-on-tertiary-container: 103 100 96;
+  --prism-tertiary-fixed: 231 225 221;
+  --prism-tertiary-fixed-dim: 203 198 193;
+  --prism-on-tertiary-fixed: 29 27 25;
+  --prism-on-tertiary-fixed-variant: 73 70 67;
+  --prism-error: 255 180 171;
+  --prism-on-error: 105 0 5;
+  --prism-error-container: 147 0 10;
+  --prism-on-error-container: 255 218 214;
+
+  /* Unified semantic --nx-* tokens for all app components */
+  --nx-bg: #131316;
+  --nx-bg-rail: #0e0e11;
+  --nx-bg-chat: #131316;
+  --nx-surface: #1b1b1e;
+  --nx-surface-raised: #1f1f22;
+  --nx-surface-card: #222225;
+  --nx-surface-hover: #2a2a2d;
+  --nx-surface-active: #353438;
+  --nx-surface-deep: #16161a;
+  --nx-surface-soft: rgba(255, 255, 255, 0.035);
+  --nx-surface-header: rgba(13, 13, 17, 0.65);
+
+  --nx-text-strong: #ffffff;
+  --nx-text-primary: #e4e1e6;
+  --nx-text-secondary: #c4c7c8;
+  --nx-text-muted: #8e9192;
+  --nx-text-subtle: #6f7274;
+
+  --nx-primary: #ffffff;
+  --nx-primary-hover: #e2e2e2;
+  --nx-primary-active: #d4d4d4;
+  --nx-on-primary: #2f3131;
+  --nx-on-primary-strong: #09090b;
+  --nx-primary-disabled-bg: #353438;
+  --nx-primary-disabled-fg: #6f7274;
+
+  --nx-border-subtle: rgba(255, 255, 255, 0.07);
+  --nx-border: #2c2c30;
+  --nx-border-strong: #353438;
+  --nx-border-hover: #444748;
+  --nx-outline-faint: rgba(68, 71, 72, 0.25);
+  --nx-outline-soft: rgba(68, 71, 72, 0.35);
+  --nx-outline-medium: rgba(68, 71, 72, 0.55);
+
+  --nx-tint-1: rgba(255, 255, 255, 0.04);
+  --nx-tint-2: rgba(255, 255, 255, 0.08);
+  --nx-tint-3: rgba(255, 255, 255, 0.14);
+  --nx-tint-4: rgba(255, 255, 255, 0.22);
+  --nx-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --nx-floating-bg: rgba(27, 27, 30, 0.68);
+  --nx-floating-bg-solid: rgba(24, 24, 28, 0.96);
+  --nx-floating-border: rgba(255, 255, 255, 0.14);
+  --nx-floating-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+  --nx-popover-bg: rgba(31, 31, 34, 0.96);
+  --nx-tooltip-bg: rgba(53, 52, 56, 0.95);
+  --nx-tooltip-fg: #ffffff;
+  --nx-scrim: rgba(6, 6, 8, 0.72);
+  --nx-grid-line: rgba(255, 255, 255, 0.03);
+
+  --nx-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --nx-shadow-md: 0 10px 30px rgba(0, 0, 0, 0.28);
+  --nx-shadow-lg: 0 24px 48px -24px rgba(0, 0, 0, 0.85);
+
+  --nx-toggle-track: #353438;
+  --nx-toggle-track-on: #ffffff;
+  --nx-toggle-knob: #8e9192;
+  --nx-toggle-knob-on: #131316;
+
+  --nx-danger: #f2b8b5;
+  --nx-danger-strong: #ffb4ab;
+  --nx-danger-solid: #b3261e;
+  --nx-danger-bg: rgba(179, 38, 30, 0.16);
+  --nx-danger-bg-hover: rgba(179, 38, 30, 0.26);
+  --nx-danger-border: rgba(242, 184, 181, 0.26);
+
+  /* --site-* & --tg-* tokens */
+  --site-bg: var(--nx-bg);
+  --site-fg: var(--nx-text-primary);
+  --site-accent: var(--nx-primary);
+  --site-on-accent: var(--nx-on-primary);
+  --site-surface: var(--nx-surface);
+  --site-muted: var(--nx-text-muted);
+  --site-border: var(--nx-border);
+
+  --tg-primary: var(--nx-primary);
+  --tg-primary-dark: var(--nx-primary-hover);
+  --tg-secondary: var(--nx-text-secondary);
+  --tg-background: var(--nx-bg);
+  --tg-surface: var(--nx-surface);
+  --tg-surface-hover: var(--nx-surface-hover);
+  --tg-background-chat: var(--nx-bg-chat);
+  --tg-divider: var(--nx-border);
+  --tg-text-primary: var(--nx-text-primary);
+  --tg-text-secondary: var(--nx-text-secondary);
+  --tg-text-tertiary: var(--nx-text-muted);
+
   --tg-message-out: #ffffff;
+  --tg-message-out-text: #18181b;
   --tg-message-in: #1f1f22;
+  --tg-message-in-text: #e4e1e6;
 
-  --tg-online: #ffffff;
+  --tg-online: #22c55e;
   --tg-offline: #8e9192;
   --tg-unread: #ffffff;
 
-  /* The prototype is deliberately square-ish: 4 / 8 / 12, never pill-round
-     except for avatars and count badges. */
   --tg-radius-sm: 4px;
   --tg-radius-md: 8px;
   --tg-radius-lg: 12px;
@@ -103,259 +225,61 @@
 
   --tg-shadow-sm: none;
   --tg-shadow-md: 0 1px 0 rgba(255, 255, 255, 0.03);
-  --tg-shadow-lg: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
+  --tg-shadow-lg: var(--nx-shadow-lg);
   --tg-shadow-glow: none;
-  --tg-shadow-soft: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
+  --tg-shadow-soft: var(--nx-shadow-lg);
 
-  --gradient-primary: #ffffff;
-  --gradient-accent: #ffffff;
+  --gradient-primary: var(--nx-primary);
+  --gradient-accent: var(--nx-primary);
 
   --tg-transition: all 0.15s ease;
   --tg-transition-smooth: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   --tg-transition-slow: all 0.18s ease;
 
-  --tg-dialog-bg: #1b1b1e;
-  --tg-dialog-border: #2c2c30;
+  --tg-dialog-bg: var(--nx-surface);
+  --tg-dialog-border: var(--nx-border);
   --tg-dialog-shadow: 0 32px 64px -32px rgba(0, 0, 0, 0.9);
   --tg-dialog-radius: 8px;
-  --tg-dialog-scrim: rgba(6, 6, 8, 0.72);
+  --tg-dialog-scrim: var(--nx-scrim);
   --tg-dialog-close-bg: transparent;
-  --tg-dialog-close-color: #8e9192;
-  --tg-dialog-close-hover-bg: #2a2a2d;
-  --tg-dialog-close-hover-color: #ffffff;
+  --tg-dialog-close-color: var(--nx-text-muted);
+  --tg-dialog-close-hover-bg: var(--nx-surface-hover);
+  --tg-dialog-close-hover-color: var(--nx-text-strong);
 
-  --ai-coral: #ffffff;
-  --ai-coral-deep: #e2e2e2;
-  --ai-coral-grad: #ffffff;
+  --ai-coral: var(--nx-primary);
+  --ai-coral-deep: var(--nx-primary-hover);
+  --ai-coral-grad: var(--nx-primary);
   --ai-coral-soft: rgba(255, 255, 255, 0.06);
   --ai-coral-soft-hover: rgba(255, 255, 255, 0.1);
   --ai-coral-border: rgba(255, 255, 255, 0.16);
   --ai-coral-shadow: none;
   --ai-hero-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0) 100%);
-  --ai-card-bg: #1f1f22;
-  --ai-card-border: #2c2c30;
+  --ai-card-bg: var(--nx-surface-raised);
+  --ai-card-border: var(--nx-border);
 
-  color-scheme: dark;
-}
+  /* Shared field tokens */
+  --field-bg: #1f1f22;
+  --field-ring: #2c2c30;
+  --field-ring-hover: #3a3a3e;
+  --field-ring-focus: #6f7274;
+  --field-text: #e4e1e6;
+  --field-placeholder: #6f7274;
+  --field-icon: #8e9192;
+  --field-caret: #ffffff;
+  --field-radius: 999px;
+  --field-radius-area: 18px;
+  --field-ease: 0.2s cubic-bezier(0.2, 0, 0, 1);
+  --field-btn: 32px;
+  --field-btn-bg: #2a2a2d;
+  --field-btn-bg-hover: #353438;
+  --field-btn-ink: #c4c7c8;
+  --field-dialog-bg: #222225;
+  --field-dialog-ring: #353438;
+  --field-dialog-ring-hover: #444748;
+  --field-popper-bg: #26262a;
+  --field-popper-ring: #3a3a3e;
 
-/* Element Plus surfaces follow the same monochrome ramp so its dropdowns,
-   poppers and message boxes stop leaking blue. */
-
-/* Glass intensity, driven by Settings → 通用与界面 → 超感毛玻璃透明度.
-   1 = full blur, 0 = no blur. Every backdrop-filter multiplies its base
-   radius by this, so one slider retunes the whole interface. */
-:root {
-  --glass-blur-scale: 1;
-}
-
-:root {
-  --el-color-primary: #ffffff;
-  --el-color-primary-light-3: #e2e2e2;
-  --el-color-primary-light-5: #c4c7c8;
-  --el-color-primary-light-7: #8e9192;
-  --el-color-primary-light-8: #444748;
-  --el-color-primary-light-9: #2a2a2d;
-  --el-color-primary-dark-2: #d4d4d4;
-  --el-bg-color: #1b1b1e;
-  --el-bg-color-overlay: #1f1f22;
-  --el-bg-color-page: #131316;
-  --el-text-color-primary: #e4e1e6;
-  --el-text-color-regular: #c4c7c8;
-  --el-text-color-secondary: #8e9192;
-  --el-text-color-placeholder: #6f7274;
-  --el-border-color: #353438;
-  --el-border-color-light: #2c2c30;
-  --el-border-color-lighter: #26262a;
-  --el-fill-color: #1f1f22;
-  --el-fill-color-light: #1b1b1e;
-  --el-fill-color-blank: #131316;
-  --el-mask-color: rgba(6, 6, 8, 0.72);
-  --el-box-shadow-light: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
-}
-
-/* preflight is disabled (Element Plus needs its own reset), so restore the
-   handful of base rules the Tailwind utilities assume. */
-*,
-::before,
-::after {
-  box-sizing: border-box;
-  border-width: 0;
-  border-style: solid;
-  border-color: #444748; /* outline-variant */
-}
-
-html {
-  color-scheme: dark;
-  -webkit-text-size-adjust: 100%;
-}
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  background-color: #131316; /* surface */
-}
-
-body {
-  font-family: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  color: #e4e1e6; /* on-surface */
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-img {
-  display: block;
-  max-width: 100%;
-}
-
-button {
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
-input,
-textarea {
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: none;
-  outline: none;
-}
-
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-/* Material Symbols — the bundles load this from Google Fonts; we ship it
-   locally through @fontsource so the glyph set is identical. */
-.material-symbols-outlined {
-  font-family: 'Material Symbols Outlined';
-  font-weight: normal;
-  font-style: normal;
-  line-height: 1;
-  letter-spacing: normal;
-  text-transform: none;
-  display: inline-block;
-  white-space: nowrap;
-  word-wrap: normal;
-  direction: ltr;
-  -webkit-font-feature-settings: 'liga';
-  -webkit-font-smoothing: antialiased;
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-  font-feature-settings: 'liga';
-}
-
-/* Thin monochrome scrollbars, matching the prototype's quiet surfaces. */
-.prism-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: #353438 transparent;
-}
-
-.prism-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.prism-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.prism-scroll::-webkit-scrollbar-thumb {
-  background-color: #353438; /* surface-container-highest */
-  border-radius: 9999px;
-}
-
-.prism-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: #8e9192; /* outline */
-}
-
-/* Command palette backdrop — matches the bundle's overlay treatment. */
-.prism-overlay-enter-active,
-.prism-overlay-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.prism-overlay-enter-from,
-.prism-overlay-leave-to {
-  opacity: 0;
-}
-
-.prism-dialog-enter-active,
-.prism-dialog-leave-active {
-  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.prism-dialog-enter-from,
-.prism-dialog-leave-to {
-  opacity: 0;
-  transform: translateY(-8px) scale(0.985);
-}
-
-/* Monochrome avatar fallback: the exported bundles reference Google-hosted
-   portraits that are unreachable here, so each avatar renders its initial in
-   the exact box the <img> occupied (grayscale, ring, radius all preserved). */
-[data-initial]::before {
-  content: attr(data-initial);
-  font-size: 0.75rem;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-
-/* ─────────────────────────────────────────────────────────────
-   Primary-on-white corrections.
-
-   `--tg-primary` is now pure white, so every rule that painted
-   `color: white` on top of it would render an invisible label.
-   These overrides put the dark surface colour back on the ink side
-   and keep the primary surface flat instead of tinted.
-   ───────────────────────────────────────────────────────────── */
-.tg-button,
-button.tg-button {
-  background: var(--tg-primary);
-  color: #2f3131;
-  border: none;
-  box-shadow: none;
-}
-
-.tg-button:hover,
-button.tg-button:hover {
-  background: var(--tg-primary-dark);
-  color: #2f3131;
-}
-
-.tg-badge {
-  background: var(--tg-unread);
-  color: #2f3131;
-}
-
-/* Element Plus primary buttons/switch follow the same rule. */
-.el-button--primary {
-  --el-button-bg-color: #ffffff;
-  --el-button-border-color: #ffffff;
-  --el-button-text-color: #2f3131;
-  --el-button-hover-bg-color: #e2e2e2;
-  --el-button-hover-border-color: #e2e2e2;
-  --el-button-hover-text-color: #2f3131;
-  --el-button-active-bg-color: #d4d4d4;
-  --el-button-active-border-color: #d4d4d4;
-  --el-button-active-text-color: #2f3131;
-  --el-button-disabled-bg-color: #444748;
-  --el-button-disabled-border-color: #444748;
-  --el-button-disabled-text-color: #8e9192;
-}
-
-/* ============================================================
-   Element Plus — global Prism skin
-   EP ships a light theme by default; every shell we still use
-   (dialog, overlay, input, select, popper, message) is re-skinned
-   here so no light panel can leak through.
-   ============================================================ */
-:root {
+  /* Element Plus global monochrome tokens (dark) */
   --el-color-primary: #ffffff;
   --el-color-primary-light-3: rgba(255, 255, 255, 0.55);
   --el-color-primary-light-5: rgba(255, 255, 255, 0.35);
@@ -394,24 +318,412 @@ button.tg-button:hover {
   --el-disabled-border-color: #2c2c30;
 }
 
+/* ─────────────────────────────────────────────────────────────
+   LIGHT MONOCHROME TOKENS ([data-theme="light"] — DESIGN.md)
+   Paper & ink: #F4F4F6 canvas, #FFFFFF surfaces, #1C1C21 ink,
+   #45474E secondary, #85858D muted/hairlines, zero chromatic blue.
+   ───────────────────────────────────────────────────────────── */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Tailwind RGB channels */
+  --prism-background: 244 244 246;
+  --prism-surface: 255 255 255;
+  --prism-surface-dim: 235 235 240;
+  --prism-surface-bright: 255 255 255;
+  --prism-surface-container-lowest: 244 244 246;
+  --prism-surface-container-low: 247 248 250;
+  --prism-surface-container: 241 241 244;
+  --prism-surface-container-high: 232 233 238;
+  --prism-surface-container-highest: 221 222 228;
+  --prism-surface-variant: 227 228 234;
+  --prism-surface-tint: 95 94 100;
+  --prism-on-background: 28 28 33;
+  --prism-on-surface: 28 28 33;
+  --prism-on-surface-variant: 69 71 78;
+  --prism-inverse-surface: 28 28 33;
+  --prism-inverse-on-surface: 244 244 246;
+  --prism-outline: 113 113 122;
+  --prism-outline-variant: 133 133 141;
+  --prism-primary: 28 28 33;
+  --prism-on-primary: 255 255 255;
+  --prism-primary-container: 47 48 55;
+  --prism-on-primary-container: 244 244 246;
+  --prism-inverse-primary: 200 197 204;
+  --prism-primary-fixed: 228 225 232;
+  --prism-primary-fixed-dim: 200 197 204;
+  --prism-on-primary-fixed: 27 27 32;
+  --prism-on-primary-fixed-variant: 71 70 76;
+  --prism-secondary: 92 94 101;
+  --prism-on-secondary: 255 255 255;
+  --prism-secondary-container: 225 226 235;
+  --prism-on-secondary-container: 69 71 78;
+  --prism-secondary-fixed: 225 226 235;
+  --prism-secondary-fixed-dim: 197 198 206;
+  --prism-on-secondary-fixed: 25 27 34;
+  --prism-on-secondary-fixed-variant: 69 71 78;
+  --prism-tertiary: 4 2 0;
+  --prism-on-tertiary: 255 255 255;
+  --prism-tertiary-container: 33 28 21;
+  --prism-on-tertiary-container: 140 131 122;
+  --prism-tertiary-fixed: 236 225 213;
+  --prism-tertiary-fixed-dim: 207 197 186;
+  --prism-on-tertiary-fixed: 32 27 20;
+  --prism-on-tertiary-fixed-variant: 76 70 61;
+  --prism-error: 186 26 26;
+  --prism-on-error: 255 255 255;
+  --prism-error-container: 255 218 214;
+  --prism-on-error-container: 147 0 10;
+
+  /* Unified semantic --nx-* tokens (light) */
+  --nx-bg: #f4f4f6;
+  --nx-bg-rail: #f4f4f6;
+  --nx-bg-chat: #ffffff;
+  --nx-surface: #ffffff;
+  --nx-surface-raised: #f7f8fa;
+  --nx-surface-card: #ffffff;
+  --nx-surface-hover: #eceef2;
+  --nx-surface-active: #e2e4ea;
+  --nx-surface-deep: #f4f4f6;
+  --nx-surface-soft: #ffffff;
+  --nx-surface-header: rgba(255, 255, 255, 0.88);
+
+  --nx-text-strong: #09090b;
+  --nx-text-primary: #1c1c21;
+  --nx-text-secondary: #45474e;
+  --nx-text-muted: #6b6d75;
+  --nx-text-subtle: #85858d;
+
+  --nx-primary: #1c1c21;
+  --nx-primary-hover: #32333a;
+  --nx-primary-active: #09090b;
+  --nx-on-primary: #ffffff;
+  --nx-on-primary-strong: #ffffff;
+  --nx-primary-disabled-bg: #e2e4ea;
+  --nx-primary-disabled-fg: #85858d;
+
+  --nx-border-subtle: rgba(28, 28, 33, 0.08);
+  --nx-border: #e2e3e8;
+  --nx-border-strong: #d0d2d9;
+  --nx-border-hover: #85858d;
+  --nx-outline-faint: rgba(133, 133, 141, 0.22);
+  --nx-outline-soft: rgba(133, 133, 141, 0.32);
+  --nx-outline-medium: rgba(133, 133, 141, 0.5);
+
+  --nx-tint-1: rgba(28, 28, 33, 0.03);
+  --nx-tint-2: rgba(28, 28, 33, 0.06);
+  --nx-tint-3: rgba(28, 28, 33, 0.11);
+  --nx-tint-4: rgba(28, 28, 33, 0.18);
+  --nx-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+  --nx-floating-bg: rgba(255, 255, 255, 0.88);
+  --nx-floating-bg-solid: rgba(255, 255, 255, 0.98);
+  --nx-floating-border: rgba(28, 28, 33, 0.12);
+  --nx-floating-shadow: 0 8px 24px rgba(28, 28, 33, 0.1);
+  --nx-popover-bg: rgba(255, 255, 255, 0.98);
+  --nx-tooltip-bg: #1c1c21;
+  --nx-tooltip-fg: #ffffff;
+  --nx-scrim: rgba(28, 28, 33, 0.36);
+  --nx-grid-line: rgba(28, 28, 33, 0.045);
+
+  --nx-shadow-sm: 0 1px 2px rgba(28, 28, 33, 0.05);
+  --nx-shadow-md: 0 8px 24px rgba(28, 28, 33, 0.08);
+  --nx-shadow-lg: 0 16px 40px -16px rgba(28, 28, 33, 0.16);
+
+  --nx-toggle-track: #d4d5dc;
+  --nx-toggle-track-on: #1c1c21;
+  --nx-toggle-knob: #ffffff;
+  --nx-toggle-knob-on: #ffffff;
+
+  --nx-danger: #ba1a1a;
+  --nx-danger-strong: #93000a;
+  --nx-danger-solid: #ba1a1a;
+  --nx-danger-bg: rgba(186, 26, 26, 0.08);
+  --nx-danger-bg-hover: rgba(186, 26, 26, 0.14);
+  --nx-danger-border: rgba(186, 26, 26, 0.24);
+
+  /* --site-* & --tg-* tokens (light) */
+  --site-bg: var(--nx-bg);
+  --site-fg: var(--nx-text-primary);
+  --site-accent: var(--nx-primary);
+  --site-on-accent: var(--nx-on-primary);
+  --site-surface: var(--nx-surface);
+  --site-muted: var(--nx-text-muted);
+  --site-border: var(--nx-border);
+
+  --tg-primary: var(--nx-primary);
+  --tg-primary-dark: var(--nx-primary-hover);
+  --tg-secondary: var(--nx-text-secondary);
+  --tg-background: var(--nx-bg);
+  --tg-surface: var(--nx-surface);
+  --tg-surface-hover: var(--nx-surface-hover);
+  --tg-background-chat: var(--nx-bg-chat);
+  --tg-divider: var(--nx-border);
+  --tg-text-primary: var(--nx-text-primary);
+  --tg-text-secondary: var(--nx-text-secondary);
+  --tg-text-tertiary: var(--nx-text-muted);
+
+  --tg-message-out: #1c1c21;
+  --tg-message-out-text: #ffffff;
+  --tg-message-in: #f4f4f6;
+  --tg-message-in-text: #1c1c21;
+
+  --tg-online: #22c55e;
+  --tg-offline: #85858d;
+  --tg-unread: #1c1c21;
+
+  --tg-shadow-sm: var(--nx-shadow-sm);
+  --tg-shadow-md: 0 1px 0 rgba(28, 28, 33, 0.06);
+  --tg-shadow-lg: var(--nx-shadow-lg);
+  --tg-shadow-soft: var(--nx-shadow-md);
+
+  --tg-dialog-bg: var(--nx-surface);
+  --tg-dialog-border: var(--nx-border);
+  --tg-dialog-shadow: 0 20px 48px -20px rgba(28, 28, 33, 0.2);
+  --tg-dialog-scrim: var(--nx-scrim);
+  --tg-dialog-close-color: var(--nx-text-muted);
+  --tg-dialog-close-hover-bg: var(--nx-surface-hover);
+  --tg-dialog-close-hover-color: var(--nx-text-strong);
+
+  --ai-coral: var(--nx-primary);
+  --ai-coral-deep: var(--nx-primary-hover);
+  --ai-coral-grad: var(--nx-primary);
+  --ai-coral-soft: rgba(28, 28, 33, 0.05);
+  --ai-coral-soft-hover: rgba(28, 28, 33, 0.09);
+  --ai-coral-border: rgba(28, 28, 33, 0.14);
+  --ai-hero-bg: linear-gradient(180deg, rgba(28, 28, 33, 0.025) 0%, rgba(28, 28, 33, 0) 100%);
+  --ai-card-bg: #ffffff;
+  --ai-card-border: #e2e3e8;
+
+  /* Shared field tokens (light) */
+  --field-bg: #ffffff;
+  --field-ring: #d9dbe2;
+  --field-ring-hover: #b6b8c2;
+  --field-ring-focus: #1c1c21;
+  --field-text: #1c1c21;
+  --field-placeholder: #85858d;
+  --field-icon: #6b6d75;
+  --field-caret: #1c1c21;
+  --field-btn-bg: #f4f4f6;
+  --field-btn-bg-hover: #e8e9ee;
+  --field-btn-ink: #45474e;
+  --field-dialog-bg: #f7f8fa;
+  --field-dialog-ring: #d9dbe2;
+  --field-dialog-ring-hover: #b6b8c2;
+  --field-popper-bg: #f7f8fa;
+  --field-popper-ring: #d9dbe2;
+
+  /* Element Plus global monochrome tokens (light) */
+  --el-color-primary: #1c1c21;
+  --el-color-primary-light-3: rgba(28, 28, 33, 0.65);
+  --el-color-primary-light-5: rgba(28, 28, 33, 0.45);
+  --el-color-primary-light-7: rgba(28, 28, 33, 0.25);
+  --el-color-primary-light-8: rgba(28, 28, 33, 0.16);
+  --el-color-primary-light-9: rgba(28, 28, 33, 0.08);
+  --el-color-primary-dark-2: #09090b;
+  --el-color-success: #45474e;
+  --el-color-warning: #45474e;
+  --el-color-danger: #ba1a1a;
+  --el-color-error: #ba1a1a;
+  --el-color-info: #6b6d75;
+  --el-bg-color: #ffffff;
+  --el-bg-color-page: #f4f4f6;
+  --el-bg-color-overlay: #ffffff;
+  --el-text-color-primary: #1c1c21;
+  --el-text-color-regular: #45474e;
+  --el-text-color-secondary: #6b6d75;
+  --el-text-color-placeholder: #85858d;
+  --el-text-color-disabled: #9ca0a8;
+  --el-border-color: #d9dbe2;
+  --el-border-color-light: #e2e3e8;
+  --el-border-color-lighter: #eceef2;
+  --el-border-color-extra-light: #f4f4f6;
+  --el-border-color-dark: #b6b8c2;
+  --el-fill-color: #eceef2;
+  --el-fill-color-light: #f4f4f6;
+  --el-fill-color-lighter: #f7f8fa;
+  --el-fill-color-blank: #ffffff;
+  --el-mask-color: rgba(28, 28, 33, 0.36);
+  --el-box-shadow: 0 12px 32px -12px rgba(28, 28, 33, 0.14);
+  --el-box-shadow-light: 0 8px 24px rgba(28, 28, 33, 0.08);
+  --el-box-shadow-lighter: 0 4px 12px rgba(28, 28, 33, 0.06);
+  --el-disabled-bg-color: #f4f4f6;
+  --el-disabled-text-color: #9ca0a8;
+  --el-disabled-border-color: #e2e3e8;
+}
+
+/* preflight is disabled (Element Plus needs its own reset), so restore the
+   handful of base rules the Tailwind utilities assume. */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--nx-border-strong);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--nx-bg);
+}
+
+body {
+  font-family: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: var(--nx-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+button {
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* Material Symbols */
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-weight: normal;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-feature-settings: 'liga';
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  font-feature-settings: 'liga';
+}
+
+/* Thin monochrome scrollbars */
+.prism-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--nx-surface-active) transparent;
+}
+
+.prism-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.prism-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prism-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--nx-surface-active);
+  border-radius: 9999px;
+}
+
+.prism-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--nx-text-muted);
+}
+
+/* Command palette backdrop */
+.prism-overlay-enter-active,
+.prism-overlay-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.prism-overlay-enter-from,
+.prism-overlay-leave-to {
+  opacity: 0;
+}
+
+.prism-dialog-enter-active,
+.prism-dialog-leave-active {
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.prism-dialog-enter-from,
+.prism-dialog-leave-to {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.985);
+}
+
+[data-initial]::before {
+  content: attr(data-initial);
+  font-size: 0.75rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* Primary-surface contrast pairings (works identically in dark & light) */
+.tg-button,
+button.tg-button {
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
+  border: none;
+  box-shadow: none;
+}
+
+.tg-button:hover,
+button.tg-button:hover {
+  background: var(--nx-primary-hover);
+  color: var(--nx-on-primary);
+}
+
+.tg-badge {
+  background: var(--tg-unread);
+  color: var(--nx-on-primary);
+}
+
+/* ============================================================
+   Element Plus — global monochrome skin (dark + light, including
+   all body-teleported overlays, dialogs, drawers, poppers, tables)
+   ============================================================ */
+
 /* Overlay + dialog shell */
 .el-overlay {
-  background-color: rgba(6, 6, 8, 0.72);
+  background-color: var(--nx-scrim);
   backdrop-filter: blur(calc(2px * var(--glass-blur-scale, 1)));
 }
 
 .el-dialog {
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-outline-soft);
   border-radius: 12px;
-  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.85);
+  box-shadow: var(--nx-shadow-lg);
   padding: 0;
 }
 
 .el-dialog__header {
   margin: 0;
   padding: 18px 20px 12px;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.18);
+  border-bottom: 1px solid var(--nx-border-subtle);
+  background: var(--nx-surface);
 }
 
 .el-dialog__title {
@@ -419,7 +731,7 @@ button.tg-button:hover {
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .el-dialog__headerbtn {
@@ -428,80 +740,73 @@ button.tg-button:hover {
   width: 28px;
   height: 28px;
   border-radius: 4px;
+  border: none;
+  background: transparent;
   transition: background 0.15s ease;
 }
 
-.el-dialog__headerbtn:hover { background: #2a2a2d; }
+.el-dialog__headerbtn:hover { background: var(--nx-surface-hover); }
 
 .el-dialog__headerbtn .el-dialog__close {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 16px;
 }
 
-.el-dialog__headerbtn:hover .el-dialog__close { color: #e4e1e6; }
+.el-dialog__headerbtn:hover .el-dialog__close { color: var(--nx-text-primary); }
 
 .el-dialog__body {
   padding: 18px 20px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 13.5px;
 }
 
 .el-dialog__footer {
   padding: 0 20px 18px;
   border-top: none;
+  background: var(--nx-surface);
+}
+
+/* Drawer */
+.el-drawer {
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
+  border-left: 1px solid var(--nx-border);
+  box-shadow: var(--nx-shadow-lg);
+}
+
+.el-drawer__header {
+  color: var(--nx-text-primary);
+  border-bottom: 1px solid var(--nx-border-subtle);
+  margin-bottom: 0;
+  padding: 16px 20px;
+}
+
+.el-drawer__body {
+  color: var(--nx-text-secondary);
+}
+
+.el-drawer__close-btn {
+  color: var(--nx-text-muted);
+}
+
+.el-drawer__close-btn:hover {
+  color: var(--nx-text-primary);
 }
 
 /* Message box */
 .el-message-box {
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-outline-soft);
   border-radius: 12px;
-  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.85);
+  box-shadow: var(--nx-shadow-lg);
 }
 
-.el-message-box__title { color: #e4e1e6; font-size: 15px; font-weight: 600; }
-.el-message-box__content { color: #c4c7c8; font-size: 13.5px; }
-.el-message-box__headerbtn .el-message-box__close { color: #8e9192; }
-.el-message-box__headerbtn:hover .el-message-box__close { color: #e4e1e6; }
+.el-message-box__title { color: var(--nx-text-primary); font-size: 15px; font-weight: 600; }
+.el-message-box__content { color: var(--nx-text-secondary); font-size: 13.5px; }
+.el-message-box__headerbtn .el-message-box__close { color: var(--nx-text-muted); }
+.el-message-box__headerbtn:hover .el-message-box__close { color: var(--nx-text-primary); }
 
-/* ── Fields ─────────────────────────────────────────────────
-   Every text field in the app shares one shape: a capsule one step
-   lighter than the surface under it, outlined by an inset hairline that
-   brightens on hover and again on focus. Nothing else moves, so a form
-   reads as a quiet stack of the same object. Components reach for the
-   `--field-*` values instead of repeating colours, and a field inside a
-   dialog or a popper lifts itself one more step so it stays visible there.
-
-   The shape is the one exception to "transcribed from the export" at the top
-   of this file: fields were redrawn later (2026-11) after the composer on
-   thisisask.com, in this file's own greys.
-
-   The focus hairline is #6f7274 on purpose: against the field fill that is
-   a 3:1 change, the least a keyboard user can still find. */
-:root {
-  --field-bg: #1f1f22;
-  --field-ring: #2c2c30;
-  --field-ring-hover: #3a3a3e;
-  --field-ring-focus: #6f7274;
-  --field-text: #e4e1e6;
-  --field-placeholder: #6f7274;
-  --field-icon: #8e9192;
-  --field-radius: 999px;
-  /* Anything that can grow past one line keeps a fixed corner, so the
-     capsule turns into a card instead of a stretched ellipse. */
-  --field-radius-area: 18px;
-  --field-ease: 0.2s cubic-bezier(0.2, 0, 0, 1);
-  /* The round controls that live inside a composer. */
-  --field-btn: 32px;
-  --field-btn-bg: #2a2a2d;
-  --field-btn-bg-hover: #353438;
-  --field-btn-ink: #c4c7c8;
-}
-
-/* Native fields. `nx-field` goes on the <input>, <textarea> or <select>
-   itself; `nx-field-shell` goes on a wrapper that holds an icon or a button
-   next to a bare input. They sit in the components layer so a utility on the
-   same element (pl-8, w-56 …) still wins. */
+/* ── Fields ───────────────────────────────────────────────── */
 @layer components {
   .nx-field,
   .nx-field-shell {
@@ -522,7 +827,7 @@ button.tg-button:hover {
     width: 100%;
     padding: 0 14px;
     outline: none;
-    caret-color: #ffffff;
+    caret-color: var(--field-caret);
     -webkit-appearance: none;
     appearance: none;
   }
@@ -541,7 +846,7 @@ button.tg-button:hover {
     padding: 0;
     color: inherit;
     font: inherit;
-    caret-color: #ffffff;
+    caret-color: var(--field-caret);
   }
 
   .nx-field:hover,
@@ -553,14 +858,13 @@ button.tg-button:hover {
   .nx-field::placeholder,
   .nx-field-shell > input::placeholder { color: var(--field-placeholder); }
 
-  /* Each search field brings its own clear button. */
   .nx-field::-webkit-search-cancel-button,
   .nx-field-shell > input::-webkit-search-cancel-button { display: none; }
 
   .nx-field:disabled {
     background-color: transparent;
     box-shadow: 0 0 0 1px var(--field-ring) inset;
-    color: #6f7274;
+    color: var(--nx-text-subtle);
     cursor: not-allowed;
   }
 
@@ -578,7 +882,7 @@ button.tg-button:hover {
 
   select.nx-field {
     padding-right: 34px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238e9192' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 13px center;
     cursor: pointer;
@@ -595,15 +899,15 @@ button.tg-button:hover {
 .el-dialog,
 .el-drawer,
 .el-message-box {
-  --field-bg: #222225;
-  --field-ring: #353438;
-  --field-ring-hover: #444748;
+  --field-bg: var(--field-dialog-bg);
+  --field-ring: var(--field-dialog-ring);
+  --field-ring-hover: var(--field-dialog-ring-hover);
 }
 
 .el-popper {
-  --field-bg: #26262a;
-  --field-ring: #3a3a3e;
-  --field-ring-hover: #444748;
+  --field-bg: var(--field-popper-bg);
+  --field-ring: var(--field-popper-ring);
+  --field-ring-hover: var(--field-dialog-ring-hover);
 }
 
 .el-input {
@@ -616,7 +920,7 @@ button.tg-button:hover {
   --el-input-text-color: var(--field-text);
   --el-input-placeholder-color: var(--field-placeholder);
   --el-input-icon-color: var(--field-icon);
-  --el-input-clear-hover-color: #e4e1e6;
+  --el-input-clear-hover-color: var(--nx-text-primary);
 }
 
 .el-input--large { --el-input-height: 44px; }
@@ -644,7 +948,7 @@ button.tg-button:hover {
 .el-textarea__inner {
   color: var(--field-text);
   font-size: 13.5px;
-  caret-color: #ffffff;
+  caret-color: var(--field-caret);
 }
 
 .el-input--large .el-input__inner { font-size: 14px; }
@@ -663,10 +967,8 @@ button.tg-button:hover {
 }
 
 .el-input .el-input__clear:hover,
-.el-input .el-input__password:hover { color: #e4e1e6; }
+.el-input .el-input__password:hover { color: var(--nx-text-primary); }
 
-/* A label or button attached to the field shares its capsule: the outer
-   end stays round, the seam between the two is a single hairline. */
 .el-input-group__append,
 .el-input-group__prepend {
   padding: 0 20px;
@@ -679,7 +981,6 @@ button.tg-button:hover {
   box-shadow: 0 1px 0 0 var(--field-ring) inset, 0 -1px 0 0 var(--field-ring) inset, 1px 0 0 0 var(--field-ring) inset;
 }
 
-/* The character counter sits on the field, not in a box of its own. */
 .el-input .el-input__count,
 .el-textarea .el-input__count {
   color: var(--field-placeholder);
@@ -718,8 +1019,8 @@ button.tg-button:hover {
 
 .el-input.is-disabled .el-input__inner,
 .el-textarea.is-disabled .el-textarea__inner {
-  color: #6f7274;
-  -webkit-text-fill-color: #6f7274;
+  color: var(--nx-text-subtle);
+  -webkit-text-fill-color: var(--nx-text-subtle);
 }
 
 .el-form-item.is-error .el-input__wrapper,
@@ -728,11 +1029,10 @@ button.tg-button:hover {
 .el-form-item.is-error .el-textarea__inner,
 .el-form-item.is-error .el-textarea__inner:focus,
 .el-form-item.is-error .el-select__wrapper {
-  box-shadow: 0 0 0 1px #b3261e inset;
+  box-shadow: 0 0 0 1px var(--nx-danger-solid) inset;
 }
 
-/* Select: the same capsule. With several values chosen the tags wrap, so
-   it takes the multi-line corner. */
+/* Select */
 .el-select__wrapper {
   min-height: 36px;
   padding: 4px 14px;
@@ -762,7 +1062,7 @@ button.tg-button:hover {
 .el-select__selected-item { color: var(--field-text); }
 .el-select__caret { color: var(--field-icon); }
 
-/* Number field: the steppers become two round buttons inside the capsule. */
+/* Number field */
 .el-input-number { width: 148px; }
 
 .el-input-number .el-input__wrapper { padding-left: 38px; padding-right: 38px; }
@@ -787,13 +1087,13 @@ button.tg-button:hover {
 .el-input-number__decrease:hover,
 .el-input-number__increase:hover {
   background: var(--field-btn-bg-hover);
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .el-input-number__decrease.is-disabled,
 .el-input-number__increase.is-disabled {
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .el-input-number__decrease:hover ~ .el-input:not(.is-disabled) .el-input__wrapper,
@@ -801,36 +1101,44 @@ button.tg-button:hover {
   box-shadow: 0 0 0 1px var(--field-ring-hover) inset;
 }
 
-/* Poppers: dropdown / select / tooltip */
+/* Poppers: dropdown / select / tooltip / popover (body-teleported) */
 .el-popper.is-light,
 .el-popper.is-pure {
-  background: #1f1f22;
-  border: 1px solid #2c2c30;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
-  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
-  color: #c4c7c8;
+  box-shadow: var(--nx-shadow-lg);
+  color: var(--nx-text-secondary);
 }
 
-.el-popper.is-light .el-popper__arrow::before {
-  background: #1f1f22;
-  border-color: #2c2c30;
+.el-popper.is-light .el-popper__arrow::before,
+.el-popper.is-pure .el-popper__arrow::before {
+  background: var(--el-bg-color-overlay);
+  border-color: var(--nx-border);
 }
 
 .el-popper.is-dark {
-  background: #2a2a2d;
-  border: 1px solid #353438;
-  color: #e4e1e6;
+  background: var(--nx-tooltip-bg);
+  border: 1px solid var(--nx-border-strong);
+  color: var(--nx-tooltip-fg);
   font-size: 12px;
 }
 
 .el-popper.is-dark .el-popper__arrow::before {
-  background: #2a2a2d;
-  border-color: #353438;
+  background: var(--nx-tooltip-bg);
+  border-color: var(--nx-border-strong);
 }
 
-.el-select-dropdown__item { color: #c4c7c8; font-size: 13px; }
-.el-select-dropdown__item.is-hovering { background: #2a2a2d; }
-.el-select-dropdown__item.is-selected { color: #ffffff; font-weight: 500; }
+.el-popover.el-popper {
+  background: var(--el-bg-color-overlay);
+  border-color: var(--nx-border);
+  color: var(--nx-text-primary);
+}
+
+.el-select-dropdown__item { color: var(--nx-text-secondary); font-size: 13px; }
+.el-select-dropdown__item.is-hovering,
+.el-select-dropdown__item:hover { background: var(--nx-surface-hover); color: var(--nx-text-primary); }
+.el-select-dropdown__item.is-selected { color: var(--nx-text-strong); font-weight: 500; }
 
 .el-dropdown-menu {
   background: transparent;
@@ -838,7 +1146,7 @@ button.tg-button:hover {
 }
 
 .el-dropdown-menu__item {
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 13px;
   border-radius: 4px;
   padding: 6px 10px;
@@ -846,25 +1154,40 @@ button.tg-button:hover {
 
 .el-dropdown-menu__item:not(.is-disabled):hover,
 .el-dropdown-menu__item:not(.is-disabled):focus {
-  background: #2a2a2d;
-  color: #e4e1e6;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-primary);
 }
 
 .el-dropdown-menu__item--divided {
-  border-top: 1px solid rgba(68, 71, 72, 0.25);
+  border-top: 1px solid var(--nx-outline-faint);
   margin-top: 4px;
 }
 
-/* Buttons (default / text) */
+/* Tables */
+.el-table {
+  --el-table-bg-color: var(--nx-surface);
+  --el-table-tr-bg-color: var(--nx-surface);
+  --el-table-header-bg-color: var(--nx-surface-raised);
+  --el-table-header-text-color: var(--nx-text-muted);
+  --el-table-text-color: var(--nx-text-primary);
+  --el-table-row-hover-bg-color: var(--nx-surface-hover);
+  --el-table-border-color: var(--nx-border);
+  --el-table-current-row-bg-color: var(--nx-surface-hover);
+}
+
+/* Buttons (default / text / primary / danger) */
 .el-button {
-  --el-button-bg-color: #222225;
-  --el-button-border-color: rgba(68, 71, 72, 0.35);
-  --el-button-text-color: #c4c7c8;
-  --el-button-hover-bg-color: #2a2a2d;
-  --el-button-hover-border-color: rgba(68, 71, 72, 0.6);
-  --el-button-hover-text-color: #e4e1e6;
-  --el-button-active-bg-color: #353438;
-  --el-button-active-border-color: #444748;
+  --el-button-bg-color: var(--nx-surface-card);
+  --el-button-border-color: var(--nx-outline-soft);
+  --el-button-text-color: var(--nx-text-secondary);
+  --el-button-hover-bg-color: var(--nx-surface-hover);
+  --el-button-hover-border-color: var(--nx-outline-medium);
+  --el-button-hover-text-color: var(--nx-text-primary);
+  --el-button-active-bg-color: var(--nx-surface-active);
+  --el-button-active-border-color: var(--nx-border-hover);
+  --el-button-disabled-bg-color: var(--el-disabled-bg-color);
+  --el-button-disabled-border-color: var(--el-disabled-border-color);
+  --el-button-disabled-text-color: var(--el-disabled-text-color);
   border-radius: 4px;
   font-size: 13px;
 }
@@ -873,135 +1196,150 @@ button.tg-button:hover {
 .el-button.is-link {
   --el-button-bg-color: transparent;
   --el-button-border-color: transparent;
-  --el-button-text-color: #c4c7c8;
-  --el-button-hover-bg-color: #2a2a2d;
+  --el-button-text-color: var(--nx-text-secondary);
+  --el-button-hover-bg-color: var(--nx-surface-hover);
+  --el-button-hover-text-color: var(--nx-text-primary);
 }
 
-/* The generic `.el-button` block above sits later in the file than the
-   `.el-button--primary` block, so it used to win on equal specificity and
-   every primary button (message-box confirm, dialog 保存…) rendered grey.
-   Restate the primary tokens here, after the generic block. */
 .el-button--primary {
-  --el-button-bg-color: #ffffff;
-  --el-button-border-color: #ffffff;
-  --el-button-text-color: #2f3131;
-  --el-button-hover-bg-color: #e2e2e2;
-  --el-button-hover-border-color: #e2e2e2;
-  --el-button-hover-text-color: #2f3131;
-  --el-button-active-bg-color: #d4d4d4;
-  --el-button-active-border-color: #d4d4d4;
-  --el-button-active-text-color: #2f3131;
-  --el-button-disabled-bg-color: #353438;
-  --el-button-disabled-border-color: #353438;
-  --el-button-disabled-text-color: #6f7274;
+  --el-button-bg-color: var(--nx-primary);
+  --el-button-border-color: var(--nx-primary);
+  --el-button-text-color: var(--nx-on-primary);
+  --el-button-hover-bg-color: var(--nx-primary-hover);
+  --el-button-hover-border-color: var(--nx-primary-hover);
+  --el-button-hover-text-color: var(--nx-on-primary);
+  --el-button-active-bg-color: var(--nx-primary-active);
+  --el-button-active-border-color: var(--nx-primary-active);
+  --el-button-active-text-color: var(--nx-on-primary);
+  --el-button-disabled-bg-color: var(--nx-primary-disabled-bg);
+  --el-button-disabled-border-color: var(--nx-primary-disabled-bg);
+  --el-button-disabled-text-color: var(--nx-primary-disabled-fg);
+}
+
+.el-button--danger {
+  --el-button-bg-color: var(--nx-danger-solid);
+  --el-button-border-color: var(--nx-danger-solid);
+  --el-button-text-color: #ffffff;
+  --el-button-hover-bg-color: #93000a;
+  --el-button-hover-border-color: #93000a;
+  --el-button-hover-text-color: #ffffff;
 }
 
 /* Switch / checkbox / radio */
 .el-switch__core {
-  background: #353438;
-  border-color: #353438;
+  background: var(--nx-toggle-track);
+  border-color: var(--nx-toggle-track);
 }
 
 .el-switch.is-checked .el-switch__core {
-  background: #ffffff;
-  border-color: #ffffff;
+  background: var(--nx-toggle-track-on);
+  border-color: var(--nx-toggle-track-on);
 }
 
-/* The knob keeps Element's default white fill, so on an active (white) track
-   it vanished entirely. Give it the on-primary ink instead. */
-.el-switch__action {
-  background: #131316;
-}
-
+.el-switch__action,
 .el-switch:not(.is-checked) .el-switch__action {
-  background: #8e9192;
+  background: var(--nx-toggle-knob);
 }
 
 .el-switch.is-checked .el-switch__action {
-  background: #131316;
+  background: var(--nx-toggle-knob-on);
 }
 
 .el-checkbox__inner,
 .el-radio__inner {
-  background: #16161a;
-  border-color: #444748;
+  background: var(--nx-surface-deep);
+  border-color: var(--nx-border-hover);
 }
 
 .el-checkbox__input.is-checked .el-checkbox__inner,
 .el-radio__input.is-checked .el-radio__inner {
-  background: #ffffff;
-  border-color: #ffffff;
+  background: var(--nx-primary);
+  border-color: var(--nx-primary);
 }
 
 .el-checkbox__input.is-checked .el-checkbox__inner::after {
-  border-color: #131316;
+  border-color: var(--nx-on-primary);
 }
 
-.el-radio__input.is-checked .el-radio__inner::after { background: #131316; }
+.el-radio__input.is-checked .el-radio__inner::after { background: var(--nx-on-primary); }
 
 .el-checkbox__label,
-.el-radio__label { color: #c4c7c8; }
+.el-radio__label { color: var(--nx-text-secondary); }
 
 /* Progress */
-.el-progress-bar__outer { background: #26262a; }
-.el-progress-bar__inner { background: #ffffff; }
-.el-progress__text { color: #c4c7c8; font-size: 12px !important; }
+.el-progress-bar__outer { background: var(--nx-surface-hover); }
+.el-progress-bar__inner { background: var(--nx-primary); }
+.el-progress__text { color: var(--nx-text-secondary); font-size: 12px !important; }
 
 /* Avatar fallback */
-.el-avatar { background: #2a2a2d; color: #c4c7c8; }
+.el-avatar { background: var(--nx-surface-hover); color: var(--nx-text-secondary); }
 
-/* Messages / notifications */
+/* Messages / notifications (body-teleported) */
 .el-message {
-  background: #1f1f22;
-  border: 1px solid #2c2c30;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
-  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
+  box-shadow: var(--nx-shadow-lg);
 }
 
-.el-message__content { color: #e4e1e6; font-size: 13px; }
+.el-message__content { color: var(--nx-text-primary); font-size: 13px; }
 
 .el-notification {
-  background: #1f1f22;
-  border: 1px solid #2c2c30;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
+  box-shadow: var(--nx-shadow-lg);
 }
 
-.el-notification__title { color: #e4e1e6; }
-.el-notification__content { color: #c4c7c8; }
+.el-notification__title { color: var(--nx-text-primary); }
+.el-notification__content { color: var(--nx-text-secondary); }
+.el-notification__closeBtn { color: var(--nx-text-muted); }
+.el-notification__closeBtn:hover { color: var(--nx-text-primary); }
+
+/* Loading mask & empty state */
+.el-loading-mask {
+  background-color: var(--nx-scrim);
+}
+.el-loading-spinner .path {
+  stroke: var(--nx-primary);
+}
+.el-empty__description p {
+  color: var(--nx-text-muted);
+}
 
 /* Scrollbar inside EP containers */
 .el-scrollbar__bar .el-scrollbar__thumb {
-  background: #353438;
+  background: var(--nx-surface-active);
   opacity: 1;
 }
 
-.el-scrollbar__bar .el-scrollbar__thumb:hover { background: #8e9192; }
+.el-scrollbar__bar .el-scrollbar__thumb:hover { background: var(--nx-text-muted); }
 
 /* Form */
-.el-form-item__label { color: #8e9192; font-size: 12.5px; }
-.el-form-item__error { color: #f2b8b5; font-size: 11.5px; }
+.el-form-item__label { color: var(--nx-text-muted); font-size: 12.5px; }
+.el-form-item__error { color: var(--nx-danger); font-size: 11.5px; }
 
 /* Tabs */
-.el-tabs__item { color: #8e9192; font-size: 13px; }
-.el-tabs__item.is-active { color: #e4e1e6; }
-.el-tabs__nav-wrap::after { background: rgba(68, 71, 72, 0.25); }
-.el-tabs__active-bar { background: #ffffff; }
+.el-tabs__item { color: var(--nx-text-muted); font-size: 13px; }
+.el-tabs__item.is-active { color: var(--nx-text-primary); }
+.el-tabs__nav-wrap::after { background: var(--nx-outline-faint); }
+.el-tabs__active-bar { background: var(--nx-primary); }
 
-/* Tags — the export's small chips: raised surface, hairline border, mono 11px. */
+/* Tags */
 .el-tag {
-  background-color: #1b1b1e;
-  border-color: rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background-color: var(--nx-surface-raised);
+  border-color: var(--nx-outline-soft);
+  color: var(--nx-text-secondary);
   border-radius: 4px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
 }
 .el-tag.el-tag--success,
 .el-tag.el-tag--primary {
-  background-color: #2a2a2d;
-  color: #ffffff;
+  background-color: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
-.el-tag.el-tag--danger { color: #ffb4ab; }
+.el-tag.el-tag--danger { color: var(--nx-danger); }
 
 /* Teleported surfaces share the root viewport; the main shell owns its own insets. */
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {

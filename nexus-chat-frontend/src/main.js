@@ -39,7 +39,17 @@ userStore.loadUserFromStorage()
 watch(signedInUserId, (id) => settingsStore.switchUser(id))
 
 // Load this account's settings (decrypting them when encryption is on) before
-// mounting, so the first render already has the right zoom, glass and time
-// format instead of flashing defaults. The backend sync runs in the background:
-// a slow network must not hold the app back, and the local values already work.
-settingsStore.switchUser(signedInUserId()).finally(() => app.mount('#app'))
+// mounting, so the first render already has the right theme, zoom, glass and
+// time format instead of flashing defaults. The backend sync runs in the
+// background: a slow network must not hold the app back.
+settingsStore.switchUser(signedInUserId()).finally(() => {
+  if (!userStore.isLoggedIn && settingsStore.ready && !settingsStore.busy) {
+    try {
+      const hint = localStorage.getItem('nexus.login.theme')
+      if (hint === 'light' || hint === 'dark' || hint === 'auto') {
+        settingsStore.theme = hint
+      }
+    } catch { /* storage blocked */ }
+  }
+  app.mount('#app')
+})

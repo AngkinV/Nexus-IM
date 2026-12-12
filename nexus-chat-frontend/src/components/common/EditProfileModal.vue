@@ -97,21 +97,21 @@
             <div class="toggle-info">
               <span class="toggle-title">{{ $t('profile.showOnlineStatus') }}</span>
             </div>
-            <el-switch v-model="form.showOnlineStatus" active-color="#ffffff" />
+            <el-switch v-model="form.showOnlineStatus" />
           </div>
 
           <div class="toggle-item">
              <div class="toggle-info">
               <span class="toggle-title">{{ $t('profile.showPhone') }}</span>
             </div>
-            <el-switch v-model="form.showPhone" active-color="#ffffff" />
+            <el-switch v-model="form.showPhone" />
           </div>
 
            <div class="toggle-item">
              <div class="toggle-info">
               <span class="toggle-title">{{ $t('profile.showEmail') }}</span>
             </div>
-            <el-switch v-model="form.showEmail" active-color="#ffffff" />
+            <el-switch v-model="form.showEmail" />
           </div>
         </div>
 
@@ -399,7 +399,7 @@ const saveProfile = async () => {
   position: relative;
   background-size: cover;
   background-position: center;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.25);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .hero-overlay {
@@ -414,21 +414,21 @@ const saveProfile = async () => {
   right: 10px;
   width: 28px;
   height: 28px;
-  background: rgba(14, 14, 17, 0.7);
+  background: var(--nx-floating-bg-solid);
   border-radius: 4px;
-  border: 1px solid rgba(142, 145, 146, 0.35);
+  border: 1px solid var(--nx-floating-border);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   cursor: pointer;
   z-index: 10;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .edit-cover-btn:hover {
-  background: rgba(14, 14, 17, 0.9);
-  border-color: rgba(196, 199, 200, 0.6);
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border-hover);
 }
 
 .edit-cover-btn :deep(.el-icon) {
@@ -447,9 +447,9 @@ const saveProfile = async () => {
   height: 96px;
   border-radius: 50%;
   padding: 3px;
-  background: #131316;
+  background: var(--nx-surface);
   position: relative;
-  box-shadow: 0 0 0 1px rgba(142, 145, 146, 0.35);
+  box-shadow: 0 0 0 1px var(--nx-outline-soft);
   cursor: pointer;
   overflow: hidden;
 }
@@ -462,7 +462,7 @@ const saveProfile = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .modal-avatar-img {
@@ -474,18 +474,18 @@ const saveProfile = async () => {
 .modal-avatar-fallback {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 26px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   text-transform: uppercase;
 }
 
 .avatar-edit-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(6, 6, 8, 0.6);
+  background: var(--nx-scrim);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
+  color: var(--nx-tooltip-fg);
   opacity: 0;
   border-radius: 50%;
   transition: opacity 0.15s ease;
@@ -500,8 +500,8 @@ const saveProfile = async () => {
   position: absolute;
   top: 0;
   right: -4px;
-  background: #1b1b1e;
-  color: #f2b8b5;
+  background: var(--nx-surface);
+  color: var(--nx-danger);
   width: 22px;
   height: 22px;
   border-radius: 50%;
@@ -510,12 +510,12 @@ const saveProfile = async () => {
   justify-content: center;
   font-size: 12px;
   cursor: pointer;
-  border: 1px solid rgba(68, 71, 72, 0.5);
+  border: 1px solid var(--nx-border-strong);
 }
 
 .remove-avatar-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-danger-strong);
 }
 
 /* FORM */
@@ -537,7 +537,7 @@ const saveProfile = async () => {
   font-weight: 500;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   text-transform: uppercase;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   margin: 18px 0 10px;
   letter-spacing: 0.06em;
 }
@@ -545,7 +545,7 @@ const saveProfile = async () => {
 .nexus-form :deep(.el-form-item__label) {
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   letter-spacing: 0.04em;
   padding-bottom: 4px;
 }
@@ -556,10 +556,10 @@ const saveProfile = async () => {
 
 /* Privacy Toggles */
 .privacy-block {
-  background: #16161a;
+  background: var(--nx-surface-deep);
   border-radius: 8px;
   padding: 4px 14px;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  border: 1px solid var(--nx-border);
 }
 
 .toggle-item {
@@ -568,7 +568,7 @@ const saveProfile = async () => {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 0;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.2);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .toggle-item:last-child {
@@ -577,7 +577,7 @@ const saveProfile = async () => {
 
 .toggle-title {
   font-size: 13px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 /* Dialog Footer */
@@ -589,27 +589,27 @@ const saveProfile = async () => {
 
 .cancel-btn {
   background: transparent;
-  border: 1px solid rgba(68, 71, 72, 0.5);
-  color: #c4c7c8;
+  border: 1px solid var(--nx-border-strong);
+  color: var(--nx-text-secondary);
 }
 
 .cancel-btn:hover {
-  background: #2a2a2d;
-  border-color: rgba(142, 145, 146, 0.6);
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border-hover);
+  color: var(--nx-text-strong);
 }
 
 .save-btn {
-  background: #ffffff;
+  background: var(--nx-primary);
   border: none;
-  color: #2f3131;
+  color: var(--nx-on-primary);
   font-weight: 500;
   padding: 8px 22px;
 }
 
 .save-btn:hover {
-  background: #e2e2e2;
-  color: #2f3131;
+  background: var(--nx-primary-hover);
+  color: var(--nx-on-primary);
 }
 
 /* BG Options Sub-Dialog */
@@ -618,7 +618,7 @@ const saveProfile = async () => {
 }
 
 .bg-upload-area {
-  border: 1px dashed rgba(68, 71, 72, 0.6);
+  border: 1px dashed var(--nx-border-hover);
   border-radius: 8px;
   padding: 18px;
   display: flex;
@@ -626,16 +626,16 @@ const saveProfile = async () => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12px;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease;
-  background: #16161a;
+  background: var(--nx-surface-deep);
 }
 
 .bg-upload-area:hover {
-  border-color: rgba(196, 199, 200, 0.7);
-  color: #e4e1e6;
+  border-color: var(--nx-text-secondary);
+  color: var(--nx-text-primary);
 }
 
 .upload-icon {
@@ -653,7 +653,7 @@ const saveProfile = async () => {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin-bottom: 10px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .gradient-grid {
@@ -667,7 +667,7 @@ const saveProfile = async () => {
   border-radius: 6px;
   cursor: pointer;
   position: relative;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  box-shadow: 0 0 0 1px var(--nx-outline-soft);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -680,7 +680,7 @@ const saveProfile = async () => {
 }
 
 .gradient-swatch.active {
-  box-shadow: 0 0 0 1px #131316, 0 0 0 2px #ffffff;
+  box-shadow: 0 0 0 1px var(--nx-surface), 0 0 0 2px var(--nx-primary);
 }
 
 .custom-scrollbar::-webkit-scrollbar {
@@ -688,7 +688,7 @@ const saveProfile = async () => {
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(142, 145, 146, 0.3);
+  background: var(--nx-outline-faint);
   border-radius: 2px;
 }
 

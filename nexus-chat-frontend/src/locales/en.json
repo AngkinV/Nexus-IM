@@ -317,6 +317,13 @@
     "sectionNotifs": "Messages & Notifications",
     "sectionAi": "AI Roles & Models",
     "languageDesc": "Interface and system menu language, stored per account on this device",
+    "theme": "Appearance",
+    "themeDesc": "Monochrome light and dark appearance, stored per account on this device",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeAuto": "System",
+    "themePreviewLight": "Active: light monochrome",
+    "themePreviewDark": "Active: dark monochrome",
     "hourCycle": "Time format",
     "hourCycleDesc": "Timestamps in message bubbles and history",
     "hour24": "24-hour (14:30)",
@@ -1478,7 +1485,10 @@
     "modeCinematic": "CINEMATIC · FULLSCREEN",
     "modeDockChat": "DOCK · EXPANDED CHAT",
     "modeWideCanvas": "SIDEBAR · WIDE CANVAS",
-    "modeWorkspace": "DUAL-PANE · WORKSPACE"
+    "modeWorkspace": "DUAL-PANE · WORKSPACE",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "themeBusy": "Updating settings, theme switch temporarily unavailable"
   },
   "leftPanel": {
     "contacts": "Contacts",

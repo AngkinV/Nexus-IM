@@ -1,0 +1,195 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+
+// Isolated regression source: no Vue mount, service import, database or model request.
+// Deliberately not executed in the implementation-only stage.
+const welcome = readFileSync(new URL('./HomeWelcome.vue', import.meta.url), 'utf8')
+const middle = readFileSync(new URL('../layout/MiddlePanel.vue', import.meta.url), 'utf8')
+const main = readFileSync(new URL('../../views/Main.vue', import.meta.url), 'utf8')
+function block(source, from, to) {
+  const start = source.indexOf(from), end = source.indexOf(to, start)
+  assert.ok(start >= 0 && end > start, `Production source block: ${from}`)
+  return source.slice(start, end)
+}
+
+function keyboardFixture({ mobile = false, loggedIn = true } = {}) {
+  const props = { modelValue: '  hello  ', busy: false }
+  const events = [], composing = { value: false }, motionPaused = { value: false }
+  const isMobile = { value: mobile }, input = { value: { focus() { events.push(['focus']) } } }
+  const canSubmit = { get value() { return !!props.modelValue.trim() && props.modelValue.trim().length <= 4000 && !props.busy && !composing.value && loggedIn } }
+  const code = block(welcome, 'async function prefill(value)', 'function updateVisibility()')
+  const state = new Function('props', 'emit', 'nextTick', 'input', 'canSubmit', 'motionPaused', 'composing', 'isMobile',
+    `${code}\nreturn { prefill, submit, keyDown };`)(props, (...event) => events.push(event), async () => {}, input, canSubmit, motionPaused, composing, isMobile)
+  return { ...state, props, events, composing, motionPaused }
+}
+const key = extra => ({ key: 'Enter', preventDefault() {}, ...extra })
+
+test('only the unselected chat homepage chooses HomeWelcome before the retained standby', () => {
+  const branch = block(middle, '<HomeWelcome', '<!-- Existing standby')
+  assert.match(branch, /v-else-if="activeView === 'chats'"/)
+  assert.doesNotMatch(branch, /ComputerEye|grid-overlay|standby-telemetry/)
+  assert.ok(middle.indexOf('v-else-if="chatStore.activeChat"') < middle.indexOf('<HomeWelcome'))
+  assert.ok(middle.indexOf('v-else-if="detailContact"') < middle.indexOf('<HomeWelcome'))
+  assert.ok(middle.indexOf('v-else-if="detailGroup"') < middle.indexOf('<HomeWelcome'))
+  assert.match(middle, /<ComputerEye \/>/, 'Other standby uses are not removed')
+  assert.match(main, /v-model:welcome-draft="welcomeDraft"/)
+  assert.match(main, /@submit-ai-prompt="sendWelcomePrompt"/)
+  assert.match(main, /@open-ai="openAiAssistant"/)
+})
+
+test('the supplied original JPEG is local, unchanged, and the greeting reads real user fields', () => {
+  const jpg = readFileSync(new URL('../../assets/home-welcome-avatar.jpg', import.meta.url))
+  assert.equal(jpg.subarray(0, 3).toString('hex'), 'ffd8ff')
+  assert.equal(createHash('sha256').update(jpg).digest('hex'), '2e8ff7de730dc1f77c0b377e0482e4f74ca8156ff06fdf33b3dca3ed338a24d0')
+  assert.match(welcome, /user\.currentUser\?\.nickname\?\.trim\(\) \|\| user\.currentUser\?\.username\?\.trim\(\)/)
+  assert.doesNotMatch(welcome, /Koala|https?:|<canvas|ComputerEye|智能模式|极速模式|已同步|attach_file/)
+  assert.match(welcome, /width: 96px; height: 96px/)
+  assert.match(welcome, /width: 112px; height: 112px/)
+  assert.match(welcome, /border-radius: 50%/)
+})
+
+test('suggestions only prefill and focus; they never emit a send or business action', async () => {
+  const fixture = keyboardFixture()
+  await fixture.prefill('Review my code')
+  assert.deepEqual(fixture.events, [['update:modelValue', 'Review my code'], ['focus']])
+  fixture.props.busy = true
+  await fixture.prefill('Do not replace the in-flight draft')
+  assert.equal(fixture.events.length, 2)
+})
+
+test('Enter sends once; IME, legacy keyCode 229, modifiers, repeat and mobile Return do not send', () => {
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true }]) {
+    const fixture = keyboardFixture()
+    fixture.keyDown(key(extra))
+    assert.deepEqual(fixture.events, [])
+  }
+  const composing = keyboardFixture(); composing.composing.value = true; composing.keyDown(key())
+  assert.deepEqual(composing.events, [])
+  const mobile = keyboardFixture({ mobile: true }); mobile.keyDown(key())
+  assert.deepEqual(mobile.events, [])
+  const desktop = keyboardFixture(); desktop.keyDown(key())
+  assert.deepEqual(desktop.events, [['submit', 'hello']])
+})
+
+test('empty, oversized, busy, signed-out and hidden-page submissions emit nothing', () => {
+  for (const value of ['', '   ', 'x'.repeat(4001)]) {
+    const fixture = keyboardFixture(); fixture.props.modelValue = value; fixture.submit()
+    assert.deepEqual(fixture.events, [])
+  }
+  const busy = keyboardFixture(); busy.props.busy = true; busy.submit()
+  const hidden = keyboardFixture(); hidden.motionPaused.value = true; hidden.submit()
+  const signedOut = keyboardFixture({ loggedIn: false }); signedOut.submit()
+  assert.deepEqual([...busy.events, ...hidden.events, ...signedOut.events], [])
+})
+
+test('local theme, small-screen wrapping, reduced motion, page visibility and keyboard focus are scoped', () => {
+  assert.match(welcome, /<style scoped>/)
+  assert.match(welcome, /:global\(\[data-theme="light"\]\) \.home-welcome/)
+  assert.match(welcome, /overflow-x: hidden/)
+  assert.match(welcome, /max-width: 767px/)
+  assert.match(welcome, /prefers-reduced-motion: reduce/)
+  assert.match(welcome, /\.motion-paused \.welcome-avatar \{ animation-play-state: paused/)
+  assert.match(welcome, /addEventListener\('visibilitychange', updateVisibility\)/)
+  assert.match(welcome, /removeEventListener\('visibilitychange', updateVisibility\)/)
+  assert.match(welcome, /isMobile\.value && !mobileMiddleVisible\.value/)
+  assert.match(welcome, /suggestion-row:focus-within \.suggestion-track \{ animation: none/)
+  assert.match(welcome, /class="suggestion-group suggestion-copy" aria-hidden="true"/)
+  assert.match(welcome, /tabindex="-1"/)
+})
+
+function mainFixture(overrides = {}) {
+  const calls = [], watchers = []
+  const ref = value => ({ value })
+  const route = { name: 'Main', fullPath: '/main', query: {} }, activeView = ref('chats'), isAiChat = ref(false)
+  const chatStore = { activeChat: null }
+  const fixtureToken = Symbol('isolated session identity')
+  const account = { revision: 1, owner: 7, token: fixtureToken, storedToken: fixtureToken, storedUser: '{"id":7}' }
+  const userStore = { currentUser: { id: 7 }, token: account.token, isLoggedIn: true, captureSession: () => ({ ...account }) }
+  function watch(read, callback) { watchers.push({ read, callback, previous: read() }) }
+  function flush() {
+    for (const watcher of watchers) {
+      const next = watcher.read(), previous = watcher.previous
+      if (next.some((value, index) => value !== previous[index])) { watcher.previous = next; watcher.callback(next, previous) }
+    }
+  }
+  const agentStore = {
+    sessionId: null, streaming: false, switching: false,
+    async newSession() { calls.push(['create']); const sid = overrides.create ? await overrides.create() : 'session-home'; this.sessionId = sid; return sid },
+    async sendMessage(text, ...options) { calls.push(['send', text, options]); if (overrides.send) await overrides.send(text) }
+  }
+  const workspace = {
+    select(sid) { calls.push(['select', sid]) },
+    async loadScope(sid) { calls.push(['scope', sid]); if (overrides.scope) await overrides.scope(sid) }
+  }
+  async function setActiveView() {
+    calls.push(['open'])
+    route.fullPath = overrides.destination || '/main?view=ai'; activeView.value = overrides.destination ? 'groups' : 'ai'
+    // The existing mobile route effect clears the chat before it is explicitly activated.
+    chatStore.activeChat = null; isAiChat.value = false
+    flush()
+  }
+  function activateAssistantChat() {
+    calls.push(['activate'])
+    chatStore.activeChat = { id: 'ai-assistant', type: 'AI' }; isAiChat.value = true
+    flush()
+  }
+  const code = block(main, "const welcomeDraft = ref('')", '\nconst agentHistoryFocusSignal')
+  const state = new Function('ref', 'watch', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
+    `let mainAlive = true;\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false } };`)(
+    ref, watch, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, () => workspace,
+    { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), ref(null), ref(null), setActiveView, activateAssistantChat,
+    { error: value => calls.push(['error', value]) }, value => value)
+  state.welcomeDraft.value = '  hello  '
+  return { ...state, calls, account, userStore, agentStore, route, activeView, chatStore, flush }
+}
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
+
+test('homepage send creates and selects a fresh session, loads its binding, opens AI, then uses the existing send action', async () => {
+  const fixture = mainFixture()
+  await fixture.sendWelcomePrompt('hello')
+  assert.deepEqual(fixture.calls, [['create'], ['select', 'session-home'], ['scope', 'session-home'], ['open'], ['activate'], ['send', 'hello', []]])
+  assert.equal(fixture.welcomeDraft.value, '')
+  assert.equal(fixture.welcomeBusy.value, false)
+})
+
+test('scope or send failures retain the draft; scope failure never opens or sends', async () => {
+  const scope = mainFixture({ scope: async () => { throw new Error('Scope unavailable') } })
+  await scope.sendWelcomePrompt('hello')
+  assert.deepEqual(scope.calls.map(call => call[0]), ['create', 'select', 'scope'])
+  assert.equal(scope.welcomeDraft.value, '  hello  ')
+  assert.equal(scope.welcomeError.value, 'Scope unavailable')
+  assert.equal(scope.welcomeBusy.value, false)
+  const send = mainFixture({ send: async () => { throw new Error('Send failed') } })
+  await send.sendWelcomePrompt('hello')
+  assert.equal(send.welcomeDraft.value, '  hello  ')
+  assert.deepEqual(send.calls.at(-1), ['error', 'Send failed'])
+})
+
+test('double submission, streaming and an already open conversation cannot create another session', async () => {
+  const creation = deferred(), fixture = mainFixture({ create: () => creation.promise })
+  const first = fixture.sendWelcomePrompt('hello')
+  await fixture.sendWelcomePrompt('hello')
+  assert.deepEqual(fixture.calls, [['create']])
+  creation.resolve('session-home'); await first
+  const streaming = mainFixture(); streaming.agentStore.streaming = true; await streaming.sendWelcomePrompt('hello')
+  const active = mainFixture(); active.chatStore.activeChat = { id: 'existing-chat' }; await active.sendWelcomePrompt('hello')
+  assert.deepEqual([...streaming.calls, ...active.calls], [])
+})
+
+test('leaving home, changing account, unmounting or losing AI navigation prevents a late prompt from being sent', async () => {
+  for (const cancel of [
+    f => { f.route.fullPath = '/main?view=contacts'; f.activeView.value = 'contacts'; f.flush() },
+    f => { f.account.revision++; f.account.owner = 8; f.userStore.currentUser = { id: 8 }; f.flush() },
+    f => f.destroy()
+  ]) {
+    const creation = deferred(), fixture = mainFixture({ create: () => creation.promise })
+    const request = fixture.sendWelcomePrompt('hello')
+    cancel(fixture); creation.resolve('session-home'); await request
+    assert.deepEqual(fixture.calls, [['create']])
+  }
+  const navigation = mainFixture({ destination: '/main?view=groups' })
+  await navigation.sendWelcomePrompt('hello')
+  assert.equal(navigation.calls.some(call => call[0] === 'send'), false)
+})

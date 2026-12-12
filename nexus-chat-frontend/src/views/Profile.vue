@@ -57,23 +57,23 @@
           <svg viewBox="0 0 160 160" width="150" height="150">
             <defs>
               <linearGradient id="planetBody" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#60a5fa" />
-                <stop offset="55%" stop-color="#3b82f6" />
-                <stop offset="100%" stop-color="#1e40af" />
+                <stop offset="0%" style="stop-color: var(--nx-text-muted)" />
+                <stop offset="55%" style="stop-color: var(--nx-border-strong)" />
+                <stop offset="100%" style="stop-color: var(--nx-surface-hover)" />
               </linearGradient>
               <linearGradient id="planetRing" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="#93c5fd" />
-                <stop offset="100%" stop-color="#dbeafe" />
+                <stop offset="0%" style="stop-color: var(--nx-text-secondary)" />
+                <stop offset="100%" style="stop-color: var(--nx-border)" />
               </linearGradient>
             </defs>
             <circle cx="80" cy="78" r="40" fill="url(#planetBody)" />
-            <ellipse cx="80" cy="78" rx="38" ry="14" fill="#dbeafe" opacity="0.2" />
-            <circle cx="66" cy="66" r="6" fill="#dbeafe" opacity="0.4" />
-            <circle cx="92" cy="86" r="9" fill="#dbeafe" opacity="0.16" />
-            <ellipse cx="80" cy="86" rx="64" ry="20" fill="none" stroke="url(#planetRing)" stroke-width="7" opacity="0.8" transform="rotate(-18 80 86)" />
-            <circle cx="32" cy="40" r="2.4" fill="#60a5fa" />
-            <circle cx="128" cy="44" r="2" fill="#60a5fa" />
-            <circle cx="120" cy="118" r="2.6" fill="#93c5fd" />
+            <ellipse cx="80" cy="78" rx="38" ry="14" style="fill: var(--nx-text-strong)" opacity="0.12" />
+            <circle cx="66" cy="66" r="6" style="fill: var(--nx-text-strong)" opacity="0.22" />
+            <circle cx="92" cy="86" r="9" style="fill: var(--nx-text-strong)" opacity="0.1" />
+            <ellipse cx="80" cy="86" rx="64" ry="20" fill="none" stroke="url(#planetRing)" stroke-width="7" opacity="0.55" transform="rotate(-18 80 86)" />
+            <circle cx="32" cy="40" r="2.4" style="fill: var(--nx-text-muted)" />
+            <circle cx="128" cy="44" r="2" style="fill: var(--nx-text-muted)" />
+            <circle cx="120" cy="118" r="2.6" style="fill: var(--nx-text-subtle)" />
           </svg>
         </div>
       </aside>
@@ -103,32 +103,32 @@
                   <svg viewBox="0 0 220 150" width="220" height="150">
                     <defs>
                       <linearGradient id="podium" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#3b82f6" />
-                        <stop offset="100%" stop-color="#1e3a8a" />
+                        <stop offset="0%" style="stop-color: var(--nx-border-strong)" />
+                        <stop offset="100%" style="stop-color: var(--nx-surface-hover)" />
                       </linearGradient>
                       <linearGradient id="bubbleA" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" stop-color="#93c5fd" />
-                        <stop offset="100%" stop-color="#3b82f6" />
+                        <stop offset="0%" style="stop-color: var(--nx-surface-active)" />
+                        <stop offset="100%" style="stop-color: var(--nx-border-strong)" />
                       </linearGradient>
                       <linearGradient id="bubbleB" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" stop-color="#3b82f6" />
-                        <stop offset="100%" stop-color="#1d4ed8" />
+                        <stop offset="0%" style="stop-color: var(--nx-text-secondary)" />
+                        <stop offset="100%" style="stop-color: var(--nx-text-muted)" />
                       </linearGradient>
                     </defs>
-                    <ellipse cx="120" cy="120" rx="92" ry="20" fill="url(#podium)" opacity="0.5" />
-                    <ellipse cx="120" cy="116" rx="70" ry="14" fill="#93c5fd" opacity="0.45" />
+                    <ellipse cx="120" cy="120" rx="92" ry="20" fill="url(#podium)" opacity="0.45" />
+                    <ellipse cx="120" cy="116" rx="70" ry="14" style="fill: var(--nx-border-hover)" opacity="0.35" />
                     <rect x="58" y="44" width="78" height="54" rx="16" fill="url(#bubbleA)" />
-                    <path d="M78 96 l0 16 l16 -12 z" fill="#3b82f6" />
-                    <circle cx="80" cy="71" r="4.4" fill="#1e3a8a" />
-                    <circle cx="97" cy="71" r="4.4" fill="#1e3a8a" />
-                    <circle cx="114" cy="71" r="4.4" fill="#1e3a8a" />
+                    <path d="M78 96 l0 16 l16 -12 z" style="fill: var(--nx-border-strong)" />
+                    <circle cx="80" cy="71" r="4.4" style="fill: var(--nx-text-primary)" opacity="0.65" />
+                    <circle cx="97" cy="71" r="4.4" style="fill: var(--nx-text-primary)" opacity="0.65" />
+                    <circle cx="114" cy="71" r="4.4" style="fill: var(--nx-text-primary)" opacity="0.65" />
                     <rect x="120" y="30" width="70" height="48" rx="15" fill="url(#bubbleB)" />
-                    <path d="M168 76 l0 15 l15 -11 z" fill="#1d4ed8" />
-                    <rect x="132" y="46" width="46" height="6" rx="3" fill="#e0f2fe" opacity="0.9" />
-                    <rect x="132" y="58" width="30" height="6" rx="3" fill="#e0f2fe" opacity="0.6" />
-                    <circle cx="44" cy="40" r="4" fill="#60a5fa" />
-                    <circle cx="196" cy="96" r="5" fill="#60a5fa" />
-                    <circle cx="182" cy="20" r="3" fill="#93c5fd" />
+                    <path d="M168 76 l0 15 l15 -11 z" style="fill: var(--nx-text-muted)" />
+                    <rect x="132" y="46" width="46" height="6" rx="3" style="fill: var(--nx-on-primary)" opacity="0.9" />
+                    <rect x="132" y="58" width="30" height="6" rx="3" style="fill: var(--nx-on-primary)" opacity="0.6" />
+                    <circle cx="44" cy="40" r="4" style="fill: var(--nx-text-muted)" opacity="0.6" />
+                    <circle cx="196" cy="96" r="5" style="fill: var(--nx-text-muted)" opacity="0.6" />
+                    <circle cx="182" cy="20" r="3" style="fill: var(--nx-text-subtle)" opacity="0.7" />
                   </svg>
                 </div>
               </section>
@@ -392,7 +392,8 @@ const formatTime = (time) => {
   height: 100%;
   box-sizing: border-box;
   padding: 0;
-  background: #131316;
+  background: var(--nx-bg);
+  color: var(--nx-text-primary);
   overflow: hidden;
 }
 
@@ -424,8 +425,8 @@ const formatTime = (time) => {
   display: flex;
   flex-direction: column;
   padding: 38px 18px 18px;
-  background: #16161a;
-  border-right: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-bg-rail);
+  border-right: 1px solid var(--nx-border-subtle);
   overflow: hidden;
 }
 
@@ -437,15 +438,15 @@ const formatTime = (time) => {
   justify-content: center;
   border: none;
   border-radius: 10px;
-  background: #222225;
-  color: #8e9192;
+  background: var(--nx-surface);
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .aside-back:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .aside-identity {
@@ -463,7 +464,7 @@ const formatTime = (time) => {
   box-sizing: border-box;
   border-radius: 50%;
   font-size: 30px;
-  border: 3px solid #131316;
+  border: 3px solid var(--nx-bg);
 }
 
 .act-avatar {
@@ -478,13 +479,13 @@ const formatTime = (time) => {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: #6f7274;
-  border: 3px solid #16161a;
+  background: var(--tg-offline);
+  border: 3px solid var(--nx-bg-rail);
 }
 
 .status-dot.online {
-  background: #4ade80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.18);
+  background: var(--tg-online);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
 .identity-name-row {
@@ -498,7 +499,7 @@ const formatTime = (time) => {
   margin: 0;
   font-size: 18px;
   font-weight: 700;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .name-edit {
@@ -510,28 +511,28 @@ const formatTime = (time) => {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 13px;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .name-edit:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .identity-handle {
   margin: 6px 0 0;
   font-size: 12.5px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .identity-tagline {
   margin: 8px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   text-align: center;
   max-width: 200px;
 }
@@ -553,7 +554,7 @@ const formatTime = (time) => {
   border: none;
   border-radius: 12px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -563,17 +564,26 @@ const formatTime = (time) => {
 
 .nav-item .el-icon {
   font-size: 18px;
+  color: var(--nx-text-muted);
   transition: color 0.2s ease;
 }
 
 .nav-item:hover {
-  background: #222225;
-  color: #e4e1e6;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-primary);
+}
+
+.nav-item:hover .el-icon {
+  color: var(--nx-text-primary);
 }
 
 .nav-item.active {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-active);
+  color: var(--nx-text-strong);
+}
+
+.nav-item.active .el-icon {
+  color: var(--nx-text-strong);
 }
 
 .nav-item.active::before {
@@ -585,29 +595,8 @@ const formatTime = (time) => {
   width: 3px;
   height: 18px;
   border-radius: 2px;
-  background: #ffffff;
+  background: var(--nx-primary);
 }
-
-/* Per-tab accent tints: icon keeps its hue, active state borrows it */
-.nav-ov .el-icon { color: #60a5fa; }
-.nav-sec .el-icon { color: #34d399; }
-.nav-soc .el-icon { color: #818cf8; }
-
-.nav-ov:hover { background: rgba(96, 165, 250, 0.08); }
-.nav-sec:hover { background: rgba(52, 211, 153, 0.08); }
-.nav-soc:hover { background: rgba(129, 140, 248, 0.08); }
-
-.nav-ov.active { background: rgba(96, 165, 250, 0.14); }
-.nav-sec.active { background: rgba(52, 211, 153, 0.14); }
-.nav-soc.active { background: rgba(129, 140, 248, 0.14); }
-
-.nav-ov.active::before { background: #60a5fa; }
-.nav-sec.active::before { background: #34d399; }
-.nav-soc.active::before { background: #818cf8; }
-
-.nav-ov.active .el-icon { color: #93c5fd; }
-.nav-sec.active .el-icon { color: #6ee7b7; }
-.nav-soc.active .el-icon { color: #a5b4fc; }
 
 /* Decoration */
 .aside-decoration {
@@ -626,7 +615,7 @@ const formatTime = (time) => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: #131316;
+  background: var(--nx-bg);
 }
 
 .main-body {
@@ -670,7 +659,7 @@ const formatTime = (time) => {
   bottom: 6px;
   width: 3px;
   border-radius: 2px;
-  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
+  background: var(--nx-primary);
 }
 
 .ov-title {
@@ -678,13 +667,13 @@ const formatTime = (time) => {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: -0.4px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .ov-greeting {
   margin: 6px 0 0;
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .ov-quote {
@@ -695,7 +684,7 @@ const formatTime = (time) => {
   font-size: 13px;
   font-style: italic;
   line-height: 1.5;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   text-align: right;
   flex-shrink: 0;
 }
@@ -706,7 +695,7 @@ const formatTime = (time) => {
   font-size: 30px;
   font-style: normal;
   line-height: 1;
-  color: rgba(96, 165, 250, 0.38);
+  color: var(--nx-border-strong);
 }
 
 .ov-quote::before { content: "\201C"; left: 0; top: -6px; }
@@ -722,10 +711,9 @@ const formatTime = (time) => {
   padding: 26px 30px;
   border-radius: 16px;
   background:
-    radial-gradient(120% 160% at 8% 0%, rgba(37, 99, 235, 0.42) 0%, rgba(37, 99, 235, 0) 58%),
-    radial-gradient(90% 130% at 96% 100%, rgba(56, 189, 248, 0.16) 0%, rgba(56, 189, 248, 0) 62%),
-    linear-gradient(120deg, #1c2540 0%, #1b1b1e 58%, #16161a 100%);
-  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.16);
+    radial-gradient(120% 160% at 8% 0%, var(--nx-tint-2) 0%, transparent 58%),
+    linear-gradient(120deg, var(--nx-surface-raised) 0%, var(--nx-surface) 58%, var(--nx-surface-deep) 100%);
+  box-shadow: inset 0 0 0 1px var(--nx-border);
   overflow: hidden;
 }
 
@@ -739,14 +727,14 @@ const formatTime = (time) => {
   margin: 0;
   font-size: 19px;
   font-weight: 800;
-  color: #e4e1e6;
+  color: var(--nx-text-strong);
 }
 
 .hero-sub {
   margin: 10px 0 0;
   font-size: 13.5px;
   line-height: 1.6;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .hero-art {
@@ -770,8 +758,8 @@ const formatTime = (time) => {
   align-items: flex-start;
   gap: 14px;
   padding: 18px 18px 16px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
   border-radius: 12px;
   box-shadow: none;
   transition: transform 0.2s ease, box-shadow 0.2s ease;
@@ -779,7 +767,7 @@ const formatTime = (time) => {
 
 .stat-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .stat-icon {
@@ -801,7 +789,7 @@ const formatTime = (time) => {
 
 .stat-label {
   font-size: 12.5px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .stat-value {
@@ -809,14 +797,14 @@ const formatTime = (time) => {
   font-size: 25px;
   font-weight: 800;
   line-height: 1.1;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .stat-unit {
   font-size: 15px;
   font-weight: 700;
   font-style: normal;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .stat-delta {
@@ -826,22 +814,25 @@ const formatTime = (time) => {
   margin-top: 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .stat-delta .el-icon {
   font-size: 12px;
 }
 
-.stat-delta.up { color: #4ade80; }
-.stat-delta.down { color: #f2b8b5; }
-.stat-delta.flat { color: #6f7274; }
+.stat-delta.up { color: var(--nx-text-primary); }
+.stat-delta.down { color: var(--nx-danger); }
+.stat-delta.flat { color: var(--nx-text-subtle); }
 
-/* Icon tones */
-.blue { background: rgba(96, 165, 250, 0.14); color: #7eb6fb; }
-.green { background: rgba(52, 211, 153, 0.14); color: #34d399; }
-.purple { background: rgba(167, 139, 250, 0.14); color: #b39bfb; }
-.orange { background: rgba(251, 146, 60, 0.14); color: #fb923c; }
+/* Monochrome icon tones */
+.blue,
+.green,
+.purple,
+.orange {
+  background: var(--nx-tint-2);
+  color: var(--nx-text-primary);
+}
 
 /* Bottom columns */
 .ov-columns {
@@ -852,8 +843,8 @@ const formatTime = (time) => {
 }
 
 .panel {
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
   border-radius: 12px;
   padding: 20px 22px;
   box-shadow: none;
@@ -870,7 +861,7 @@ const formatTime = (time) => {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .panel-link {
@@ -879,7 +870,7 @@ const formatTime = (time) => {
   gap: 2px;
   border: none;
   background: transparent;
-  color: #7eb6fb;
+  color: var(--nx-text-secondary);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -887,7 +878,7 @@ const formatTime = (time) => {
 }
 
 .panel-link:hover {
-  color: #a8cdfd;
+  color: var(--nx-text-strong);
 }
 
 /* Personal info rows */
@@ -903,7 +894,7 @@ const formatTime = (time) => {
   width: 100%;
   padding: 13px 8px;
   border: none;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.18);
+  border-bottom: 1px solid var(--nx-border-subtle);
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -913,7 +904,7 @@ const formatTime = (time) => {
 
 .pi-row:last-child { border-bottom: none; }
 .pi-row.static { cursor: default; }
-.pi-row:not(.static):hover { background: #222225; }
+.pi-row:not(.static):hover { background: var(--nx-surface-hover); }
 
 .pi-ic {
   width: 32px;
@@ -928,7 +919,7 @@ const formatTime = (time) => {
 
 .pi-label {
   font-size: 13px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   width: 76px;
   flex-shrink: 0;
 }
@@ -941,7 +932,7 @@ const formatTime = (time) => {
   gap: 6px;
   font-size: 13.5px;
   font-weight: 600;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -953,18 +944,18 @@ const formatTime = (time) => {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #6f7274;
+  background: var(--tg-offline);
   flex-shrink: 0;
 }
 
 .dot-online.on {
-  background: #4ade80;
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.16);
+  background: var(--tg-online);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
 
 .pi-arrow {
   font-size: 14px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   flex-shrink: 0;
 }
 
@@ -977,7 +968,7 @@ const formatTime = (time) => {
 .act-empty {
   padding: 18px 4px;
   font-size: 13px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .act-row {
@@ -985,7 +976,7 @@ const formatTime = (time) => {
   align-items: center;
   gap: 12px;
   padding: 11px 4px;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.18);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .act-row:last-child { border-bottom: none; }
@@ -994,7 +985,7 @@ const formatTime = (time) => {
   flex: 1;
   min-width: 0;
   font-size: 13.5px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1002,7 +993,7 @@ const formatTime = (time) => {
 
 .act-time {
   font-size: 12px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   flex-shrink: 0;
 }
 
@@ -1074,7 +1065,7 @@ const formatTime = (time) => {
     width: auto;
     padding: 8px 16px 12px;
     border-right: none;
-    border-bottom: 1px solid rgba(68, 71, 72, 0.25);
+    border-bottom: 1px solid var(--nx-border-subtle);
   }
 
   .aside-nav {

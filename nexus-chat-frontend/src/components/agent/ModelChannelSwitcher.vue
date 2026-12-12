@@ -138,11 +138,11 @@ watch(() => props.disabled, off => { if (off) open.value = false })
 .model-switcher { display: inline-flex; min-width: 0; }
 .mcs-trigger {
   display: flex; align-items: center; gap: 6px; min-width: 0;
-  font: 11px/1.4 'JetBrains Mono', ui-monospace, monospace; color: inherit;
-  background: #232326; border: 1px solid #323236; border-radius: 5px; padding: 3px 6px; cursor: pointer;
+  font: 11px/1.4 'JetBrains Mono', ui-monospace, monospace; color: var(--nx-text-primary);
+  background: var(--nx-surface); border: 1px solid var(--nx-border); border-radius: 5px; padding: 3px 6px; cursor: pointer;
 }
-.mcs-trigger:hover:not(:disabled), .mcs-trigger.is-open { border-color: #5a5a60; background: #2a2a2d; }
-.mcs-trigger:focus-visible { outline: 1px solid #ffffff; outline-offset: 1px; }
+.mcs-trigger:hover:not(:disabled), .mcs-trigger.is-open { border-color: var(--nx-border-hover); background: var(--nx-surface-hover); color: var(--nx-text-strong); }
+.mcs-trigger:focus-visible { outline: 1px solid var(--nx-primary); outline-offset: 1px; }
 .mcs-trigger:disabled { opacity: .5; cursor: not-allowed; }
 .mcs-trigger .material-symbols-outlined { font-size: 16px; }
 .mcs-trigger-text { max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -159,41 +159,41 @@ watch(() => props.disabled, off => { if (off) open.value = false })
   width: min(340px, calc(100vw - 16px)) !important;
   padding: 8px; border-radius: 8px; /* surface and border come from the Prism popper theme */
 }
-.mcs { display: grid; gap: 8px; color: #e4e4e7; font-family: 'Geist Sans', system-ui, sans-serif; }
+.mcs { display: grid; gap: 8px; color: var(--nx-text-primary); font-family: 'Geist Sans', system-ui, sans-serif; }
 .mcs-head { display: flex; align-items: center; gap: 4px; }
 .mcs-head .el-input { flex: 1; min-width: 0; }
 .mcs-head .el-button { flex: none; margin: 0; }
-.mcs-search-icon { font-size: 16px; color: #8e9192; }
+.mcs-search-icon { font-size: 16px; color: var(--nx-text-muted); }
 .mcs-scroll { margin: 0 -4px; }
 .mcs-group {
   display: flex; justify-content: space-between; padding: 6px 8px 4px;
-  font: 10px/1.4 'JetBrains Mono', ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; color: #8e9192;
+  font: 10px/1.4 'JetBrains Mono', ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--nx-text-muted);
 }
 .mcs-row {
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px;
   width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer;
 }
-.mcs-row.is-cursor:not(:disabled) { background: #2a2a2d; }
-.mcs-row.is-active { background: rgba(255, 255, 255, .08); }
-.mcs-row:focus-visible { outline: 1px solid #ffffff; outline-offset: -1px; }
+.mcs-row.is-cursor:not(:disabled) { background: var(--nx-surface-hover); }
+.mcs-row.is-active { background: var(--nx-tint-2); }
+.mcs-row:focus-visible { outline: 1px solid var(--nx-primary); outline-offset: -1px; }
 .mcs-row:disabled { cursor: not-allowed; opacity: .55; }
-.mcs-mark { font-size: 15px; color: #ffffff; }
+.mcs-mark { font-size: 15px; color: var(--nx-text-strong); }
 .mcs-main { display: grid; gap: 1px; min-width: 0; }
 .mcs-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 500; }
 .mcs-name-text, .mcs-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.mcs-tag { flex: none; padding: 0 5px; border: 1px solid #444748; border-radius: 4px; font-size: 10px; font-weight: 400; color: #c4c7c8; }
-.mcs-sub { font: 11px/1.5 'JetBrains Mono', ui-monospace, monospace; color: #8e9192; }
-.mcs-sub.is-issue { font-family: inherit; color: #c4c7c8; }
-.mcs-vendor { max-width: 96px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #8e9192; }
-.mcs-empty { margin: 0; padding: 18px 8px; text-align: center; font-size: 12px; color: #8e9192; }
-.mcs-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid #303034; }
-.mcs-count { font: 11px/1.4 'JetBrains Mono', ui-monospace, monospace; color: #8e9192; }
+.mcs-tag { flex: none; padding: 0 5px; border: 1px solid var(--nx-border); border-radius: 4px; font-size: 10px; font-weight: 400; color: var(--nx-text-secondary); }
+.mcs-sub { font: 11px/1.5 'JetBrains Mono', ui-monospace, monospace; color: var(--nx-text-muted); }
+.mcs-sub.is-issue { font-family: inherit; color: var(--nx-text-secondary); }
+.mcs-vendor { max-width: 96px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--nx-text-muted); }
+.mcs-empty { margin: 0; padding: 18px 8px; text-align: center; font-size: 12px; color: var(--nx-text-muted); }
+.mcs-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--nx-border); }
+.mcs-count { font: 11px/1.4 'JetBrains Mono', ui-monospace, monospace; color: var(--nx-text-muted); }
 .mcs-manage {
-  display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid #323236; border-radius: 5px;
-  background: transparent; color: #e4e4e7; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid var(--nx-border); border-radius: 5px;
+  background: transparent; color: var(--nx-text-primary); font-size: 12px; cursor: pointer;
 }
-.mcs-manage:hover { background: #2a2a2d; border-color: #5a5a60; }
-.mcs-manage:focus-visible { outline: 1px solid #ffffff; outline-offset: 1px; }
+.mcs-manage:hover { background: var(--nx-surface-hover); border-color: var(--nx-border-hover); color: var(--nx-text-strong); }
+.mcs-manage:focus-visible { outline: 1px solid var(--nx-primary); outline-offset: 1px; }
 .mcs-manage .material-symbols-outlined { font-size: 15px; }
 @media (pointer: coarse) { .mcs-row { min-height: 44px; } .mcs-manage { min-height: 36px; } }
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {

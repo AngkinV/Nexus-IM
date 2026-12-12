@@ -132,7 +132,18 @@
       </div>
     </template>
 
-    <!-- Prism c0: standby state — cybernetic eye + action triggers + status strip. -->
+    <!-- Only the chat homepage changes; directory standby and open conversations stay intact. -->
+    <HomeWelcome
+      v-else-if="activeView === 'chats'"
+      :model-value="props.welcomeDraft"
+      :busy="props.welcomeBusy"
+      :error="props.welcomeError"
+      @update:model-value="emit('update:welcomeDraft', $event)"
+      @submit="emit('submitAiPrompt', $event)"
+      @open-ai="emit('openAi')"
+    />
+
+    <!-- Existing standby is still used outside the chat homepage. -->
     <div v-else class="empty-state">
       <div class="grid-overlay"></div>
 
@@ -224,6 +235,7 @@ import offlineStore from '@/services/offlineStore'
 import MessageList from '@/components/chat/MessageList.vue'
 import MessageInput from '@/components/chat/MessageInput.vue'
 import ComputerEye from '@/components/standby/ComputerEye.vue'
+import HomeWelcome from '@/components/standby/HomeWelcome.vue'
 import AgentChatView from '@/components/agent/AgentChatView.vue'
 import ContactDetail from '@/components/contact/ContactDetail.vue'
 import GroupDetail from '@/components/chat/GroupDetail.vue'
@@ -232,6 +244,11 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
+const props = defineProps({
+  welcomeDraft: { type: String, default: '' },
+  welcomeBusy: Boolean,
+  welcomeError: { type: String, default: '' }
+})
 const chatStore = useChatStore()
 const messageStore = useMessageStore()
 const userStore = useUserStore()
@@ -390,7 +407,7 @@ async function startVideoCall() {
 }
 
 // Emit event to open new chat modal (will be handled by parent)
-const emit = defineEmits(['openNewChat'])
+const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi'])
 const openNewChat = () => {
   emit('openNewChat')
 }
@@ -715,7 +732,7 @@ const handleReactMessage = async (msg, emoji) => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #0e0e11;
+  background: var(--nx-bg-chat);
   position: relative;
   min-width: 0;
 }
@@ -726,7 +743,7 @@ const handleReactMessage = async (msg, emoji) => {
   inset: 0;
   pointer-events: none;
   opacity: 0.025;
-  background-image: radial-gradient(#ffffff 1px, transparent 1px);
+  background-image: radial-gradient(var(--nx-text-strong) 1px, transparent 1px);
   background-size: 24px 24px;
   z-index: 0;
 }
@@ -739,10 +756,10 @@ const handleReactMessage = async (msg, emoji) => {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  background: rgba(14, 14, 17, 0.8);
+  background: var(--nx-surface-header);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  border-bottom: 1px solid rgba(68, 71, 72, 0.2);
+  border-bottom: 1px solid var(--nx-border-subtle);
   z-index: 20;
   flex-shrink: 0;
 }
@@ -766,8 +783,8 @@ const handleReactMessage = async (msg, emoji) => {
   height: 36px;
   border-radius: 9999px;
   overflow: hidden;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-outline-soft);
 }
 
 .avatar-fallback {
@@ -776,8 +793,8 @@ const handleReactMessage = async (msg, emoji) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .chat-avatar {
@@ -793,12 +810,12 @@ const handleReactMessage = async (msg, emoji) => {
   width: 10px;
   height: 10px;
   border-radius: 9999px;
-  background: #8e9192;
-  box-shadow: 0 0 0 2px #0e0e11;
+  background: var(--tg-offline);
+  box-shadow: 0 0 0 2px var(--nx-bg-chat);
 }
 
 .status-dot.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .chat-meta {
@@ -821,7 +838,7 @@ const handleReactMessage = async (msg, emoji) => {
   line-height: 18px;
   font-weight: 600;
   letter-spacing: -0.025em;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -831,8 +848,8 @@ const handleReactMessage = async (msg, emoji) => {
   flex-shrink: 0;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #2a2a2d;
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   line-height: 16px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
@@ -848,12 +865,12 @@ const handleReactMessage = async (msg, emoji) => {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: #6f7274;
+  background: var(--nx-text-subtle);
   flex-shrink: 0;
 }
 
 .status-pip.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .chat-status {
@@ -861,7 +878,7 @@ const handleReactMessage = async (msg, emoji) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -887,9 +904,9 @@ const handleReactMessage = async (msg, emoji) => {
   align-items: center;
   justify-content: center;
   border: none;
-  background: #1b1b1e;
+  background: var(--nx-surface);
   border-radius: 4px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -899,8 +916,8 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .action-btn:hover:not(:disabled) {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .action-btn:disabled {
@@ -911,7 +928,7 @@ const handleReactMessage = async (msg, emoji) => {
 .action-divider {
   width: 1px;
   height: 16px;
-  background: rgba(68, 71, 72, 0.3);
+  background: var(--nx-outline-soft);
   margin: 0 4px;
 }
 
@@ -922,7 +939,7 @@ const handleReactMessage = async (msg, emoji) => {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 0;
-  background: #0e0e11;
+  background: var(--nx-bg-chat);
   position: relative;
   z-index: 1;
 }
@@ -936,12 +953,12 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .messages-container::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-border-strong);
   border-radius: 9999px;
 }
 
 .messages-container::-webkit-scrollbar-thumb:hover {
-  background: #8e9192;
+  background: var(--nx-text-muted);
 }
 
 .msg-state {
@@ -960,41 +977,41 @@ const handleReactMessage = async (msg, emoji) => {
 
 .msg-state-icon {
   font-size: 40px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .msg-state-icon--error {
-  color: #ffb4ab;
+  color: var(--nx-danger);
 }
 
 .msg-state-text {
   font-size: 12px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   margin: 0;
 }
 
 .msg-retry {
   margin-top: 4px;
   padding: 6px 16px;
-  border: 1px solid rgba(68, 71, 72, 0.6);
+  border: 1px solid var(--nx-outline-medium);
   border-radius: 4px;
-  background: #1b1b1e;
-  color: #e4e1e6;
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .msg-retry:hover {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .msg-spinner {
   width: 22px;
   height: 22px;
   border-radius: 9999px;
-  border: 2px solid #2a2a2d;
-  border-top-color: #ffffff;
+  border: 2px solid var(--nx-surface-hover);
+  border-top-color: var(--nx-primary);
   animation: spin 0.8s linear infinite;
 }
 
@@ -1006,7 +1023,7 @@ const handleReactMessage = async (msg, emoji) => {
 .input-area {
   flex-shrink: 0;
   padding: 0 16px 16px;
-  background: #0e0e11;
+  background: var(--nx-bg-chat);
   z-index: 20;
 }
 
@@ -1020,7 +1037,7 @@ const handleReactMessage = async (msg, emoji) => {
   align-items: center;
   justify-content: space-between;
   position: relative;
-  background: #0e0e11;
+  background: var(--nx-bg-chat);
   overflow: hidden;
   padding: 40px 24px;
 }
@@ -1040,7 +1057,7 @@ const handleReactMessage = async (msg, emoji) => {
   justify-content: space-between;
   gap: 16px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .standby-state {
@@ -1055,7 +1072,7 @@ const handleReactMessage = async (msg, emoji) => {
 
 .standby-state .material-symbols-outlined {
   font-size: 16px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .standby-telemetry {
@@ -1076,14 +1093,14 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .standby-telemetry .bright {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .standby-sep {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: rgba(196, 199, 200, 0.3);
+  background: var(--nx-outline-soft);
 }
 
 /* Centerpiece: my-auto max-w-xl */
@@ -1110,7 +1127,7 @@ const handleReactMessage = async (msg, emoji) => {
   position: absolute;
   inset: -16px;
   border-radius: 9999px;
-  background: rgba(27, 27, 30, 0.6);
+  background: var(--nx-floating-bg);
   filter: blur(24px);
   opacity: 0.5;
   transition: opacity 0.7s ease;
@@ -1147,8 +1164,8 @@ const handleReactMessage = async (msg, emoji) => {
   gap: 8px;
   padding: 4px 12px;
   border-radius: 9999px;
-  background: #1b1b1e;
-  color: #c4c7c8;
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -1161,7 +1178,7 @@ const handleReactMessage = async (msg, emoji) => {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: #ffffff;
+  background: var(--nx-primary);
   display: inline-block;
 }
 
@@ -1170,7 +1187,7 @@ const handleReactMessage = async (msg, emoji) => {
   line-height: 1.25;
   font-weight: 600;
   letter-spacing: -0.025em;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   margin: 0;
 }
 
@@ -1180,15 +1197,15 @@ const handleReactMessage = async (msg, emoji) => {
   line-height: 1.625;
   letter-spacing: -0.005em;
   font-weight: 400;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   margin: 0;
 }
 
 .standby-inline-kbd {
   padding: 2px 6px;
   border-radius: 4px;
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -1212,8 +1229,8 @@ const handleReactMessage = async (msg, emoji) => {
   padding: 10px 16px;
   border: none;
   border-radius: 8px;
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-raised);
+  color: var(--nx-text-strong);
   cursor: pointer;
   transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
@@ -1227,11 +1244,11 @@ const handleReactMessage = async (msg, emoji) => {
 
 .standby-btn .material-symbols-outlined {
   font-size: 18px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .standby-btn:hover {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .standby-btn:active {
@@ -1239,17 +1256,17 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .standby-btn.primary {
-  background: #ffffff;
-  color: #2f3131;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .standby-btn.primary .material-symbols-outlined {
-  color: #2f3131;
+  color: var(--nx-on-primary);
 }
 
 .standby-btn.primary:hover {
-  background: #e2e2e2;
+  background: var(--nx-primary-hover);
 }
 
 .standby-kbd {
@@ -1263,7 +1280,7 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .standby-kbd.dim {
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   opacity: 1;
 }
 
@@ -1282,7 +1299,7 @@ const handleReactMessage = async (msg, emoji) => {
 .standby-rule {
   height: 1px;
   width: 96px;
-  background: #353438;
+  background: var(--nx-border-strong);
 }
 
 .standby-meta {
@@ -1291,7 +1308,7 @@ const handleReactMessage = async (msg, emoji) => {
   justify-content: center;
   gap: 16px;
   flex-wrap: wrap;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -1311,7 +1328,7 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .standby-meta .bright {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 /* ── Mobile back button ─────────────────────────────────── */
@@ -1323,9 +1340,9 @@ const handleReactMessage = async (msg, emoji) => {
   align-items: center;
   justify-content: center;
   border: none;
-  background: #1b1b1e;
+  background: var(--nx-surface);
   border-radius: 4px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -1335,8 +1352,8 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .mobile-back-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {

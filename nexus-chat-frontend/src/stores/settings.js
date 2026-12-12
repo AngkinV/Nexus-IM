@@ -37,6 +37,7 @@ const bucketKey = (userId) => `${STORAGE_PREFIX}.${userId}`
 export const DEFAULT_SETTINGS = Object.freeze({
   notificationsEnabled: true,
   locale: 'zh', // UI language belongs to this account on this device
+  theme: 'dark', // 'dark' | 'light' | 'auto' — monochrome appearance per account on this device
   hourCycle: '24', // '24' | '12'
   glassIntensity: 100, // 0-100, drives --glass-blur-scale
   badgeEnabled: true, // dock / taskbar unread badge
@@ -70,6 +71,7 @@ const bounded = (value, min, max, fallback) => {
 const NORMALIZE = {
   notificationsEnabled: (v) => v !== false,
   locale: (v) => v === 'en' ? 'en' : 'zh',
+  theme: (v) => (v === 'light' || v === 'dark' || v === 'auto' ? v : 'dark'),
   hourCycle: (v) => (String(v) === '12' ? '12' : '24'),
   glassIntensity: (v) => bounded(v, 0, 100, 100),
   badgeEnabled: (v) => v !== false,
@@ -83,6 +85,24 @@ const NORMALIZE = {
   petMotion: (v) => (typeof v === 'string' ? v.slice(0, 120) : '')
 }
 const FIELDS = Object.keys(DEFAULT_SETTINGS)
+
+export function resolveThemeMode(mode, prefersLight = false) {
+  if (mode === 'light') return 'light'
+  if (mode === 'auto') return prefersLight ? 'light' : 'dark'
+  return 'dark'
+}
+
+export function applyDocumentTheme(resolved) {
+  if (typeof document === 'undefined' || !document.documentElement) return
+  const mode = resolved === 'light' ? 'light' : 'dark'
+  const root = document.documentElement
+  root.dataset.theme = mode
+  root.classList.toggle('dark', mode === 'dark')
+  root.classList.toggle('light', mode === 'light')
+  root.style.colorScheme = mode
+  const meta = document.querySelector?.('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', mode === 'light' ? '#f4f4f6' : '#131316')
+}
 
 export function sanitizeSettings(raw) {
   const out = { ...DEFAULT_SETTINGS }
@@ -232,9 +252,16 @@ export const useSettingsStore = defineStore('settings', () => {
     return run
   }
 
-  function scheduleLocalWrite(ctx = active) {
+  function scheduleLocalWrite(ctx = active, immediate = false) {
     if (!canApply(ctx) || ctx.owner == null || storageIssue.value === 'unreadable') return
-    if (ctx.localTimer !== null) clearTimeout(ctx.localTimer)
+    if (ctx.localTimer !== null) {
+      clearTimeout(ctx.localTimer)
+      ctx.localTimer = null
+    }
+    if (immediate) {
+      enqueueWrite(ctx, snapshotNow(ctx)).catch(() => {})
+      return
+    }
     ctx.localTimer = setTimeout(() => {
       ctx.localTimer = null
       if (canApply(ctx) && storageIssue.value !== 'unreadable') {
@@ -264,7 +291,7 @@ export const useSettingsStore = defineStore('settings', () => {
       if (ACCOUNT_FIELDS.includes(key)) ctx.dirty.add(key)
     }
     refreshPending()
-    scheduleLocalWrite(ctx)
+    scheduleLocalWrite(ctx, keys.includes('theme'))
     if (keys.some((key) => ACCOUNT_FIELDS.includes(key))) scheduleAccountPush(ctx)
   }
 
@@ -281,6 +308,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const field = (key) => computed({ get: () => state.value[key], set: (v) => setField(key, v) })
   const notificationsEnabled = field('notificationsEnabled')
   const locale = field('locale')
+  const theme = field('theme')
   const hourCycle = field('hourCycle')
   const glassIntensity = field('glassIntensity')
   const badgeEnabled = field('badgeEnabled')
@@ -292,6 +320,22 @@ export const useSettingsStore = defineStore('settings', () => {
   const petVisible = field('petVisible')
   const petMotion = field('petMotion')
   const encryptedStorage = computed(() => state.value.encryptedStorage === true)
+
+  const themeMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: light)')
+    : null
+  const systemPrefersLight = ref(themeMedia ? themeMedia.matches : false)
+  const onThemeMediaChange = (event) => { systemPrefersLight.value = event.matches }
+  themeMedia?.addEventListener?.('change', onThemeMediaChange)
+
+  const resolvedTheme = computed(() => resolveThemeMode(state.value.theme, systemPrefersLight.value))
+  function toggleTheme() {
+    setField('theme', resolvedTheme.value === 'light' ? 'dark' : 'light')
+  }
+
+  watch(resolvedTheme, (mode) => {
+    applyDocumentTheme(mode)
+  }, { immediate: true, flush: 'sync' })
 
   function resetToDefaults() {
     if (!ready.value || busy.value || !isCurrent(active)) throw new Error('settings are busy')
@@ -608,10 +652,20 @@ export const useSettingsStore = defineStore('settings', () => {
   const onOnline = () => { if (syncStatus.value === 'failed') void retrySync() }
   const onPageHide = () => {
     // localStorage is synchronous only for plain blobs. Flush it directly on
-    // close; encrypted writes are continuously coalesced during the session.
+    // close; when encrypted, clear any pending debounce timer and kick off
+    // best-effort async encryption (Web Crypto cannot complete synchronously
+    // during unload, so mid-encryption closes remain bounded by teardown).
     const ctx = active
-    if (canApply(ctx) && ctx.owner != null && !state.value.encryptedStorage && storageIssue.value !== 'unreadable') {
+    if (!canApply(ctx) || ctx.owner == null || storageIssue.value === 'unreadable') return
+    if (!state.value.encryptedStorage) {
+      if (ctx.localTimer !== null) { clearTimeout(ctx.localTimer); ctx.localTimer = null }
       try { storage()?.setItem(bucketKey(ctx.owner), JSON.stringify(snapshotNow(ctx))) } catch { localSaveFailed.value = true }
+      return
+    }
+    if (ctx.localTimer !== null) {
+      clearTimeout(ctx.localTimer)
+      ctx.localTimer = null
+      enqueueWrite(ctx, snapshotNow(ctx)).catch(() => {})
     }
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -629,6 +683,7 @@ export const useSettingsStore = defineStore('settings', () => {
       window.removeEventListener?.('online', onOnline)
       window.removeEventListener?.('pagehide', onPageHide)
     }
+    themeMedia?.removeEventListener?.('change', onThemeMediaChange)
   })
 
   function shouldNotify() { return ready.value && active?.owner != null && notificationsEnabled.value }
@@ -640,7 +695,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   return {
     ready, busy, storageIssue, localSaveFailed, syncStatus, pendingSync,
-    notificationsEnabled, locale, hourCycle, glassIntensity, badgeEnabled, zoomPercent,
+    notificationsEnabled, locale, theme, resolvedTheme, toggleTheme, hourCycle, glassIntensity, badgeEnabled, zoomPercent,
     suspendOnBlur, fpsCap, renderScale, soundEnabled, petVisible, petMotion,
     encryptedStorage, setEncryption, discardUnreadableStorage, resetToDefaults,
     switchUser, flushLocal, bindAccountApi, syncFromAccount, retrySync,

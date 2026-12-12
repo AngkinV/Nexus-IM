@@ -380,16 +380,16 @@ const addContactById = async () => {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12px;
 }
 
 .hint-icon {
   font-size: 15px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .loading-state {
@@ -398,13 +398,13 @@ const addContactById = async () => {
   align-items: center;
   gap: 10px;
   padding: 40px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12px;
 }
 
 .loading-icon {
   font-size: 26px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .search-results {
@@ -416,7 +416,7 @@ const addContactById = async () => {
 .results-title {
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -427,15 +427,15 @@ const addContactById = async () => {
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .user-result-card:hover {
-  background: #222225;
-  border-color: rgba(142, 145, 146, 0.4);
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-outline-medium);
 }
 
 .user-left {
@@ -451,8 +451,8 @@ const addContactById = async () => {
   height: 32px;
   flex-shrink: 0;
   border-radius: 9999px;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-outline-soft);
 }
 
 .avatar-frame--lg {
@@ -474,8 +474,8 @@ const addContactById = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   text-transform: uppercase;
@@ -491,18 +491,18 @@ const addContactById = async () => {
 .user-nickname {
   font-weight: 500;
   font-size: 13px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .user-username {
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .user-email {
   font-size: 11px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -524,8 +524,8 @@ const addContactById = async () => {
   width: 56px;
   height: 56px;
   border-radius: 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -534,25 +534,25 @@ const addContactById = async () => {
 
 .sad-icon {
   font-size: 24px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .no-results-text {
   font-size: 13px;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .no-results-hint {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .section-divider {
   display: flex;
   align-items: center;
   gap: 12px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
@@ -562,7 +562,7 @@ const addContactById = async () => {
   content: '';
   flex: 1;
   height: 1px;
-  background: rgba(68, 71, 72, 0.4);
+  background: var(--nx-border);
 }
 
 .quick-add-section {
@@ -572,13 +572,13 @@ const addContactById = async () => {
 }
 
 .direct-id-input :deep(.el-input-group__append) {
-  background: #ffffff;
-  border-color: #ffffff;
+  background: var(--nx-primary);
+  border-color: var(--nx-primary);
   box-shadow: none;
 }
 
 .direct-id-input :deep(.el-input-group__append .el-button) {
-  color: #2f3131;
+  color: var(--nx-on-primary);
   background: transparent;
   border: none;
 }
@@ -595,11 +595,11 @@ const addContactById = async () => {
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .section-title .el-icon {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 14px;
 }
 
@@ -616,8 +616,8 @@ const addContactById = async () => {
   align-items: center;
   gap: 8px;
   padding: 12px 10px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   border-radius: 8px;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -628,8 +628,8 @@ const addContactById = async () => {
 }
 
 .recommended-user:hover {
-  background: #222225;
-  border-color: rgba(142, 145, 146, 0.4);
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-outline-medium);
 }
 
 .recommended-user:hover .add-icon {
@@ -638,7 +638,7 @@ const addContactById = async () => {
 
 .recommended-name {
   font-size: 11px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   text-align: center;
   max-width: 80px;
   overflow: hidden;
@@ -653,8 +653,8 @@ const addContactById = async () => {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   display: flex;
   justify-content: center;
   align-items: center;

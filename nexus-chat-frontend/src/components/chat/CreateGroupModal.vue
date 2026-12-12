@@ -349,7 +349,7 @@ const createGroup = async () => {
   width: 100px;
   height: 100px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--nx-primary);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -362,7 +362,7 @@ const createGroup = async () => {
 
 .avatar-wrapper:hover {
   transform: scale(1.05) translateY(-2px);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 0 1px var(--nx-border-hover);
 }
 
 .avatar-wrapper:hover .avatar-hover-overlay {
@@ -373,7 +373,7 @@ const createGroup = async () => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: #2f3131;
+  color: var(--nx-on-primary);
   gap: 5px;
 }
 
@@ -397,18 +397,18 @@ const createGroup = async () => {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--nx-scrim);
   display: flex;
   justify-content: center;
   align-items: center;
-  color: #2f3131;
+  color: var(--nx-tooltip-fg);
   font-size: 24px;
   opacity: 0;
   transition: opacity 0.2s;
 }
 
 .group-settings {
-  background: #1f1f22;
+  background: var(--nx-surface-raised);
   border-radius: 12px;
   padding: 15px;
 }
@@ -423,13 +423,13 @@ const createGroup = async () => {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .setting-hint {
   margin-top: 8px;
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 /* Step 2 Styles */
@@ -444,7 +444,7 @@ const createGroup = async () => {
   flex-wrap: wrap;
   gap: 8px;
   padding: 10px;
-  background: #1f1f22;
+  background: var(--nx-surface-raised);
   border-radius: 12px;
   min-height: 50px;
 }
@@ -453,11 +453,11 @@ const createGroup = async () => {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--nx-tint-2);
   border-radius: 20px;
   padding: 4px 10px 4px 4px;
   font-size: 13px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .remove-icon {
@@ -469,22 +469,22 @@ const createGroup = async () => {
 }
 
 .remove-icon:hover {
-  background: rgba(0, 0, 0, 0.1);
+  background: var(--nx-tint-3);
 }
 
 .section-title {
   font-size: 13px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   margin-bottom: 10px;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .available-users {
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  border: 1px solid var(--nx-border);
   border-radius: 12px;
   padding: 15px;
-  background: #16161a;
+  background: var(--nx-surface-deep);
 }
 
 .user-item {
@@ -498,11 +498,11 @@ const createGroup = async () => {
 }
 
 .user-item:hover {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .user-item.selected {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--nx-tint-2);
 }
 
 .user-info {
@@ -514,18 +514,18 @@ const createGroup = async () => {
 .user-name {
   font-weight: 500;
   font-size: 14px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .user-username {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .check-box {
   width: 22px;
   height: 22px;
-  border: 1px solid rgba(68, 71, 72, 0.5);
+  border: 1px solid var(--nx-outline-medium);
   border-radius: 50%;
   display: flex;
   justify-content: center;
@@ -534,15 +534,15 @@ const createGroup = async () => {
 }
 
 .check-box.checked {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  border-color: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .member-count {
   text-align: center;
   font-size: 13px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .empty-contacts {
@@ -551,13 +551,13 @@ const createGroup = async () => {
   align-items: center;
   justify-content: center;
   padding: 40px 20px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   text-align: center;
 }
 
 .empty-contacts .empty-icon {
   font-size: 48px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   margin-bottom: 12px;
 }
 
@@ -565,12 +565,12 @@ const createGroup = async () => {
   margin: 0;
   font-size: 14px;
   font-weight: 500;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .empty-contacts span {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   margin-top: 4px;
 }
 
