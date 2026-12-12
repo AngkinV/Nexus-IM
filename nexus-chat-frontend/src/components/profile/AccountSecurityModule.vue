@@ -676,7 +676,7 @@ const changePassword = async () => {
   bottom: 6px;
   width: 3px;
   border-radius: 2px;
-  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+  background: var(--nx-primary);
 }
 
 .sec-title {
@@ -684,13 +684,13 @@ const changePassword = async () => {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: -0.4px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .sec-sub {
   margin: 6px 0 0;
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .sec-refresh {
@@ -700,17 +700,18 @@ const changePassword = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(68, 71, 72, 0.35);
+  border: 1px solid var(--nx-border);
   border-radius: 50%;
-  background: #1b1b1e;
-  color: #8e9192;
+  background: var(--nx-surface);
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .sec-refresh:hover {
-  color: #6ee7b7;
-  border-color: rgba(52, 211, 153, 0.42);
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
 }
 
 .sec-refresh.spinning .el-icon {
@@ -739,8 +740,8 @@ const changePassword = async () => {
 .panel {
   display: flex;
   flex-direction: column;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.25);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
   border-radius: 12px;
   padding: 20px 22px;
   box-shadow: none;
@@ -749,7 +750,7 @@ const changePassword = async () => {
 
 .panel:hover {
   transform: translateY(-2px);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .panel-head {
@@ -780,7 +781,7 @@ const changePassword = async () => {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .panel-link {
@@ -790,14 +791,14 @@ const changePassword = async () => {
   padding: 0;
   border: none;
   background: transparent;
-  color: #6ee7b7;
+  color: var(--nx-text-secondary);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.panel-link:hover { color: #a7f3d0; }
+.panel-link:hover { color: var(--nx-text-strong); }
 
 .panel-link.foot {
   margin-top: auto;
@@ -805,25 +806,28 @@ const changePassword = async () => {
   align-self: flex-start;
 }
 
-/* Primary action buttons inside the security panels take the tab's green. */
+/* Primary action buttons inside the security panels follow global monochrome tokens. */
 .panel :deep(.el-button--primary) {
-  --el-button-bg-color: #15803d;
-  --el-button-border-color: #15803d;
-  --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #166534;
-  --el-button-hover-border-color: #166534;
-  --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #14532d;
-  --el-button-active-border-color: #14532d;
-  --el-button-active-text-color: #ffffff;
+  --el-button-bg-color: var(--nx-primary);
+  --el-button-border-color: var(--nx-primary);
+  --el-button-text-color: var(--nx-on-primary);
+  --el-button-hover-bg-color: var(--nx-primary-hover);
+  --el-button-hover-border-color: var(--nx-primary-hover);
+  --el-button-hover-text-color: var(--nx-on-primary);
+  --el-button-active-bg-color: var(--nx-primary-active);
+  --el-button-active-border-color: var(--nx-primary-active);
+  --el-button-active-text-color: var(--nx-on-primary);
 }
 
-/* ===== Icon tones ===== */
-.blue { background: rgba(96, 165, 250, 0.14); color: #7eb6fb; }
-.green { background: rgba(52, 211, 153, 0.14); color: #34d399; }
-.purple { background: rgba(167, 139, 250, 0.14); color: #b39bfb; }
-.orange { background: rgba(251, 146, 60, 0.14); color: #fb923c; }
-.teal { background: rgba(45, 212, 191, 0.14); color: #2dd4bf; }
+/* ===== Monochrome icon tones ===== */
+.blue,
+.green,
+.purple,
+.orange,
+.teal {
+  background: var(--nx-tint-2);
+  color: var(--nx-text-primary);
+}
 
 /* ===== Device count ===== */
 .dm-stat {
@@ -837,12 +841,12 @@ const changePassword = async () => {
   font-size: 38px;
   font-weight: 800;
   line-height: 1;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .dm-count-label {
   font-size: 13px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 /* ===== Generic rows ===== */
@@ -854,7 +858,7 @@ const changePassword = async () => {
 .empty-row {
   padding: 16px 2px;
   font-size: 13px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .row {
@@ -862,7 +866,7 @@ const changePassword = async () => {
   align-items: center;
   gap: 12px;
   padding: 11px 0;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.18);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .row:last-child { border-bottom: none; }
@@ -889,28 +893,28 @@ const changePassword = async () => {
 .row-name {
   font-size: 13.5px;
   font-weight: 600;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.row-name.muted { color: #8e9192; }
+.row-name.muted { color: var(--nx-text-muted); }
 
 .row-sub {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.row-sub.ok { color: #4ade80; }
-.row-sub.fail { color: #f2b8b5; }
+.row-sub.ok { color: var(--tg-online); }
+.row-sub.fail { color: var(--nx-danger); }
 
 .row-time {
   font-size: 12px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   flex-shrink: 0;
 }
 
@@ -918,8 +922,8 @@ const changePassword = async () => {
   flex-shrink: 0;
   padding: 2px 9px;
   border-radius: 999px;
-  background: rgba(52, 211, 153, 0.14);
-  color: #6ee7b7;
+  background: var(--nx-tint-2);
+  color: var(--nx-text-primary);
   font-size: 10.5px;
   font-weight: 700;
 }
@@ -928,14 +932,14 @@ const changePassword = async () => {
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.row-action:hover { color: #f2b8b5; }
+.row-action:hover { color: var(--nx-danger); }
 
 /* ===== Password gauge ===== */
 .gauge-wrap {
@@ -959,13 +963,13 @@ const changePassword = async () => {
 
 .gauge-score {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .gauge-hint {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 /* ===== Two-step ===== */
@@ -975,13 +979,13 @@ const changePassword = async () => {
   gap: 12px;
   padding: 12px;
   border-radius: 12px;
-  background: rgba(52, 211, 153, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.16);
+  background: var(--nx-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--nx-border-strong);
   margin-bottom: 12px;
 }
 
 .ts-status.off {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--nx-tint-1);
   box-shadow: none;
 }
 
@@ -993,14 +997,14 @@ const changePassword = async () => {
   align-items: center;
   justify-content: center;
   border-radius: 10px;
-  background: linear-gradient(135deg, #34d399 0%, #059669 100%);
-  color: #06251b;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   font-size: 20px;
 }
 
 .ts-badge.off {
-  background: #6f7274;
-  color: #131316;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-muted);
 }
 
 .ts-status-text {
@@ -1012,16 +1016,16 @@ const changePassword = async () => {
 .ts-state {
   font-size: 15px;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ts-state.off {
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .ts-desc {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .ts-action-row {
@@ -1034,7 +1038,7 @@ const changePassword = async () => {
 
 .ts-toggle-label {
   font-size: 13px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-weight: 600;
 }
 
@@ -1043,7 +1047,7 @@ const changePassword = async () => {
   margin: 0 0 14px;
   font-size: 13px;
   line-height: 1.6;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .tfa-secret {
@@ -1052,13 +1056,14 @@ const changePassword = async () => {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: #16161a;
+  background: var(--nx-surface-deep);
+  border: 1px solid var(--nx-border);
   margin-bottom: 14px;
 }
 
 .tfa-secret-label {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
@@ -1069,7 +1074,7 @@ const changePassword = async () => {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 1px;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   word-break: break-all;
 }
 
@@ -1077,13 +1082,13 @@ const changePassword = async () => {
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
 }
 
-.tfa-copy:hover { color: #6ee7b7; }
+.tfa-copy:hover { color: var(--nx-text-strong); }
 
 .tfa-code-input :deep(.el-input__inner) {
   letter-spacing: 6px;
@@ -1101,13 +1106,14 @@ const changePassword = async () => {
 .tfa-backup-code {
   padding: 8px 10px;
   border-radius: 8px;
-  background: #16161a;
+  background: var(--nx-surface-deep);
+  border: 1px solid var(--nx-border);
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 1px;
   text-align: center;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 /* ===== Login activity status ===== */
@@ -1122,8 +1128,8 @@ const changePassword = async () => {
   font-size: 14px;
 }
 
-.status-dot-ic.success { background: rgba(74, 222, 128, 0.14); color: #4ade80; }
-.status-dot-ic.failed { background: rgba(242, 184, 181, 0.12); color: #f2b8b5; }
+.status-dot-ic.success { background: rgba(34, 197, 94, 0.14); color: var(--tg-online); }
+.status-dot-ic.failed { background: var(--nx-danger-bg); color: var(--nx-danger); }
 
 /* ===== Recommendations ===== */
 .rec-ic {
@@ -1136,21 +1142,21 @@ const changePassword = async () => {
   font-size: 18px;
 }
 
-.rec-ic.done { color: #4ade80; }
-.rec-ic.todo { color: #8e9192; }
+.rec-ic.done { color: var(--tg-online); }
+.rec-ic.todo { color: var(--nx-text-muted); }
 
 .rec-action {
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #6ee7b7;
+  color: var(--nx-text-secondary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
-.rec-action:hover { color: #a7f3d0; }
+.rec-action:hover { color: var(--nx-text-strong); }
 
 /* ===== Change-password dialog strength meter ===== */
 .strength-meter {
@@ -1170,9 +1176,9 @@ const changePassword = async () => {
   flex-shrink: 0;
 }
 
-.strength-value.weak { color: #f2b8b5; }
-.strength-value.medium { color: #fb923c; }
-.strength-value.strong { color: #4ade80; }
+.strength-value.weak { color: var(--nx-danger); }
+.strength-value.medium { color: #d97706; }
+.strength-value.strong { color: var(--tg-online); }
 
 /* ===== Responsive ===== */
 @media (max-width: 1080px) {
@@ -1186,22 +1192,20 @@ const changePassword = async () => {
 </style>
 
 <style>
-/* Dialogs are teleported to <body>, so their footer buttons sit outside this
-   component's scope. Key the rule on the dialog's own class instead, and
-   restate the whole --el-button-* set so the global white primary palette
-   (prism.css) does not win. */
+/* Dialogs are teleported to <body>; align security-dialog primary actions with
+   the unified monochrome --nx-* primary / on-primary token pair. */
 .security-dialog .el-button--primary {
-  --el-button-bg-color: #15803d;
-  --el-button-border-color: #15803d;
-  --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #166534;
-  --el-button-hover-border-color: #166534;
-  --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #14532d;
-  --el-button-active-border-color: #14532d;
-  --el-button-active-text-color: #ffffff;
-  --el-button-disabled-bg-color: #353438;
-  --el-button-disabled-border-color: #353438;
-  --el-button-disabled-text-color: #6f7274;
+  --el-button-bg-color: var(--nx-primary);
+  --el-button-border-color: var(--nx-primary);
+  --el-button-text-color: var(--nx-on-primary);
+  --el-button-hover-bg-color: var(--nx-primary-hover);
+  --el-button-hover-border-color: var(--nx-primary-hover);
+  --el-button-hover-text-color: var(--nx-on-primary);
+  --el-button-active-bg-color: var(--nx-primary-active);
+  --el-button-active-border-color: var(--nx-primary-active);
+  --el-button-active-text-color: var(--nx-on-primary);
+  --el-button-disabled-bg-color: var(--nx-primary-disabled-bg);
+  --el-button-disabled-border-color: var(--nx-primary-disabled-bg);
+  --el-button-disabled-text-color: var(--nx-primary-disabled-fg);
 }
 </style>

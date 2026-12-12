@@ -94,6 +94,19 @@
         <span class="material-symbols-outlined text-[18px]">tune</span>
       </button>
 
+      <button
+        class="theme-toggle-btn w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
+        type="button"
+        :disabled="themeToggleDisabled"
+        :aria-busy="themeToggleDisabled"
+        :title="themeToggleLabel"
+        :aria-label="themeToggleLabel"
+        :aria-pressed="settings.resolvedTheme === 'light'"
+        @click="settings.toggleTheme()"
+      >
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ settings.resolvedTheme === 'light' ? 'dark_mode' : 'light_mode' }}</span>
+      </button>
+
       <el-button
         v-if="isMobile"
         text
@@ -150,6 +163,7 @@ import { computed, inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
 import { useChatStore } from '@/stores/chat'
+import { useSettingsStore } from '@/stores/settings'
 
 const { t } = useI18n()
 
@@ -157,6 +171,13 @@ const emit = defineEmits(['open-command'])
 
 const userStore = useUserStore()
 const chatStore = useChatStore()
+const settings = useSettingsStore()
+
+const themeToggleDisabled = computed(() => !settings.ready || settings.busy)
+const themeToggleLabel = computed(() => {
+  if (themeToggleDisabled.value) return t('topBar.themeBusy')
+  return settings.resolvedTheme === 'light' ? t('topBar.switchToDark') : t('topBar.switchToLight')
+})
 
 const activeView = inject('activeView', ref('chats'))
 const topBarSearch = inject('topBarSearch', ref(''))
@@ -241,17 +262,17 @@ const status = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: none;
+  border: 1px solid var(--nx-border-subtle);
   border-radius: 4px;
-  background: #1b1b1e;
-  color: #c4c7c8;
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .quick-expand-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 /* Same duration and curve as the rail's width, so the breadcrumb slides as
@@ -292,9 +313,9 @@ const status = computed(() => {
   margin-left: 8px;
   padding: 2px 8px;
   border-radius: 9999px;
-  background: rgba(42, 42, 45, 0.5);
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-outline-soft);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   line-height: 16px;
@@ -310,9 +331,9 @@ const status = computed(() => {
   padding: 4px 10px;
   margin-right: 6px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  background: #1b1b1e;
-  color: #c4c7c8;
+  border: 1px solid var(--nx-outline-soft);
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -322,8 +343,8 @@ const status = computed(() => {
 }
 
 .cinematic-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .cinematic-btn:active {
@@ -347,19 +368,29 @@ const status = computed(() => {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .window-ctrl-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .window-ctrl-btn.close:hover {
-  background: #b3261e;
+  background: var(--nx-danger-solid);
   color: #ffffff;
+}
+
+.theme-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.theme-toggle-btn:disabled:hover {
+  background: transparent;
+  color: rgb(var(--prism-on-surface-variant));
 }
 
 .top-profile.el-button.is-text {

@@ -171,6 +171,54 @@
           </div>
 
           <div class="card-grid cols-2">
+            <!-- 外观主题 -->
+            <div class="card" :class="{ filtered: !matches('theme') }">
+              <div class="card-head">
+                <div class="card-heading">
+                  <span class="material-symbols-outlined">{{ settings.resolvedTheme === 'light' ? 'light_mode' : 'dark_mode' }}</span>
+                  <div>
+                    <h3>{{ t('settings.theme') }}</h3>
+                    <p>{{ t('settings.themeDesc') }}</p>
+                  </div>
+                </div>
+              </div>
+              <div class="card-body">
+                <div class="segmented three" :aria-busy="themeControlsDisabled">
+                  <button
+                    type="button"
+                    :disabled="themeControlsDisabled"
+                    :title="themeControlsDisabled ? t('topBar.themeBusy') : undefined"
+                    :class="{ on: settings.theme === 'light' }"
+                    :aria-pressed="settings.theme === 'light'"
+                    @click="settings.theme = 'light'"
+                  >
+                    {{ t('settings.themeLight') }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="themeControlsDisabled"
+                    :title="themeControlsDisabled ? t('topBar.themeBusy') : undefined"
+                    :class="{ on: settings.theme === 'dark' }"
+                    :aria-pressed="settings.theme === 'dark'"
+                    @click="settings.theme = 'dark'"
+                  >
+                    {{ t('settings.themeDark') }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="themeControlsDisabled"
+                    :title="themeControlsDisabled ? t('topBar.themeBusy') : undefined"
+                    :class="{ on: settings.theme === 'auto' }"
+                    :aria-pressed="settings.theme === 'auto'"
+                    @click="settings.theme = 'auto'"
+                  >
+                    {{ t('settings.themeAuto') }}
+                  </button>
+                </div>
+                <p class="preview">{{ t(themeControlsDisabled ? 'topBar.themeBusy' : settings.resolvedTheme === 'light' ? 'settings.themePreviewLight' : 'settings.themePreviewDark') }}</p>
+              </div>
+            </div>
+
             <!-- 语言 -->
             <div class="card" :class="{ filtered: !matches('language') }">
               <div class="card-head">
@@ -808,6 +856,7 @@ const userStore = useUserStore()
 const chatStore = useChatStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
+const themeControlsDisabled = computed(() => !settings.ready || settings.busy)
 
 const isElectron = computed(() => typeof window !== 'undefined' && !!window.electronAPI)
 const isMac = computed(() => (typeof window !== 'undefined' && window.electronAPI?.platform) === 'darwin')
@@ -911,6 +960,7 @@ const onScroll = () => {
  * current language) plus a few aliases, and belongs to one section.
  */
 const CARDS = {
+  theme: { section: 'general', text: ['settings.theme', 'settings.themeDesc', 'settings.themeLight', 'settings.themeDark', 'settings.themeAuto'], alias: ['theme', 'appearance', 'light', 'dark', 'auto', 'monochrome', '主题', '外观', '浅色', '深色', '黑白', '系统'] },
   language: { section: 'general', text: ['settings.language', 'settings.languageDesc'], alias: ['language', '语言', 'locale'] },
   hourCycle: { section: 'general', text: ['settings.hourCycle', 'settings.hourCycleDesc'], alias: ['time', '时间', 'hour', '12', '24'] },
   glass: { section: 'general', text: ['settings.glassIntensity', 'settings.glassIntensityDesc'], alias: ['glass', 'blur', '毛玻璃', '模糊'] },
@@ -1361,8 +1411,8 @@ onBeforeUnmount(() => {
   min-height: 0;
   height: 100%;
   width: 100%;
-  background: #131316;
-  color: #e4e1e6;
+  background: var(--nx-bg);
+  color: var(--nx-text-primary);
   font-family: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   overflow: hidden;
 }
@@ -1375,11 +1425,11 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  background: rgba(13, 13, 17, 0.65);
+  background: var(--nx-surface-header);
   backdrop-filter: blur(calc(28px * var(--glass-blur-scale, 1))) saturate(180%);
   -webkit-backdrop-filter: blur(calc(28px * var(--glass-blur-scale, 1))) saturate(180%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--nx-border-subtle);
+  box-shadow: var(--nx-inset-highlight);
   -webkit-app-region: drag;
   user-select: none;
   z-index: 30;
@@ -1391,8 +1441,6 @@ onBeforeUnmount(() => {
   -webkit-app-region: no-drag;
 }
 
-/* On macOS the spacer must start at the window edge so the traffic lights sit
-   exactly where the system puts them. */
 .settings-header:has(.traffic-spacer) {
   padding-left: 0;
 }
@@ -1405,15 +1453,11 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-/* Reserved for the macOS traffic lights, which float over this frameless
-   window. The trailing hairline matches the reference design's divider. */
 .traffic-spacer {
-  /* Measured against the live window: the third light ends at x=65, so 72px puts
-     the hairline a few pixels past it instead of floating in dead space. */
   width: 72px;
   height: 100%;
   flex-shrink: 0;
-  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  border-right: 1px solid var(--nx-border-subtle);
 }
 
 .back-pill {
@@ -1425,17 +1469,17 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  color: #c4c7c8;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+  color: var(--nx-text-secondary);
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-border-subtle);
+  box-shadow: var(--nx-inset-highlight);
   cursor: pointer;
   transition: color 0.15s, background 0.15s;
 }
 
 .back-pill:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-3);
 }
 
 .back-pill .material-symbols-outlined {
@@ -1447,23 +1491,23 @@ onBeforeUnmount(() => {
   font-size: 9px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: rgba(196, 199, 200, 0.8);
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-muted);
 }
 
 .brand-mark {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 10px;
   font-weight: 700;
-  color: #fff;
+  color: var(--nx-text-strong);
   flex-shrink: 0;
 }
 
@@ -1473,18 +1517,18 @@ onBeforeUnmount(() => {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #fff;
+  color: var(--nx-text-strong);
 }
 
 .crumb-sep {
-  color: rgba(255, 255, 255, 0.2);
+  color: var(--nx-text-subtle);
   font-size: 12px;
 }
 
 .crumb-current {
   font-size: 12px;
   font-weight: 500;
-  color: #fff;
+  color: var(--nx-text-strong);
 }
 
 .version-chip {
@@ -1492,9 +1536,9 @@ onBeforeUnmount(() => {
   font-size: 10px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: rgba(196, 199, 200, 0.7);
+  background: var(--nx-tint-1);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-muted);
 }
 
 .header-search {
@@ -1518,7 +1562,7 @@ onBeforeUnmount(() => {
   border-radius: var(--field-radius);
   font-size: 11.5px;
   color: var(--field-text);
-  caret-color: #ffffff;
+  caret-color: var(--field-caret);
   background: var(--field-bg);
   box-shadow: 0 0 0 1px var(--field-ring) inset;
   outline: none;
@@ -1546,8 +1590,6 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-/* Always reachable escape hatch: at 200% zoom the card that owns the slider
-   may be off-screen, so the header carries a one-click reset. */
 .zoom-chip {
   display: inline-flex;
   align-items: center;
@@ -1557,15 +1599,15 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10.5px;
-  color: #fafafa;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-border);
   cursor: pointer;
   transition: background 0.15s;
 }
 
 .zoom-chip:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--nx-tint-3);
 }
 
 .zoom-chip .material-symbols-outlined {
@@ -1581,15 +1623,16 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 500;
-  color: #c4c7c8;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--nx-text-secondary);
+  background: var(--nx-tint-1);
+  border: 1px solid var(--nx-border-subtle);
   cursor: pointer;
-  transition: color 0.15s;
+  transition: color 0.15s, background 0.15s;
 }
 
 .reset-pill:hover {
-  color: #fff;
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-2);
 }
 
 .reset-pill .material-symbols-outlined {
@@ -1610,8 +1653,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  background: #0e0e11;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nx-bg-rail);
+  border-right: 1px solid var(--nx-border-subtle);
 }
 
 .rail-nav {
@@ -1626,7 +1669,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: rgba(196, 199, 200, 0.45);
+  color: var(--nx-text-subtle);
 }
 
 .rail-item {
@@ -1640,7 +1683,7 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1648,14 +1691,14 @@ onBeforeUnmount(() => {
 }
 
 .rail-item:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-1);
 }
 
 .rail-item.active {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-2);
+  border-color: var(--nx-border-subtle);
 }
 
 .rail-item .material-symbols-outlined {
@@ -1676,24 +1719,23 @@ onBeforeUnmount(() => {
   font-size: 9px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.8);
+  background: var(--nx-tint-2);
+  color: var(--nx-text-secondary);
 }
 
 .rail-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
+  background: var(--nx-primary);
   flex-shrink: 0;
 }
 
 /* ── Rail footer ──────────────────────────────────────────── */
 .rail-footer {
   padding: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(14, 14, 17, 0.4);
+  border-top: 1px solid var(--nx-border-subtle);
+  background: var(--nx-bg-rail);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1702,8 +1744,8 @@ onBeforeUnmount(() => {
 .gpu-block {
   padding: 8px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--nx-surface-soft);
+  border: 1px solid var(--nx-border-subtle);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1721,7 +1763,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: rgba(196, 199, 200, 0.8);
+  color: var(--nx-text-secondary);
 }
 
 .gpu-label .material-symbols-outlined {
@@ -1729,7 +1771,7 @@ onBeforeUnmount(() => {
 }
 
 .gpu-value {
-  color: #fff;
+  color: var(--nx-text-strong);
   font-weight: 500;
 }
 
@@ -1737,13 +1779,13 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--nx-tint-2);
   overflow: hidden;
 }
 
 .gpu-bar-fill {
   height: 100%;
-  background: #fff;
+  background: var(--nx-primary);
   transition: width 0.3s ease;
 }
 
@@ -1752,17 +1794,17 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9px;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
   padding-top: 2px;
 }
 
 .gpu-state {
   font-weight: 500;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
 }
 
 .gpu-state.on {
-  color: #34d399;
+  color: var(--nx-text-strong);
 }
 
 .logout-btn {
@@ -1775,17 +1817,17 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #fca5a5;
-  background: rgba(220, 38, 38, 0.1);
-  border: 1px solid rgba(248, 113, 113, 0.2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--nx-danger);
+  background: var(--nx-danger-bg);
+  border: 1px solid var(--nx-danger-border);
+  box-shadow: var(--nx-inset-highlight);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 
 .logout-btn:hover {
-  background: rgba(220, 38, 38, 0.16);
-  color: #fecaca;
+  background: var(--nx-danger-bg-hover);
+  color: var(--nx-danger-strong);
 }
 
 .logout-btn .material-symbols-outlined {
@@ -1798,7 +1840,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow-y: auto;
   padding: 24px;
-  background: #131316;
+  background: var(--nx-bg);
   scroll-behavior: smooth;
 }
 
@@ -1810,7 +1852,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid var(--nx-border-subtle);
   padding-bottom: 6px;
   margin-bottom: 10px;
 }
@@ -1823,13 +1865,13 @@ onBeforeUnmount(() => {
 
 .section-title .material-symbols-outlined {
   font-size: 16px;
-  color: #fff;
+  color: var(--nx-text-strong);
 }
 
 .section-title h2 {
   font-size: 13px;
   font-weight: 600;
-  color: #fff;
+  color: var(--nx-text-strong);
   letter-spacing: -0.01em;
   margin: 0;
 }
@@ -1838,7 +1880,7 @@ onBeforeUnmount(() => {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   letter-spacing: 0.04em;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
 }
 
 .no-results {
@@ -1849,7 +1891,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 64px 16px;
   text-align: center;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
 }
 
 .no-results .material-symbols-outlined {
@@ -1885,9 +1927,9 @@ onBeforeUnmount(() => {
 .card {
   border-radius: 12px;
   padding: 12px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--nx-surface-soft);
+  border: 1px solid var(--nx-border-subtle);
+  box-shadow: var(--nx-inset-highlight);
   transition: border-color 0.15s;
   display: flex;
   flex-direction: column;
@@ -1896,11 +1938,9 @@ onBeforeUnmount(() => {
 }
 
 .card:hover {
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: var(--nx-border-hover);
 }
 
-/* Filtered out by the search: gone, not merely dimmed — a dimmed control can
-   still be reached with Tab and operated from the keyboard. */
 .card.filtered {
   display: none;
 }
@@ -1913,9 +1953,9 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
-  color: #a9a7ad;
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-tint-1);
+  color: var(--nx-text-muted);
   font-size: 11px;
   white-space: nowrap;
   -webkit-app-region: no-drag;
@@ -1930,13 +1970,13 @@ onBeforeUnmount(() => {
 }
 
 .sync-chip.warn {
-  color: #e4e1e6;
-  border-color: rgba(255, 255, 255, 0.32);
+  color: var(--nx-text-primary);
+  border-color: var(--nx-border-hover);
   cursor: pointer;
 }
 
 .sync-chip.warn:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--nx-tint-2);
 }
 
 .window-controls {
@@ -1955,19 +1995,19 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #a9a7ad;
+  color: var(--nx-text-muted);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .window-controls button:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #e4e1e6;
+  background: var(--nx-tint-2);
+  color: var(--nx-text-primary);
 }
 
 .window-controls button.close:hover {
-  background: #e4e1e6;
-  color: #131316;
+  background: var(--nx-danger-solid);
+  color: #ffffff;
 }
 
 .window-controls .material-symbols-outlined {
@@ -1980,9 +2020,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 10px 20px;
-  background: #1f1f22;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-  color: #e4e1e6;
+  background: var(--nx-surface-raised);
+  border-bottom: 1px solid var(--nx-border);
+  color: var(--nx-text-primary);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -2002,7 +2042,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   font-size: 12px;
-  color: #a9a7ad;
+  color: var(--nx-text-muted);
 }
 
 .slider:disabled {
@@ -2026,7 +2066,7 @@ onBeforeUnmount(() => {
 
 .card-heading > .material-symbols-outlined {
   font-size: 16px;
-  color: #fff;
+  color: var(--nx-text-strong);
   margin-top: 1px;
   flex-shrink: 0;
 }
@@ -2038,14 +2078,14 @@ onBeforeUnmount(() => {
   gap: 6px;
   font-size: 12.5px;
   font-weight: 500;
-  color: #fafafa;
+  color: var(--nx-text-primary);
   margin: 0 0 2px;
 }
 
 .card-heading p {
   font-size: 10.5px;
   line-height: 1.5;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
   margin: 0;
 }
 
@@ -2054,8 +2094,8 @@ onBeforeUnmount(() => {
   font-size: 9px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.75);
+  background: var(--nx-tint-2);
+  color: var(--nx-text-secondary);
   font-weight: 400;
 }
 
@@ -2071,7 +2111,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--nx-border-subtle);
   margin-top: auto;
 }
 
@@ -2079,8 +2119,8 @@ onBeforeUnmount(() => {
 .mini-card {
   border-radius: 8px;
   padding: 8px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: var(--nx-surface-soft);
+  border: 1px solid var(--nx-border-subtle);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -2088,19 +2128,19 @@ onBeforeUnmount(() => {
 
 .mini-label {
   font-size: 10px;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
 }
 
 .mini-value {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 13px;
   font-weight: 500;
-  color: #fff;
+  color: var(--nx-text-strong);
 }
 
 .mini-note {
   font-size: 9.5px;
-  color: rgba(196, 199, 200, 0.55);
+  color: var(--nx-text-subtle);
   line-height: 1.4;
 }
 
@@ -2136,15 +2176,15 @@ onBeforeUnmount(() => {
 }
 
 .native-select option {
-  background: #1b1b1e;
-  color: #fafafa;
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
 }
 
 .select-caret {
   position: absolute;
   right: 8px;
   font-size: 15px;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
   pointer-events: none;
 }
 
@@ -2153,8 +2193,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   padding: 2px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--nx-tint-1);
+  border: 1px solid var(--nx-border-subtle);
   gap: 2px;
 }
 
@@ -2165,7 +2205,7 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -2174,8 +2214,13 @@ onBeforeUnmount(() => {
 }
 
 .segmented button.on {
-  background: #fafafa;
-  color: #09090b;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary-strong);
+}
+
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .segmented.three button {
@@ -2191,7 +2236,7 @@ onBeforeUnmount(() => {
 .preview {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
   margin: 0;
 }
 
@@ -2207,7 +2252,7 @@ onBeforeUnmount(() => {
   height: 4px;
   -webkit-appearance: none;
   appearance: none;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--nx-tint-3);
   border-radius: 999px;
   outline: none;
   cursor: pointer;
@@ -2219,17 +2264,17 @@ onBeforeUnmount(() => {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fafafa;
+  background: var(--nx-primary);
   border: none;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fafafa;
+  background: var(--nx-primary);
   border: none;
   cursor: pointer;
 }
@@ -2237,13 +2282,13 @@ onBeforeUnmount(() => {
 .cache-size {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
 }
 
 .slider-value {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
-  color: #fafafa;
+  color: var(--nx-text-primary);
   min-width: 38px;
   text-align: right;
 }
@@ -2255,8 +2300,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   padding: 2px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--nx-border);
+  background: var(--nx-toggle-track);
   cursor: pointer;
   transition: background 0.2s, border-color 0.2s;
   display: flex;
@@ -2264,8 +2309,8 @@ onBeforeUnmount(() => {
 }
 
 .toggle.on {
-  background: #fafafa;
-  border-color: #fafafa;
+  background: var(--nx-toggle-track-on);
+  border-color: var(--nx-toggle-track-on);
 }
 
 .toggle:disabled {
@@ -2282,7 +2327,7 @@ onBeforeUnmount(() => {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #6f7274;
+  background: var(--nx-toggle-knob);
   transition: transform 0.2s, background 0.2s;
   display: block;
 }
@@ -2293,7 +2338,7 @@ onBeforeUnmount(() => {
 }
 
 .toggle.on .toggle-knob {
-  background: #09090b;
+  background: var(--nx-toggle-knob-on);
   transform: translateX(20px);
 }
 
@@ -2311,17 +2356,17 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   font-size: 10.5px;
   font-weight: 500;
-  color: #a1a1aa;
+  color: var(--nx-text-secondary);
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--nx-border);
   cursor: pointer;
   transition: color 0.15s, background 0.15s, border-color 0.15s;
 }
 
 .ghost-btn:hover:not(:disabled) {
-  color: #fafafa;
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-1);
+  border-color: var(--nx-border-hover);
 }
 
 .ghost-btn:disabled {
@@ -2339,19 +2384,20 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #09090b;
-  background: #fafafa;
+  color: var(--nx-on-primary-strong);
+  background: var(--nx-primary);
   border: none;
   cursor: pointer;
-  transition: opacity 0.15s;
+  transition: opacity 0.15s, background 0.15s;
 }
 
 .primary-btn:hover:not(:disabled) {
-  opacity: 0.9;
+  background: var(--nx-primary-hover);
 }
 
 .primary-btn:disabled {
-  opacity: 0.5;
+  background: var(--nx-primary-disabled-bg);
+  color: var(--nx-primary-disabled-fg);
   cursor: default;
 }
 
@@ -2359,7 +2405,7 @@ onBeforeUnmount(() => {
 .inline-panel {
   margin-top: 8px;
   padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--nx-border-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2381,13 +2427,13 @@ onBeforeUnmount(() => {
 .privacy-info h4 {
   font-size: 11.5px;
   font-weight: 500;
-  color: #fafafa;
+  color: var(--nx-text-primary);
   margin: 0 0 2px;
 }
 
 .privacy-info p {
   font-size: 10px;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
   margin: 0;
   line-height: 1.45;
 }
@@ -2410,7 +2456,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   padding: 3px 0;
 }
 
@@ -2419,21 +2465,21 @@ onBeforeUnmount(() => {
   font-size: 10px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #fafafa;
+  background: var(--nx-tint-2);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-primary);
 }
 
 .value-note {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 14px;
   font-weight: 500;
-  color: #fafafa;
+  color: var(--nx-text-strong);
 }
 
 .update-note {
   font-size: 10.5px;
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
   padding-top: 4px;
 }
 

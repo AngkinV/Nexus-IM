@@ -98,14 +98,14 @@
     <!-- Bottom: user pod -->
     <div class="rail-foot no-drag border-t border-outline-variant/20 flex items-center bg-surface-container-lowest shrink-0 overflow-hidden">
       <div class="rail-user relative shrink-0" @click="collapsed && goToProfile()">
-        <div class="w-8 h-8 rounded-full bg-white flex items-center justify-center ring-1 ring-white/20 overflow-hidden">
+        <div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center ring-1 ring-outline-variant/30 overflow-hidden">
           <img
             v-if="userStore.currentUser?.avatar"
             class="w-full h-full object-cover"
             :src="userStore.currentUser.avatar"
             alt=""
           />
-          <span v-else class="material-symbols-outlined text-zinc-950 text-[17px]">person</span>
+          <span v-else class="material-symbols-outlined text-on-primary text-[17px]">person</span>
         </div>
         <span class="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-surface-container-lowest"></span>
         <div class="dock-tip">{{ displayName }}</div>
@@ -376,7 +376,7 @@ const goToProfile = () => router.push('/profile')
 }
 
 .rail-logo {
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.12);
+  box-shadow: var(--nx-shadow-sm);
   transition: transform 0.15s ease;
 }
 
@@ -428,15 +428,15 @@ const goToProfile = () => router.push('/profile')
   width: 24px;
   height: 24px;
   border-radius: 9999px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.5);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-outline-medium);
+  color: var(--nx-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   z-index: 50;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--nx-floating-shadow);
   transition: transform 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -446,8 +446,8 @@ const goToProfile = () => router.push('/profile')
 }
 
 .rail-notch:hover {
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.4);
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
   transform: scale(1.1);
 }
 
@@ -462,19 +462,13 @@ const goToProfile = () => router.push('/profile')
 
 /* Expanded: a plain list pinned to the top (its transparent 1px border is
    already there, so the dock outline can fade in without shifting anything).
-   Collapsed: a 44px glass capsule centred in the rail.
-   Its resting place (`top`, the centring `transform`, vertical padding) is NOT
-   transitioned: those snap, and glide() animates `translate` on the compositor
-   to cover the distance. Do not add them back to the transition list — a
-   main-thread `top` running beside a compositor `transform` is exactly what
-   made the nav stutter. Horizontal morphing stays in layout as before. */
+   Collapsed: a 44px glass capsule centred in the rail. */
 .rail-list {
   position: absolute;
   top: 11px;
   left: 3px;
   width: calc(var(--rail-expanded) - 1px - 6px);
   max-height: calc(100% - 22px);
-  /* 36px = the section label's 32px slot (it is absolutely placed) + 4px. */
   padding: 36px 0 0;
   display: flex;
   flex-direction: column;
@@ -483,8 +477,8 @@ const goToProfile = () => router.push('/profile')
   scrollbar-width: none;
   border: 1px solid transparent;
   border-radius: 9px;
-  background-color: rgba(27, 27, 30, 0);
-  box-shadow: 0 4px 20px 0 rgba(0, 0, 0, 0), 0 0 0 1px rgba(255, 255, 255, 0) inset;
+  background-color: transparent;
+  box-shadow: none;
   transform: translateY(0);
   will-change: translate;
   transition:
@@ -508,19 +502,16 @@ const goToProfile = () => router.push('/profile')
   width: 44px;
   max-height: none;
   padding: 8px 3px;
-  /* The lens scales items past the capsule, so it must not clip. */
   overflow: visible;
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: var(--nx-floating-border);
   border-radius: 16px;
-  background-color: rgba(27, 27, 30, 0.5);
-  box-shadow: 0 4px 20px 0 rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07) inset;
+  background-color: var(--nx-floating-bg);
+  box-shadow: var(--nx-floating-shadow), var(--nx-inset-highlight);
   backdrop-filter: blur(calc(24px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(24px * var(--glass-blur-scale, 1)));
   transform: translateY(-50%);
 }
 
-/* Out of flow, so showing or hiding it never moves the items: it just fades
-   in the slot the list's top padding keeps for it. */
 .rail-section {
   position: absolute;
   top: 4px;
@@ -544,8 +535,6 @@ const goToProfile = () => router.push('/profile')
   transition: opacity 110ms ease, visibility 0s linear 110ms;
 }
 
-/* One element per destination. Expanded: icon + label row. Collapsed: 36px
-   dock button with the icon centred (8px padding + 1px border each side). */
 .rail-item {
   position: relative;
   display: flex;
@@ -555,7 +544,7 @@ const goToProfile = () => router.push('/profile')
   padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: 8px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 13px;
   line-height: 18px;
   letter-spacing: 0.01em;
@@ -580,22 +569,22 @@ const goToProfile = () => router.push('/profile')
 }
 
 .rail-item:hover {
-  color: #ffffff;
-  background-color: #1b1b1e;
+  color: var(--nx-text-strong);
+  background-color: var(--nx-surface);
 }
 
 .rail-item.is-active {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-weight: 500;
-  background-color: rgba(42, 42, 45, 0.6);
-  border-color: rgba(68, 71, 72, 0.2);
+  background-color: var(--nx-surface-hover);
+  border-color: var(--nx-outline-faint);
 }
 
 .nav-rail.is-collapsed .rail-item {
   gap: 0;
   padding: 8px;
   border-radius: 12px;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--nx-text-muted);
   will-change: translate, transform;
   transition:
     gap var(--rail-dur) var(--rail-ease),
@@ -613,16 +602,16 @@ const goToProfile = () => router.push('/profile')
 }
 
 .nav-rail.is-collapsed .rail-item:hover {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.1);
+  color: var(--nx-text-strong);
+  background-color: var(--nx-tint-2);
 }
 
 .nav-rail.is-collapsed .rail-item.is-active,
 .nav-rail.is-collapsed .rail-item.is-active:hover {
-  color: #09090b;
-  background-color: #ffffff;
+  color: var(--nx-on-primary-strong);
+  background-color: var(--nx-primary);
   border-color: transparent;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .rail-item-label {
@@ -641,8 +630,6 @@ const goToProfile = () => router.push('/profile')
   transition: opacity 110ms ease;
 }
 
-/* Trailing badge / chip. Its box collapses to nothing so the dock button ends
-   up exactly icon-sized, and its height limit settles the row at 36px. */
 .rail-item-tail {
   display: flex;
   align-items: center;
@@ -673,8 +660,8 @@ const goToProfile = () => router.push('/profile')
   height: 6px;
   border-radius: 9999px;
   /* Monochrome only: this is an unread marker, not a status colour. */
-  background: #ffffff;
-  box-shadow: 0 0 0 2px #09090b;
+  background: var(--nx-primary);
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
   opacity: 0;
   transform: scale(0.4);
   pointer-events: none;
@@ -734,18 +721,18 @@ const goToProfile = () => router.push('/profile')
   transform: translateY(-50%) translateX(4px);
   padding: 4px 10px;
   border-radius: 6px;
-  background: rgba(53, 52, 56, 0.95);
+  background: var(--nx-tooltip-bg);
   backdrop-filter: blur(calc(8px * var(--glass-blur-scale, 1)));
-  color: #ffffff;
+  color: var(--nx-tooltip-fg);
   font-size: 12px;
   line-height: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--nx-floating-border);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease, transform 0.15s ease;
   z-index: 60;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--nx-floating-shadow);
 }
 
 .nav-rail.is-collapsed .rail-user:hover .dock-tip {
@@ -761,10 +748,10 @@ const goToProfile = () => router.push('/profile')
     height: auto;
     min-height: 60px;
     padding: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
+    border: 1px solid var(--nx-floating-border);
     border-radius: 34px;
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03)), rgba(24, 24, 28, 0.62);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    background: var(--nx-floating-bg);
+    box-shadow: var(--nx-floating-shadow), var(--nx-inset-highlight);
     -webkit-backdrop-filter: blur(18px) saturate(120%);
     backdrop-filter: blur(18px) saturate(120%);
     transition: none;
@@ -848,10 +835,10 @@ const goToProfile = () => router.push('/profile')
 
   .nav-rail .rail-item.is-active,
   .nav-rail.is-collapsed .rail-item.is-active {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #f4f4f5;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    background: var(--nx-tint-3);
+    border-color: var(--nx-floating-border);
+    color: var(--nx-text-strong);
+    box-shadow: var(--nx-inset-highlight);
   }
   .nav-rail .rail-item.is-active > .material-symbols-outlined,
   .nav-rail.is-collapsed .rail-item.is-active > .material-symbols-outlined,
@@ -867,13 +854,13 @@ const goToProfile = () => router.push('/profile')
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
-    .nav-rail, .nav-rail.is-collapsed { background: rgba(24, 24, 28, 0.96); }
+    .nav-rail, .nav-rail.is-collapsed { background: var(--nx-floating-bg-solid); }
   }
 }
 
 @media (prefers-reduced-transparency: reduce) and (max-width: 768px), (prefers-reduced-transparency: reduce) and (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .nav-rail, .nav-rail.is-collapsed {
-    background: rgba(24, 24, 28, 0.96);
+    background: var(--nx-floating-bg-solid);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

@@ -232,11 +232,11 @@ const handleClose = () => {
 }
 
 .contact-item:hover {
-  background: #222225;
+  background: var(--nx-surface-hover);
 }
 
 .contact-item.selected {
-  background: #2a2a2d;
+  background: var(--nx-surface-active);
 }
 
 .contact-avatar {
@@ -249,8 +249,8 @@ const handleClose = () => {
   width: 32px;
   height: 32px;
   border-radius: 9999px;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-outline-soft);
 }
 
 .avatar-img {
@@ -267,8 +267,8 @@ const handleClose = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   text-transform: uppercase;
@@ -281,12 +281,12 @@ const handleClose = () => {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #6f7274;
-  border: 2px solid #131316;
+  background: var(--tg-offline);
+  border: 2px solid var(--nx-surface);
 }
 
 .online-dot.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .contact-info {
@@ -300,7 +300,7 @@ const handleClose = () => {
 .contact-name {
   font-size: 13px;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -309,17 +309,17 @@ const handleClose = () => {
 .contact-username {
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .check-box .material-symbols-outlined {
   font-size: 18px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   transition: color 0.15s ease;
 }
 
 .check-box .material-symbols-outlined.is-on {
-  color: #ffffff;
+  color: var(--nx-primary);
 }
 
 .empty-state {
@@ -328,13 +328,13 @@ const handleClose = () => {
   align-items: center;
   justify-content: center;
   padding: 36px 20px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .empty-state .material-symbols-outlined {
   font-size: 32px;
   margin-bottom: 10px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
 }
 
 .empty-state p {
@@ -345,12 +345,12 @@ const handleClose = () => {
 .selected-count {
   margin-top: 10px;
   padding: 7px 10px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-raised);
+  border: 1px solid var(--nx-border);
   border-radius: 6px;
   font-size: 11px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   text-align: center;
 }
 
@@ -369,7 +369,7 @@ const handleClose = () => {
 }
 
 .contacts-list::-webkit-scrollbar-thumb {
-  background: rgba(142, 145, 146, 0.25);
+  background: var(--nx-outline-faint);
   border-radius: 20px;
 }
 </style>

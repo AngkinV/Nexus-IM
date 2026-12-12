@@ -311,8 +311,8 @@ async function removeMemory(memory) {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: #0e0e11;
-  border-left: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-bg-rail);
+  border-left: 1px solid var(--nx-border);
 }
 
 .dossier-head {
@@ -320,7 +320,7 @@ async function removeMemory(memory) {
   align-items: center;
   gap: 10px;
   padding: 14px 14px 12px;
-  border-bottom: 1px solid rgba(68, 71, 72, 0.2);
+  border-bottom: 1px solid var(--nx-border-subtle);
   flex-shrink: 0;
 }
 
@@ -330,12 +330,12 @@ async function removeMemory(memory) {
   border-radius: 9999px;
   overflow: hidden;
   flex-shrink: 0;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-outline-soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .dossier-avatar img {
@@ -351,7 +351,7 @@ async function removeMemory(memory) {
 }
 
 .dossier-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-size: 13px;
   font-weight: 500;
   overflow: hidden;
@@ -361,7 +361,7 @@ async function removeMemory(memory) {
 
 .dossier-sub {
   margin-top: 2px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -377,14 +377,14 @@ async function removeMemory(memory) {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .dossier-close:hover {
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .dossier-close .material-symbols-outlined {
@@ -406,7 +406,7 @@ async function removeMemory(memory) {
 }
 
 .dossier-scroll::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-border-strong);
   border-radius: 9999px;
 }
 
@@ -421,8 +421,8 @@ async function removeMemory(memory) {
 .session-row {
   padding: 8px 10px;
   border-radius: 8px;
-  background: #131316;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
 }
 
 .session-row-head {
@@ -433,13 +433,13 @@ async function removeMemory(memory) {
 }
 
 .session-scene {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12px;
   font-weight: 500;
 }
 
 .session-when {
-  color: rgba(142, 145, 146, 0.7);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   flex-shrink: 0;
@@ -447,7 +447,7 @@ async function removeMemory(memory) {
 
 .session-line {
   margin: 4px 0 0;
-  color: rgba(196, 199, 200, 0.85);
+  color: var(--nx-text-secondary);
   font-size: 11.5px;
   line-height: 1.55;
 }
@@ -455,8 +455,8 @@ async function removeMemory(memory) {
 .session-summary {
   margin: 4px 0 0;
   padding-left: 8px;
-  border-left: 1px solid rgba(68, 71, 72, 0.5);
-  color: rgba(142, 145, 146, 0.8);
+  border-left: 1px solid var(--nx-outline-medium);
+  color: var(--nx-text-muted);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -466,7 +466,7 @@ async function removeMemory(memory) {
   align-items: center;
   gap: 6px;
   margin-bottom: 10px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -476,9 +476,9 @@ async function removeMemory(memory) {
   margin-left: auto;
   padding: 0 6px;
   border-radius: 4px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-secondary);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   letter-spacing: 0;
 }
@@ -493,12 +493,12 @@ async function removeMemory(memory) {
   display: flex;
   justify-content: space-between;
   margin-bottom: 5px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 12px;
 }
 
 .growth-value {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 11px;
 }
@@ -506,14 +506,14 @@ async function removeMemory(memory) {
 .growth-track {
   height: 3px;
   border-radius: 9999px;
-  background: #1f1f22;
+  background: var(--nx-surface-hover);
   overflow: hidden;
 }
 
 .growth-fill {
   height: 100%;
   border-radius: 9999px;
-  background: #ffffff;
+  background: var(--nx-primary);
   transition: width 0.3s ease;
 }
 
@@ -544,16 +544,16 @@ async function removeMemory(memory) {
   height: 30px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #1b1b1e;
-  color: #ffffff;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface);
+  color: var(--nx-text-strong);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 
 .dossier-btn:hover:not(:disabled) {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .dossier-btn:disabled {
@@ -564,7 +564,7 @@ async function removeMemory(memory) {
 .card-label {
   display: block;
   margin: 8px 0 4px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11px;
 }
 
@@ -590,12 +590,12 @@ async function removeMemory(memory) {
 .memory-card {
   padding: 10px;
   border-radius: 8px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
 }
 
 .memory-content {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
@@ -609,16 +609,16 @@ async function removeMemory(memory) {
 }
 
 .memory-type {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11px;
 }
 
 .memory-chip {
   padding: 1px 6px;
   border-radius: 4px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-secondary);
   font-size: 10px;
 }
 
@@ -637,13 +637,13 @@ async function removeMemory(memory) {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
 }
 
 .memory-act:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .memory-act .material-symbols-outlined {
@@ -653,7 +653,7 @@ async function removeMemory(memory) {
 .dossier-empty {
   margin: 0;
   padding: 10px 0;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
 }
 </style>

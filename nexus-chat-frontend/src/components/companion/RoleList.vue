@@ -732,8 +732,8 @@ async function adopt(role) {
 .role-list-spinner {
   width: 12px;
   height: 12px;
-  border: 1.5px solid rgba(142, 145, 146, 0.35);
-  border-top-color: #ffffff;
+  border: 1.5px solid var(--nx-border);
+  border-top-color: var(--nx-primary);
   border-radius: 9999px;
   animation: role-list-spin 0.8s linear infinite;
 }
@@ -747,7 +747,7 @@ async function adopt(role) {
    also returns focus. */
 .role-search-clear:focus-visible,
 .role-search-reset:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.5);
+  outline: 2px solid var(--nx-primary);
   outline-offset: -2px;
 }
 
@@ -773,7 +773,7 @@ async function adopt(role) {
 }
 
 .role-row-main:focus-visible::after {
-  outline: 2px solid rgba(255, 255, 255, 0.5);
+  outline: 2px solid var(--nx-primary);
   outline-offset: -2px;
 }
 
@@ -790,10 +790,10 @@ async function adopt(role) {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border: 1px solid rgba(68, 71, 72, 0.35);
+  border: 1px solid var(--nx-border);
   border-radius: 4px;
   background: transparent;
-  color: rgba(142, 145, 146, 0.7);
+  color: var(--nx-text-muted);
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.15s, color 0.15s, border-color 0.15s;
@@ -805,8 +805,8 @@ async function adopt(role) {
 }
 
 .role-adopt-btn:hover {
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.5);
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
 }
 
 /* Invite picker rows: same quiet treatment as the seat rows above, so the
@@ -887,12 +887,12 @@ async function adopt(role) {
 }
 
 .role-scroll::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-border-strong);
   border-radius: 9999px;
 }
 
 .role-scroll::-webkit-scrollbar-thumb:hover {
-  background: #8e9192;
+  background: var(--nx-text-muted);
 }
 
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {

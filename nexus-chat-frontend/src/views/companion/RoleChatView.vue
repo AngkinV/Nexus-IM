@@ -1141,7 +1141,7 @@ function stop() {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #131316;
+  background: var(--nx-bg);
 }
 
 .role-chat-head {
@@ -1151,9 +1151,9 @@ function stop() {
   align-items: center;
   gap: 10px;
   padding: 0 16px;
-  background: rgba(14, 14, 17, 0.8);
+  background: var(--nx-surface-header);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  border-bottom: 1px solid rgba(68, 71, 72, 0.3);
+  border-bottom: 1px solid var(--nx-border-subtle);
 }
 
 .role-chat-back {
@@ -1165,14 +1165,14 @@ function stop() {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .role-chat-back:hover {
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .role-chat-avatar {
@@ -1181,12 +1181,12 @@ function stop() {
   border-radius: 9999px;
   overflow: hidden;
   flex-shrink: 0;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .role-chat-avatar img {
@@ -1201,7 +1201,7 @@ function stop() {
 }
 
 .role-chat-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-size: 12px;
   font-weight: 500;
   overflow: hidden;
@@ -1211,7 +1211,7 @@ function stop() {
 
 .role-chat-sub {
   margin-top: 1px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1231,10 +1231,10 @@ function stop() {
   padding: 0;
   overflow: hidden;
   flex-shrink: 0;
-  border: 0 solid rgba(142, 145, 146, 0.42);
+  border: 0 solid var(--nx-border-hover);
   border-radius: 9999px;
-  background: rgba(42, 42, 45, 0.92);
-  color: #e4e1e6;
+  background: var(--nx-floating-bg-solid);
+  color: var(--nx-text-primary);
   font-family: inherit;
   white-space: nowrap;
   opacity: 0;
@@ -1261,12 +1261,12 @@ function stop() {
 }
 
 .role-mini-badge.is-visible:hover {
-  border-color: rgba(255, 255, 255, 0.68);
-  background: #353438;
+  border-color: var(--nx-primary);
+  background: var(--nx-surface-hover);
 }
 
 .role-mini-badge:focus-visible {
-  outline: 1px solid #ffffff;
+  outline: 1px solid var(--nx-primary);
   outline-offset: 2px;
 }
 
@@ -1276,9 +1276,9 @@ function stop() {
   width: 26px;
   height: 26px;
   flex: 0 0 26px;
-  border: 1px solid rgba(196, 199, 200, 0.35);
+  border: 1px solid var(--nx-border);
   border-radius: 9999px;
-  background: #0e0e11;
+  background: var(--nx-bg-rail);
 }
 
 .role-mini-canvas {
@@ -1301,7 +1301,7 @@ function stop() {
 .role-mini-radar {
   position: absolute;
   inset: -3px;
-  border: 1px dashed rgba(196, 199, 200, 0.34);
+  border: 1px dashed var(--nx-outline-soft);
   border-radius: inherit;
   animation: role-mini-radar-spin 8s linear infinite;
 }
@@ -1327,14 +1327,14 @@ function stop() {
 }
 
 .role-mini-value {
-  color: #a1a1aa;
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9.5px;
   font-weight: 400;
 }
 
 .role-mini-expand {
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 14px;
 }
 
@@ -1361,9 +1361,9 @@ function stop() {
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #1b1b1e;
-  color: #c4c7c8;
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
   font-family: inherit;
   font-size: 12px;
   white-space: nowrap;
@@ -1374,9 +1374,9 @@ function stop() {
 
 .role-chat-tool:hover:not(:disabled),
 .role-chat-tool.is-active {
-  background: #2a2a2d;
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border-hover);
+  color: var(--nx-text-strong);
 }
 
 .role-chat-tool:disabled {
@@ -1385,7 +1385,7 @@ function stop() {
 }
 
 .role-chat-tool:focus-visible {
-  outline: 1px solid #ffffff;
+  outline: 1px solid var(--nx-primary);
   outline-offset: 2px;
 }
 
@@ -1399,9 +1399,9 @@ function stop() {
   padding: 6px 16px;
   font-size: 12px;
   line-height: 1.5;
-  color: #8e9192;
-  background: rgba(14, 14, 17, 0.8);
-  border-bottom: 1px solid rgba(68, 71, 72, 0.3);
+  color: var(--nx-text-muted);
+  background: var(--nx-surface-header);
+  border-bottom: 1px solid var(--nx-border-subtle);
   overflow-wrap: anywhere;
 }
 
@@ -1425,9 +1425,9 @@ function stop() {
   height: 32px;
   padding: 0 8px;
   border-radius: 8px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #1b1b1e;
-  color: #ffffff;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
   font-family: inherit;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
@@ -1435,13 +1435,13 @@ function stop() {
 }
 
 .role-model-capsule:hover {
-  border-color: rgba(255, 255, 255, 0.6);
-  background: #1f1f22;
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
 }
 
 .role-model-icon {
   font-size: 16px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   flex-shrink: 0;
   transition: transform 0.2s;
 }
@@ -1465,7 +1465,7 @@ function stop() {
   white-space: nowrap;
   font-size: 11px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .role-model-sub {
@@ -1475,17 +1475,17 @@ function stop() {
   white-space: nowrap;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9px;
-  color: rgba(142, 145, 146, 0.85);
+  color: var(--nx-text-muted);
 }
 
 .role-model-chevron {
   font-size: 15px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
 .role-model-capsule:hover .role-model-chevron {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 @media (max-width: 1100px) {
@@ -1508,9 +1508,9 @@ function stop() {
   height: 28px;
   padding: 0 10px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  background: #1b1b1e;
-  color: #c4c7c8;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface);
+  color: var(--nx-text-secondary);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -1518,9 +1518,9 @@ function stop() {
 }
 
 .role-chat-switch:hover {
-  background: #2a2a2d;
-  border-color: #444748;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border-hover);
+  color: var(--nx-text-strong);
 }
 
 .role-chat-switch .material-symbols-outlined {
@@ -1542,14 +1542,14 @@ function stop() {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
 }
 
 .role-chat-icon:hover,
 .role-chat-icon.is-on {
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .role-chat-icon .material-symbols-outlined {
@@ -1933,7 +1933,7 @@ function stop() {
 }
 
 .role-scene-text {
-  color: rgba(142, 145, 146, 0.75);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10.5px;
   letter-spacing: 0.08em;
@@ -1957,7 +1957,7 @@ function stop() {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: rgba(196, 199, 200, 0.75);
+  color: var(--nx-text-secondary);
   font-family: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -1965,18 +1965,18 @@ function stop() {
 }
 
 .role-scene-btn:hover {
-  background: #1f1f22;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .role-scene-btn .material-symbols-outlined {
   font-size: 14px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .role-scene-caret {
   font-size: 13px !important;
-  color: rgba(142, 145, 146, 0.8) !important;
+  color: var(--nx-text-muted) !important;
 }
 
 /* Closing the evening. Quiet, not a red "delete" button: ending a visit is a
@@ -1987,10 +1987,10 @@ function stop() {
   gap: 4px;
   margin-left: auto;
   padding: 2px 8px;
-  border: 1px solid rgba(68, 71, 72, 0.35);
+  border: 1px solid var(--nx-border);
   border-radius: 4px;
   background: transparent;
-  color: rgba(142, 145, 146, 0.85);
+  color: var(--nx-text-muted);
   font-family: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -1998,8 +1998,8 @@ function stop() {
 }
 
 .role-close-btn:hover:not(:disabled) {
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.5);
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
 }
 
 .role-close-btn:disabled {
@@ -2018,8 +2018,9 @@ function stop() {
   padding: 6px;
   margin-bottom: 6px;
   border-radius: 10px;
-  background: rgba(14, 14, 17, 0.95);
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  background: var(--nx-popover-bg);
+  border: 1px solid var(--nx-border);
+  box-shadow: var(--nx-shadow-md);
 }
 
 .role-scene-option {
@@ -2037,23 +2038,23 @@ function stop() {
 }
 
 .role-scene-option:hover {
-  background: #1f1f22;
+  background: var(--nx-surface-hover);
 }
 
 .role-scene-option.is-active {
-  background: #1f1f22;
-  border-color: rgba(255, 255, 255, 0.35);
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-hover);
 }
 
 .role-scene-option > .material-symbols-outlined {
   font-size: 16px;
-  color: rgba(196, 199, 200, 0.8);
+  color: var(--nx-text-secondary);
   margin-top: 1px;
   flex-shrink: 0;
 }
 
 .role-scene-option.is-active > .material-symbols-outlined {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .role-scene-option-text {
@@ -2065,24 +2066,24 @@ function stop() {
 }
 
 .role-scene-option-name {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 12.5px;
   font-weight: 500;
 }
 
 .role-scene-option.is-active .role-scene-option-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .role-scene-option-desc {
-  color: rgba(142, 145, 146, 0.75);
+  color: var(--nx-text-muted);
   font-size: 11px;
   line-height: 1.45;
 }
 
 .role-scene-check {
   font-size: 15px !important;
-  color: #ffffff !important;
+  color: var(--nx-text-strong) !important;
   flex-shrink: 0;
   margin-top: 1px;
 }
@@ -2105,15 +2106,15 @@ function stop() {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: rgba(142, 145, 146, 0.85);
+  color: var(--nx-text-muted);
   font-size: 12.5px;
 }
 
 .role-loading-spinner {
   width: 13px;
   height: 13px;
-  border: 1.5px solid rgba(142, 145, 146, 0.3);
-  border-top-color: #ffffff;
+  border: 1.5px solid var(--nx-border);
+  border-top-color: var(--nx-primary);
   border-radius: 9999px;
   animation: role-loading-spin 0.8s linear infinite;
 }
@@ -2124,7 +2125,7 @@ function stop() {
 
 .role-chat-empty {
   margin: auto;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 12px;
   text-align: center;
 }
@@ -2146,7 +2147,7 @@ function stop() {
   align-items: center;
   gap: 6px;
   padding: 0 4px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 11px;
 }
@@ -2154,22 +2155,22 @@ function stop() {
 .role-gain {
   padding: 0 6px;
   border-radius: 4px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #e4e1e6;
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-primary);
 }
 
 .role-typing {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12px;
 }
 
 .role-typing .material-symbols-outlined {
   font-size: 15px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   animation: role-spin 0.9s linear infinite;
 }
 
@@ -2188,20 +2189,20 @@ function stop() {
 .role-bubble {
   padding: 9px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  border: 1px solid var(--nx-border);
 }
 
 .is-user .role-bubble {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .is-role .role-bubble {
-  background: rgba(14, 14, 17, 0.9);
+  background: var(--nx-surface);
 }
 
 .role-text {
   margin: 0;
-  color: #ffffff;
+  color: var(--nx-text-primary);
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -2210,7 +2211,7 @@ function stop() {
 
 /* What she does, as opposed to what she says. */
 .role-narr {
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-style: italic;
 }
 
@@ -2219,12 +2220,12 @@ function stop() {
 }
 
 .role-model-error {
-  color: #ffb4ab;
+  color: var(--nx-danger);
   overflow-wrap: anywhere;
 }
 
 .role-msg.is-failed .role-bubble {
-  border-color: rgba(142, 145, 146, 0.7);
+  border-color: var(--nx-border-hover);
   border-style: dashed;
   opacity: 0.72;
 }
@@ -2232,8 +2233,8 @@ function stop() {
 .role-mood {
   padding: 0 6px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #c4c7c8;
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-secondary);
 }
 
 .role-retry {
@@ -2241,10 +2242,10 @@ function stop() {
   align-items: center;
   gap: 3px;
   padding: 0 6px;
-  border: 1px solid rgba(142, 145, 146, 0.5);
+  border: 1px solid var(--nx-border-hover);
   border-radius: 4px;
   background: transparent;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-family: inherit;
   font-size: 11px;
   line-height: 1.6;
@@ -2252,8 +2253,8 @@ function stop() {
 }
 
 .role-retry:hover:not(:disabled) {
-  border-color: #ffffff;
-  color: #ffffff;
+  border-color: var(--nx-primary);
+  color: var(--nx-text-strong);
 }
 
 .role-retry:disabled {
@@ -2262,7 +2263,7 @@ function stop() {
 }
 
 .role-retry:focus-visible {
-  outline: 1px solid #ffffff;
+  outline: 1px solid var(--nx-primary);
   outline-offset: 2px;
 }
 
@@ -2281,12 +2282,12 @@ function stop() {
 .role-session-rule {
   flex: 1;
   height: 1px;
-  background: rgba(68, 71, 72, 0.35);
+  background: var(--nx-border);
 }
 
 .role-session-label {
   flex-shrink: 0;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 10.5px;
   letter-spacing: 0.04em;
@@ -2295,7 +2296,7 @@ function stop() {
 .role-session-end {
   align-self: center;
   margin: 2px 0 6px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   font-size: 11px;
 }
 
@@ -2304,9 +2305,9 @@ function stop() {
   margin-top: 8px;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #8e9192;
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
+  color: var(--nx-text-muted);
   font-size: 10px;
 }
 
@@ -2328,7 +2329,7 @@ function stop() {
   border-radius: 22px;
   /* The stage shows through behind the composer, so the fill stays a
      little translucent instead of taking the solid field colour. */
-  background: rgba(27, 27, 30, 0.86);
+  background: var(--nx-floating-bg);
   box-shadow: 0 0 0 1px var(--field-ring) inset;
   transition: box-shadow var(--field-ease);
 }
@@ -2350,7 +2351,7 @@ function stop() {
   border: none;
   background: transparent;
   color: var(--field-text);
-  caret-color: #ffffff;
+  caret-color: var(--field-caret);
   font-family: inherit;
   font-size: 13.5px;
   line-height: 20px;
@@ -2372,36 +2373,36 @@ function stop() {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   cursor: pointer;
   transition: background-color var(--field-ease), color var(--field-ease), box-shadow var(--field-ease);
 }
 
 .role-send:hover:not(:disabled) {
-  background: #e2e2e2;
+  background: var(--nx-primary-hover);
 }
 
 .role-send:disabled {
-  background: var(--field-btn-bg);
-  color: #6f7274;
+  background: var(--nx-primary-disabled-bg);
+  color: var(--nx-primary-disabled-fg);
   cursor: not-allowed;
 }
 
 .role-send:focus-visible {
-  outline: 2px solid #e4e1e6;
+  outline: 2px solid var(--nx-primary);
   outline-offset: 2px;
 }
 
 .role-send.is-stop {
   background: transparent;
-  box-shadow: 0 0 0 1px #8e9192 inset;
-  color: #ffffff;
+  box-shadow: 0 0 0 1px var(--nx-border-hover) inset;
+  color: var(--nx-text-strong);
 }
 
 .role-send.is-stop:hover {
   background: transparent;
-  box-shadow: 0 0 0 1px #ffffff inset;
+  box-shadow: 0 0 0 1px var(--nx-primary) inset;
 }
 
 .role-send .material-symbols-outlined {
@@ -2437,7 +2438,7 @@ function stop() {
     position: absolute;
     inset: 0;
     z-index: 19;
-    background: rgba(6, 6, 8, 0.6);
+    background: var(--nx-scrim);
   }
 
   .role-chat-body :deep(.dossier) {
@@ -2448,7 +2449,7 @@ function stop() {
     width: 86%;
     max-width: 320px;
     z-index: 20;
-    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--nx-shadow-lg);
   }
 
   .role-msg {

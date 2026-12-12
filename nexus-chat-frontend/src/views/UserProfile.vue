@@ -379,17 +379,20 @@ onMounted(() => {
   top: 48px;
   left: 24px;
   z-index: 100;
-  background: #1b1b1e !important;
-  border: 1px solid rgba(68, 71, 72, 0.3) !important;
+  --el-button-bg-color: var(--nx-surface);
+  --el-button-border-color: var(--nx-border);
+  --el-button-text-color: var(--nx-text-primary);
+  --el-button-hover-bg-color: var(--nx-surface-hover);
+  --el-button-hover-border-color: var(--nx-border-hover);
+  --el-button-hover-text-color: var(--nx-text-strong);
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
+  border: 1px solid var(--nx-border);
   box-shadow: none;
 }
 
 .back-btn:hover {
   transform: scale(1.05);
-}
-
-[data-theme="dark"] .back-btn {
-  background: #1b1b1e !important;
 }
 
 /* Cover section */
@@ -403,13 +406,14 @@ onMounted(() => {
 }
 
 .default-gradient {
-  background: linear-gradient(135deg, #353438 0%, #222225 50%, #131316 100%);
+  background: linear-gradient(135deg, var(--nx-surface-active) 0%, var(--nx-surface-card) 50%, var(--nx-bg) 100%);
 }
 
 .cover-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(to bottom, transparent 40%, rgba(0, 0, 0, 0.4));
+  background: linear-gradient(to bottom, transparent 40%, var(--nx-scrim));
+  opacity: 0.55;
   border-radius: 16px;
 }
 
@@ -434,7 +438,7 @@ onMounted(() => {
   border-radius: 50%;
   font-size: 44px;
   border: 4px solid var(--tg-surface);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--nx-shadow-md);
 }
 
 .status-dot {
@@ -444,12 +448,12 @@ onMounted(() => {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #6f7274;
+  background: var(--tg-offline);
   border: 3px solid var(--tg-surface);
 }
 
 .status-dot.online {
-  background: #ffffff;
+  background: var(--tg-online);
 }
 
 .user-info {
@@ -485,7 +489,7 @@ onMounted(() => {
 }
 
 .online-text {
-  color: #ffffff;
+  color: var(--tg-online);
   font-weight: 600;
 }
 
@@ -645,8 +649,8 @@ onMounted(() => {
 }
 
 .social-link:hover {
-  background: var(--tg-primary);
-  color: white;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   transform: translateY(-2px);
 }
 

@@ -56,8 +56,36 @@ watch(
 // Keep it in step with the app language so no stray English leaks through.
 const elementLocale = computed(() => (locale.value === 'zh' ? zhCn : en))
 
-// Settings are the per-account authority for the language. The global locale
-// key is only a login-screen hint, never a source for another account's bucket.
+// Settings are the per-account authority for language and theme. Global keys
+// are only login-screen hints when signed out, never a source for another account.
+const LOGIN_THEME_KEY = 'nexus.login.theme'
+const readLoginThemeHint = () => {
+  try {
+    const raw = localStorage.getItem(LOGIN_THEME_KEY)
+    return raw === 'light' || raw === 'dark' || raw === 'auto' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+watch(
+  [() => userStore.isLoggedIn, () => settings.ready, () => settings.busy],
+  ([loggedIn, isReady, isBusy]) => {
+    if (loggedIn || !isReady || isBusy) return
+    const hint = readLoginThemeHint()
+    if (hint && settings.theme !== hint) settings.theme = hint
+  },
+  { immediate: true }
+)
+
+watch(
+  () => settings.theme,
+  (next) => {
+    if (userStore.isLoggedIn || !settings.ready || settings.busy) return
+    try { localStorage.setItem(LOGIN_THEME_KEY, next) } catch { /* storage blocked */ }
+  }
+)
+
 watch(() => settings.locale, (next) => { locale.value = next }, { immediate: true })
 watch(locale, (next) => {
   document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en'

@@ -337,23 +337,23 @@ const formatTime = (time) => settings.format(time)
 
 .state-icon {
   font-size: 40px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   margin-bottom: 4px;
 }
 
 .state-icon--error {
-  color: #ffb4ab;
+  color: var(--nx-danger-strong);
 }
 
 .state-title {
   font-size: 14px;
   font-weight: 500;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .state-desc {
   font-size: 14px;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   line-height: 1.5;
 }
 
@@ -361,16 +361,16 @@ const formatTime = (time) => settings.format(time)
   margin-top: 6px;
   padding: 5px 12px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.6);
-  background: #1b1b1e;
-  color: #e4e1e6;
+  border: 1px solid var(--nx-border-strong);
+  background: var(--nx-surface);
+  color: var(--nx-text-primary);
   font-size: 14px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .state-action:hover {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 /* ── Skeleton ───────────────────────────────────────────── */
@@ -412,7 +412,7 @@ const formatTime = (time) => settings.format(time)
 
 .skeleton-avatar,
 .skeleton-line {
-  background: #1f1f22;
+  background: var(--nx-surface-raised);
   overflow: hidden;
   position: relative;
 }
@@ -423,7 +423,7 @@ const formatTime = (time) => settings.format(time)
   position: absolute;
   inset: 0;
   transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.04), transparent);
+  background: linear-gradient(90deg, transparent, var(--nx-tint-1), transparent);
   animation: shimmer 1.4s infinite;
 }
 
@@ -462,7 +462,7 @@ const formatTime = (time) => settings.format(time)
   gap: 3px;
   border: none;
   cursor: pointer;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .action-btn .material-symbols-outlined {
@@ -473,8 +473,15 @@ const formatTime = (time) => settings.format(time)
   font-size: 10px;
 }
 
-.pin-btn { background: #353438; }
-.delete-btn { background: #b3261e; }
+.pin-btn {
+  background: var(--nx-surface-active);
+  color: var(--nx-text-primary);
+}
+
+.delete-btn {
+  background: var(--nx-danger-solid);
+  color: #ffffff;
+}
 
 /* ── Row ────────────────────────────────────────────────── */
 .chat-item {
@@ -486,34 +493,34 @@ const formatTime = (time) => settings.format(time)
   border-radius: 8px;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease;
-  background: #0e0e11;
+  background: var(--nx-bg-rail);
 }
 
 .chat-item:hover {
-  background: #1b1b1e;
+  background: var(--nx-surface-hover);
 }
 
-/* Selected row: bg-surface-container + border-outline-variant/30 */
+/* Selected row: surface-active + border */
 .chat-item.active {
-  background: #1f1f22;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface-active);
+  border: 1px solid var(--nx-border);
 }
 
-/* Selected row reads brighter: semibold name, white time, on-surface preview. */
+/* Selected row reads brighter: semibold name, strong time, primary preview. */
 .chat-item.active .chat-name {
   font-weight: 600;
 }
 
 .chat-item.active .chat-time {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .chat-item.active .last-message {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .chat-item.active .presence-dot {
-  box-shadow: 0 0 0 2px #1f1f22;
+  box-shadow: 0 0 0 2px var(--nx-surface-active);
 }
 
 /* ── Avatar ─────────────────────────────────────────────── */
@@ -529,8 +536,8 @@ const formatTime = (time) => settings.format(time)
   height: 40px;
   border-radius: 9999px;
   overflow: hidden;
-  background: #2a2a2d;
-  box-shadow: 0 0 0 1px rgba(14, 14, 17, 1);
+  background: var(--nx-surface-hover);
+  box-shadow: 0 0 0 1px var(--nx-bg-rail);
 }
 
 .avatar-img {
@@ -545,8 +552,8 @@ const formatTime = (time) => settings.format(time)
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  background: #2a2a2d;
+  color: var(--nx-text-strong);
+  background: var(--nx-surface-hover);
 }
 
 .ai-avatar {
@@ -556,8 +563,8 @@ const formatTime = (time) => settings.format(time)
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .ai-avatar .material-symbols-outlined {
@@ -571,12 +578,12 @@ const formatTime = (time) => settings.format(time)
   width: 10px;
   height: 10px;
   border-radius: 9999px;
-  background: rgba(196, 199, 200, 0.4);
-  box-shadow: 0 0 0 2px #0e0e11;
+  background: var(--tg-offline);
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
 }
 
 .presence-dot.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .group-badge {
@@ -586,16 +593,16 @@ const formatTime = (time) => settings.format(time)
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background: #353438;
+  background: var(--nx-surface-active);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 0 0 2px #0e0e11;
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
 }
 
 .group-badge .material-symbols-outlined {
   font-size: 11px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 /* ── Text block ─────────────────────────────────────────── */
@@ -619,7 +626,7 @@ const formatTime = (time) => settings.format(time)
   line-height: 18px;
   letter-spacing: 0.01em;
   font-weight: 500;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -631,7 +638,7 @@ const formatTime = (time) => settings.format(time)
   font-weight: 500;
   letter-spacing: 0.02em;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   flex-shrink: 0;
 }
 
@@ -645,7 +652,7 @@ const formatTime = (time) => settings.format(time)
 .last-message {
   font-size: 14px;
   line-height: 24px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -657,8 +664,8 @@ const formatTime = (time) => settings.format(time)
   min-width: 16px;
   padding: 0 4px;
   border-radius: 9999px;
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   font-weight: 700;
@@ -671,7 +678,7 @@ const formatTime = (time) => settings.format(time)
 .pin-indicator {
   flex-shrink: 0;
   font-size: 14px;
-  color: rgba(196, 199, 200, 0.8);
+  color: var(--nx-text-muted);
 }
 
 .chat-hover-actions {
@@ -681,7 +688,8 @@ const formatTime = (time) => settings.format(time)
   transform: translateY(-50%);
   display: none;
   gap: 2px;
-  background: #1b1b1e;
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
   border-radius: 4px;
   padding: 2px;
 }
@@ -703,23 +711,23 @@ const formatTime = (time) => settings.format(time)
   justify-content: center;
   border: none;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .hover-action-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .hover-action-btn.pin.active {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .hover-action-btn.danger:hover {
-  color: #ffb4ab;
+  color: var(--nx-danger-strong);
 }
 
 .hover-action-btn .material-symbols-outlined {

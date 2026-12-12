@@ -39,7 +39,7 @@
               <div class="flex items-center gap-1.5">
                 <span class="material-symbols-outlined text-[16px] text-primary">mark_chat_unread</span>
                 <span class="text-[14px] font-semibold text-primary">{{ $t('leftPanel.unreadPreview') }}</span>
-                <span class="px-1.5 py-0.5 rounded-full bg-primary text-zinc-950 font-code text-[10px] font-bold">{{ unreadTotal }}</span>
+                <span class="px-1.5 py-0.5 rounded-full bg-primary text-on-primary font-code text-[10px] font-bold">{{ unreadTotal }}</span>
               </div>
               <button class="text-[11px] font-code text-on-surface-variant hover:text-primary transition-colors flex items-center gap-0.5" type="button" @click.stop="markAllRead">
                 <span class="material-symbols-outlined text-[13px]">done_all</span>
@@ -64,7 +64,7 @@
                   </div>
                   <p class="text-[14px] text-on-surface-variant truncate">{{ chat.lastMessage || $t('common.noMessages') }}</p>
                 </div>
-                <span v-if="chat.unreadCount" class="shrink-0 h-3.5 min-w-[14px] px-1 rounded-full bg-primary text-zinc-950 font-code text-[10px] font-bold flex items-center justify-center self-center">
+                <span v-if="chat.unreadCount" class="shrink-0 h-3.5 min-w-[14px] px-1 rounded-full bg-primary text-on-primary font-code text-[10px] font-bold flex items-center justify-center self-center">
                   {{ chat.unreadCount > 99 ? '99+' : chat.unreadCount }}
                 </span>
                 <span v-else class="material-symbols-outlined text-[14px] text-on-surface-variant/40 self-center">chevron_right</span>
@@ -474,8 +474,8 @@ const handleGroupSelect = (group) => {
   height: 100%;
   min-width: 0;
   display: flex;
-  background: #0e0e11;
-  border-right: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-bg-rail);
+  border-right: 1px solid var(--nx-outline-faint);
   position: relative;
   z-index: 10;
   transition: width 360ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -485,7 +485,6 @@ const handleGroupSelect = (group) => {
   width: 44px;
 }
 
-/* Phones: the pane is the whole screen, so the blade just fills it. */
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .blade-shell,
   .blade-shell.is-collapsed {
@@ -495,7 +494,6 @@ const handleGroupSelect = (group) => {
     border-right: none;
   }
 
-  /* No ribbon on phones — the fold controls would do nothing. */
   .blade-collapse-btn {
     display: none;
   }
@@ -524,8 +522,8 @@ const handleGroupSelect = (group) => {
   align-items: center;
   justify-content: space-between;
   padding: 12px 0;
-  background: #0e0e11;
-  border-right: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-bg-rail);
+  border-right: 1px solid var(--nx-outline-soft);
   cursor: pointer;
   user-select: none;
   position: relative;
@@ -535,16 +533,16 @@ const handleGroupSelect = (group) => {
 }
 
 .blade-ribbon:hover {
-  background: rgba(27, 27, 30, 0.6);
+  background: var(--nx-surface-hover);
 }
 
 .ribbon-expand {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  background: rgba(42, 42, 45, 0.6);
-  color: #c4c7c8;
+  border: 1px solid var(--nx-outline-soft);
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -553,9 +551,9 @@ const handleGroupSelect = (group) => {
 }
 
 .ribbon-expand:hover {
-  background: #ffffff;
-  color: #2f3131;
-  border-color: rgba(255, 255, 255, 0.3);
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
+  border-color: var(--nx-primary);
 }
 
 .ribbon-expand:active {
@@ -569,34 +567,34 @@ const handleGroupSelect = (group) => {
   gap: 4px;
   padding: 2px 6px;
   border-radius: 9999px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.4);
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-outline-soft);
+  color: var(--nx-text-strong);
+  box-shadow: var(--nx-shadow-sm);
   transition: border-color 0.15s ease;
 }
 
 .ribbon-capsule.is-empty {
-  color: #71717a;
+  color: var(--nx-text-subtle);
 }
 
 .ribbon-capsule:hover {
-  border-color: rgba(255, 255, 255, 0.4);
+  border-color: var(--nx-border-hover);
 }
 
 .ribbon-micro-avatar {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
+  box-shadow: 0 0 0 1px var(--nx-outline-medium);
   transition: box-shadow 0.15s ease;
 }
 
 .ribbon-micro-avatar:hover {
-  box-shadow: 0 0 0 1px #ffffff;
+  box-shadow: 0 0 0 1px var(--nx-primary);
 }
 
 .ribbon-hairline {
   width: 1px;
   height: 40px;
-  background: linear-gradient(to bottom, transparent, rgba(68, 71, 72, 0.4), transparent);
+  background: linear-gradient(to bottom, transparent, var(--nx-outline-medium), transparent);
 }
 
 .ribbon-vertical {
@@ -605,7 +603,7 @@ const handleGroupSelect = (group) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
   letter-spacing: 0.25em;
@@ -615,7 +613,7 @@ const handleGroupSelect = (group) => {
 }
 
 .blade-ribbon:hover .ribbon-vertical {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .ribbon-vertical-label {
@@ -624,7 +622,7 @@ const handleGroupSelect = (group) => {
 }
 
 .ribbon-vertical-count {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--nx-text-subtle);
 }
 
 /* Unread popover */
@@ -635,10 +633,10 @@ const handleGroupSelect = (group) => {
   width: 330px;
   max-width: calc(100vw - 150px);
   border-radius: 16px;
-  background: rgba(14, 14, 17, 0.95);
+  background: var(--nx-popover-bg);
   backdrop-filter: blur(calc(20px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(20px * var(--glass-blur-scale, 1)));
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--nx-floating-border);
   padding: 14px;
   z-index: 50;
   text-align: left;
@@ -647,7 +645,7 @@ const handleGroupSelect = (group) => {
   transform: scale(0.95);
   pointer-events: none;
   transition: opacity 0.2s ease, transform 0.2s ease;
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.1) inset;
+  box-shadow: var(--nx-floating-shadow), var(--nx-inset-highlight);
 }
 
 .group\/popover:hover .ribbon-popover {
@@ -662,26 +660,26 @@ const handleGroupSelect = (group) => {
   gap: 10px;
   padding: 10px;
   border-radius: 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.2);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border-subtle);
   cursor: pointer;
   transition: background 0.15s ease;
 }
 
 .ribbon-preview-row.is-muted {
-  background: #0e0e11;
-  border-color: rgba(68, 71, 72, 0.1);
+  background: var(--nx-bg-rail);
+  border-color: var(--nx-border-subtle);
 }
 
 .ribbon-preview-row:hover {
-  background: #1f1f22;
+  background: var(--nx-surface-hover);
 }
 
 .left-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #0e0e11;
+  background: var(--nx-bg-rail);
   min-width: 0;
   flex: 1;
 }
@@ -694,7 +692,6 @@ const handleGroupSelect = (group) => {
   padding: 0 8px;
 }
 
-/* The contacts directory scrolls itself (it owns the A–Z index rail). */
 .list-container.is-directory {
   padding: 0;
   overflow: hidden;
@@ -709,11 +706,11 @@ const handleGroupSelect = (group) => {
 }
 
 .list-container::-webkit-scrollbar-thumb {
-  background: #353438;
+  background: var(--nx-surface-active);
   border-radius: 9999px;
 }
 
 .list-container::-webkit-scrollbar-thumb:hover {
-  background: #8e9192;
+  background: var(--nx-text-muted);
 }
 </style>

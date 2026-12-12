@@ -323,7 +323,7 @@ const deleteContact = async (contact) => {
 }
 
 .portal-row:hover {
-  background: #1b1b1e;
+  background: var(--nx-surface-hover);
 }
 
 .portal-main {
@@ -336,8 +336,8 @@ const deleteContact = async (contact) => {
   width: 28px;
   height: 28px;
   border-radius: 4px;
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -352,15 +352,15 @@ const deleteContact = async (contact) => {
   line-height: 18px;
   letter-spacing: 0.01em;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
 }
 
 .portal-badge {
   padding: 0 6px;
   border-radius: 4px;
-  background: #353438;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #ffffff;
+  background: var(--nx-surface-active);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-strong);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   line-height: 16px;
@@ -374,13 +374,13 @@ const deleteContact = async (contact) => {
   line-height: 16px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
 }
 
 .directory-divider {
   height: 1px;
   margin: 0 4px;
-  background: rgba(68, 71, 72, 0.2);
+  background: var(--nx-border-subtle);
   flex-shrink: 0;
 }
 
@@ -405,14 +405,14 @@ const deleteContact = async (contact) => {
   line-height: 16px;
   font-weight: 600;
   letter-spacing: 0.05em;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .letter-count {
   line-height: 24px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
-  color: rgba(196, 199, 200, 0.6);
+  color: var(--nx-text-muted);
 }
 
 /* ── Contact row ────────────────────────────────────────── */
@@ -428,30 +428,30 @@ const deleteContact = async (contact) => {
 }
 
 .contact-row:hover {
-  background: #1b1b1e;
+  background: var(--nx-surface-hover);
 }
 
-/* Selected: bg-surface-container + border-outline-variant/40, brighter ink */
+/* Selected: semantic raised surface + outline, stronger ink */
 .contact-row.selected {
-  background: #1f1f22;
-  box-shadow: inset 0 0 0 1px rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-active);
+  box-shadow: inset 0 0 0 1px var(--nx-border);
 }
 
 .contact-row.selected .contact-name {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .contact-row.selected .contact-sub {
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .contact-row.selected .presence-dot {
-  box-shadow: 0 0 0 2px #1f1f22;
+  box-shadow: 0 0 0 2px var(--nx-surface-active);
 }
 
 .contact-row.selected .avatar-img,
 .contact-row.selected .avatar-initial {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4);
+  box-shadow: 0 0 0 1px var(--nx-border-hover);
 }
 
 .request-row {
@@ -470,7 +470,7 @@ const deleteContact = async (contact) => {
   width: 36px;
   height: 36px;
   border-radius: 9999px;
-  box-shadow: 0 0 0 1px rgba(68, 71, 72, 0.3);
+  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .avatar-img {
@@ -482,8 +482,8 @@ const deleteContact = async (contact) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
   font-weight: 500;
 }
 
@@ -498,12 +498,12 @@ const deleteContact = async (contact) => {
   width: 8px;
   height: 8px;
   border-radius: 9999px;
-  background: #8e9192;
-  box-shadow: 0 0 0 2px #0e0e11;
+  background: var(--tg-offline);
+  box-shadow: 0 0 0 2px var(--nx-bg-rail);
 }
 
 .presence-dot.online {
-  background: #22c55e;
+  background: var(--tg-online);
 }
 
 .contact-info {
@@ -517,7 +517,7 @@ const deleteContact = async (contact) => {
   line-height: 18px;
   letter-spacing: 0.01em;
   font-weight: 500;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -529,7 +529,7 @@ const deleteContact = async (contact) => {
   line-height: 20px;
   letter-spacing: 0.02em;
   font-weight: 500;
-  color: rgba(196, 199, 200, 0.7);
+  color: var(--nx-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -545,7 +545,8 @@ const deleteContact = async (contact) => {
   gap: 2px;
   padding: 2px;
   border-radius: 4px;
-  background: #1b1b1e;
+  background: var(--nx-surface);
+  box-shadow: var(--nx-shadow-sm);
 }
 
 .contact-row:hover .contact-actions {
@@ -568,7 +569,7 @@ const deleteContact = async (contact) => {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -580,27 +581,27 @@ const deleteContact = async (contact) => {
 
 .row-btn:hover,
 .req-btn:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 .row-btn.danger:hover {
-  background: rgba(255, 180, 171, 0.12);
-  color: #ffb4ab;
+  background: var(--nx-danger-bg);
+  color: var(--nx-danger);
 }
 
 .req-btn {
-  background: #2a2a2d;
+  background: var(--nx-surface-hover);
 }
 
 .req-btn.accept {
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .req-btn.accept:hover {
-  background: #e2e2e2;
-  color: #2f3131;
+  background: var(--nx-primary-hover);
+  color: var(--nx-on-primary);
 }
 
 /* ── Index rail ─────────────────────────────────────────── */
@@ -617,7 +618,7 @@ const deleteContact = async (contact) => {
   padding: 4px 0;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;
-  color: #444748;
+  color: var(--nx-text-subtle);
   user-select: none;
 }
 
@@ -630,11 +631,11 @@ const deleteContact = async (contact) => {
 }
 
 .index-rail .rail-top:hover {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .index-rail span.active {
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-weight: 700;
   cursor: pointer;
 }
@@ -654,8 +655,8 @@ const deleteContact = async (contact) => {
   width: 48px;
   height: 48px;
   border-radius: 9999px;
-  background: #1b1b1e;
-  color: #8e9192;
+  background: var(--nx-surface);
+  color: var(--nx-text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -664,7 +665,7 @@ const deleteContact = async (contact) => {
 .empty-text {
   margin: 0;
   font-size: 14px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 @media (max-height: 640px) {

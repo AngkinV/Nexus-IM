@@ -55,7 +55,7 @@
           @update:visible="value => { if (isMobile) mobileEmojiVisible = value }"
         >
           <template #reference>
-            <button class="tool-btn" type="button" :title="$t('chat.emoji')" :aria-label="$t('chat.emoji')" @click="pickerTheme = currentTheme()">
+            <button class="tool-btn" type="button" :title="$t('chat.emoji')" :aria-label="$t('chat.emoji')">
               <span class="material-symbols-outlined">sentiment_satisfied</span>
             </button>
           </template>
@@ -64,7 +64,7 @@
               <span>{{ $t('chat.emoji') }}</span>
               <el-button text circle :aria-label="$t('common.close')" @click="mobileEmojiVisible = false"><span class="material-symbols-outlined">close</span></el-button>
             </div>
-            <EmojiPicker :native="true" :theme="pickerTheme" :disable-skin-tones="true" @select="onEmoji" />
+            <EmojiPicker :key="pickerTheme" :native="true" :theme="pickerTheme" :disable-skin-tones="true" @select="onEmoji" />
           </div>
         </el-popover>
         <button class="tool-btn" type="button" @click="triggerUpload" :title="$t('chat.image')" :aria-label="$t('chat.image')">
@@ -95,9 +95,10 @@
 </template>
 
 <script setup>
-import { ref, inject, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, inject, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { useSettingsStore } from '@/stores/settings'
 import FileUpload from '@/components/common/FileUpload.vue'
 import EmojiPicker from 'vue3-emoji-picker'
 import 'vue3-emoji-picker/css'
@@ -135,14 +136,13 @@ watch(mobileEmojiVisible, async shown => {
 })
 const chooseMobileAction = action => {
   mobileToolsVisible.value = false
-  if (action === 'emoji') { pickerTheme.value = currentTheme(); mobileEmojiVisible.value = true }
+  if (action === 'emoji') mobileEmojiVisible.value = true
   else if (action === 'file' || action === 'image') triggerUpload()
   else if (action === 'voice') showComingSoon()
 }
 
-// Prism is dark-only, so the emoji picker always renders in dark mode.
-const pickerTheme = ref('dark')
-const currentTheme = () => 'dark'
+const settings = useSettingsStore()
+const pickerTheme = computed(() => settings.resolvedTheme)
 const onEmoji = (e) => {
   content.value += e.i
   if (isMobile.value) { mobileEmojiVisible.value = false; nextTick(() => editorRef.value?.focus()) }
@@ -206,8 +206,8 @@ const handleUploadError = (error) => {
   gap: 8px;
   padding: 6px 10px;
   margin-bottom: 8px;
-  background: #16161a;
-  border-left: 2px solid #ffffff;
+  background: var(--nx-surface-deep);
+  border-left: 2px solid var(--nx-primary);
   border-radius: 3px;
 }
 
@@ -222,12 +222,12 @@ const handleUploadError = (error) => {
 .replying-label {
   font-size: 11px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .replying-text {
   font-size: 11px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -243,7 +243,7 @@ const handleUploadError = (error) => {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #6f7274;
+  color: var(--nx-text-subtle);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -253,8 +253,8 @@ const handleUploadError = (error) => {
 }
 
 .replying-close:hover {
-  background: #2a2a2d;
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  color: var(--nx-text-strong);
 }
 
 /* ── Composer ───────────────────────────────────────────── */
@@ -309,7 +309,7 @@ const handleUploadError = (error) => {
 
 .tool-btn:hover {
   background: var(--field-btn-bg);
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .tool-add {
@@ -328,7 +328,7 @@ const handleUploadError = (error) => {
 
 .tool-btn:focus-visible,
 .send-btn:focus-visible {
-  outline: 2px solid #e4e1e6;
+  outline: 2px solid var(--nx-primary);
   outline-offset: 2px;
 }
 
@@ -363,12 +363,12 @@ const handleUploadError = (error) => {
 }
 
 .send-btn {
-  background: #ffffff;
-  color: #2f3131;
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .send-btn:hover {
-  background: #e2e2e2;
+  background: var(--nx-primary-hover);
 }
 
 @media (max-width: 768px), (pointer: coarse) {

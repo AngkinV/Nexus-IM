@@ -471,21 +471,21 @@ function testOne(row) {
   font-size: 12.5px;
 }
 .key-mask {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--nx-tint-2);
   color: var(--tg-primary);
   padding: 2px 8px;
   border-radius: 6px;
   font-size: 12px;
 }
 .missing {
-  color: #f2b8b5;
+  color: var(--nx-danger);
   font-size: 12px;
 }
-/* Element's selected radio-button defaults to white text on primary. Primary
-   is white in this theme: explicitly use the design's on-primary ink. Keep
-   the override local to API formats, including hover/disabled/focus states. */
+/* Element's selected radio-button defaults to white text on primary. Use the
+   paired --nx-on-primary ink so dark (white primary) and light (ink primary)
+   both keep high contrast, including hover/disabled/focus states. */
 .provider-api-format {
-  --el-radio-button-checked-text-color: #2f3131;
+  --el-radio-button-checked-text-color: var(--nx-on-primary);
   --el-radio-button-checked-bg-color: var(--tg-primary);
   --el-radio-button-checked-border-color: var(--tg-primary);
   max-width: 100%;
@@ -501,7 +501,7 @@ function testOne(row) {
 }
 .provider-api-format :deep(.el-radio-button.is-active:not(.is-disabled) .el-radio-button__inner) {
   background: var(--tg-primary);
-  color: #2f3131;
+  color: var(--nx-on-primary);
   border-color: var(--tg-primary);
   box-shadow: -1px 0 0 0 var(--tg-primary);
 }

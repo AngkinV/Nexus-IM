@@ -35,7 +35,12 @@
           :class="{ 'mobile-active': mobileMiddleVisible }"
           :inert="isMobile && !mobileMiddleVisible"
           :aria-hidden="isMobile && !mobileMiddleVisible || undefined"
+          v-model:welcome-draft="welcomeDraft"
+          :welcome-busy="welcomeBusy || agentStore.streaming || agentStore.switching"
+          :welcome-error="welcomeError"
           @open-new-chat="handleOpenNewChat"
+          @submit-ai-prompt="sendWelcomePrompt"
+          @open-ai="openAiAssistant"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
       </div>
@@ -99,6 +104,7 @@ import { useCallStore, CallStatus } from '@/stores/call'
 import { useCompanionStore } from '@/stores/companion'
 import { useSettingsStore } from '@/stores/settings'
 import { AI_ASSISTANT_CHAT_ID, useAgentStore } from '@/stores/agent'
+import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import websocket from '@/services/websocket'
@@ -333,6 +339,58 @@ const openAiAssistant = async () => {
   await setActiveView('ai')
   // The mobile view effect clears the active chat; this entry must still open the conversation.
   activateAssistantChat()
+}
+
+// Homepage prompts use the same owned session, scope binding and SSE turn as the workbench.
+// No persisted chat, attachment, KB selection or read authorization is fabricated here.
+const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref('')
+let welcomeRequest = 0, welcomeDestination = null
+watch(() => [route.fullPath, chatStore.activeChat?.id], ([path, chatId]) => {
+  if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID)) return
+  welcomeRequest++; welcomeDestination = null; welcomeBusy.value = false
+}, { flush: 'sync' })
+watch(() => [userStore.currentUser?.id, userStore.token], () => {
+  welcomeRequest++; welcomeDestination = null
+  welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false
+}, { flush: 'sync' })
+const sendWelcomePrompt = async (value) => {
+  const text = (value || '').trim()
+  if (!text || text.length > 4000 || !mainAlive || route.name !== 'Main' || activeView.value !== 'chats' || chatStore.activeChat || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession()
+  const sameAccount = () => {
+    const current = userStore.captureSession()
+    return mainAlive && current.revision === account.revision && current.owner === account.owner && current.token === account.token && current.storedToken === account.storedToken && current.storedUser === account.storedUser
+  }
+  const preparing = () => request === welcomeRequest && sameAccount() && route.name === 'Main' && activeView.value === 'chats' && !chatStore.activeChat
+  let sid
+  welcomeBusy.value = true; welcomeError.value = ''
+  try {
+    sid = await agentStore.newSession()
+    if (!preparing() || agentStore.sessionId !== sid) return
+    const workspace = useAgentWorkspaceStore()
+    // A new unbound session must not inherit the previous session's scope or files.
+    workspace.select(sid)
+    await workspace.loadScope(sid)
+    if (!preparing() || agentStore.sessionId !== sid) return
+    welcomeDestination = router.resolve(mainLocation('ai', route.query, {
+      view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id
+    })).fullPath
+    // Reuse the existing AI entry steps, but only activate after this request's navigation succeeds.
+    await setActiveView('ai')
+    if (request !== welcomeRequest || !sameAccount() || route.name !== 'Main' || activeView.value !== 'ai' || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
+    activateAssistantChat()
+    if (!isAiChat.value) return
+    welcomeDestination = null
+    await agentStore.sendMessage(text)
+    if (sameAccount() && agentStore.sessionId === sid && welcomeDraft.value === original) welcomeDraft.value = ''
+  } catch (err) {
+    if (request !== welcomeRequest || !sameAccount() || (sid && agentStore.sessionId !== sid)) return
+    welcomeError.value = err?.response?.data?.message || err?.message || t('common.failed')
+    // Before navigation this is inline; afterwards the existing AI view owns the turn.
+    if (activeView.value === 'ai' && isAiChat.value) ElMessage.error(welcomeError.value)
+  } finally {
+    if (request === welcomeRequest) { welcomeBusy.value = false; welcomeDestination = null }
+  }
 }
 
 const agentHistoryFocusSignal = ref(0)
@@ -641,7 +699,7 @@ onUnmounted(() => {
   min-height: 0;
   width: 100%;
   height: 100%;
-  background: #131316;
+  background: var(--nx-bg);
   overflow: hidden;
   position: relative;
 }
@@ -687,7 +745,7 @@ onUnmounted(() => {
   flex-direction: column;
   min-width: 360px;
   position: relative;
-  background: #0e0e11;
+  background: var(--nx-bg-chat);
   z-index: 1;
 }
 
@@ -695,9 +753,9 @@ onUnmounted(() => {
   width: 25%;
   min-width: 280px;
   max-width: 380px;
-  border-left: 1px solid rgba(68, 71, 72, 0.2);
+  border-left: 1px solid var(--nx-outline-faint);
   height: 100%;
-  background: #131316;
+  background: var(--nx-bg);
   z-index: 5;
   position: relative;
 }
@@ -766,7 +824,7 @@ onUnmounted(() => {
     visibility: hidden;
     pointer-events: none;
     transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    background: #131316;
+    background: var(--nx-bg-chat);
   }
 
   .panel-middle.mobile-active {

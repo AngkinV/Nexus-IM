@@ -630,8 +630,8 @@ async function removeMotion(motion) {
 .role-section {
   padding: 14px 16px;
   border-radius: 12px;
-  background: #1b1b1e;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
 }
 
 .role-section-head {
@@ -639,14 +639,14 @@ async function removeMotion(motion) {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-  color: #ffffff;
+  color: var(--nx-text-strong);
   font-size: 13.5px;
   font-weight: 500;
 }
 
 .role-section-head .material-symbols-outlined {
   font-size: 18px;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
 }
 
 .role-current {
@@ -660,12 +660,12 @@ async function removeMotion(motion) {
   height: 44px;
   border-radius: 9999px;
   overflow: hidden;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   flex-shrink: 0;
 }
 
@@ -681,14 +681,14 @@ async function removeMotion(motion) {
 }
 
 .role-current-name {
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-size: 13.5px;
   font-weight: 500;
 }
 
 .role-current-sub {
   margin-top: 2px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -704,7 +704,7 @@ async function removeMotion(motion) {
 
 .role-field label {
   flex: 0 0 88px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 12.5px;
 }
 
@@ -730,9 +730,9 @@ async function removeMotion(motion) {
   height: 30px;
   padding: 0 12px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.3);
+  border: 1px solid var(--nx-border);
   background: transparent;
-  color: #e4e1e6;
+  color: var(--nx-text-primary);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
@@ -741,24 +741,23 @@ async function removeMotion(motion) {
 }
 
 .role-btn:hover {
-  background: #1f1f22;
-  border-color: #444748;
+  background: var(--nx-surface-hover);
+  border-color: var(--nx-border-hover);
 }
 
 .role-btn--primary {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #131316;
+  background: var(--nx-primary);
+  border-color: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .role-btn--primary:hover {
-  background: #ffffff;
-  opacity: 0.9;
+  background: var(--nx-primary-hover);
 }
 
 .role-help {
   margin: 8px 0 0;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11.5px;
   line-height: 1.6;
 }
@@ -766,7 +765,7 @@ async function removeMotion(motion) {
 .role-subhead {
   margin-top: 14px;
   margin-bottom: 6px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 11.5px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -785,20 +784,20 @@ async function removeMotion(motion) {
   padding: 6px 10px;
   border-radius: 4px;
   border: 1px solid transparent;
-  color: #c4c7c8;
+  color: var(--nx-text-secondary);
   font-size: 12.5px;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
 
 .role-row:hover {
-  background: #1f1f22;
+  background: var(--nx-surface-hover);
 }
 
 .role-row.is-active {
-  background: #2a2a2d;
-  border-color: rgba(68, 71, 72, 0.4);
-  color: #ffffff;
+  background: var(--nx-surface-active);
+  border-color: var(--nx-border-strong);
+  color: var(--nx-text-strong);
 }
 
 .role-row-name {
@@ -814,7 +813,7 @@ async function removeMotion(motion) {
   width: 28px;
   height: 28px;
   border-radius: 4px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  border: 1px solid var(--nx-border);
   object-fit: cover;
   object-position: center;
 }
@@ -828,9 +827,9 @@ async function removeMotion(motion) {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #131316;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #e4e1e6;
+  background: var(--nx-surface-deep);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-primary);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 10px;
 }
@@ -845,13 +844,13 @@ async function removeMotion(motion) {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   cursor: pointer;
 }
 
 .role-row-remove:hover {
-  background: #131316;
-  color: #ffb4ab;
+  background: var(--nx-surface-hover);
+  color: var(--nx-danger);
 }
 
 .role-row-remove .material-symbols-outlined {
@@ -865,7 +864,7 @@ async function removeMotion(motion) {
 .nx-empty {
   padding: 32px 0;
   text-align: center;
-  color: #8e9192;
+  color: var(--nx-text-muted);
   font-size: 13px;
 }
 </style>

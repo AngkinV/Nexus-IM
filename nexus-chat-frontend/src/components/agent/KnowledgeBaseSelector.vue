@@ -93,7 +93,7 @@ function onSelect(command) {
   height: 26px;
   padding: 0 8px;
   border-radius: 13px;
-  color: #8e9192;
+  color: var(--field-icon);
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 500;
@@ -105,7 +105,7 @@ function onSelect(command) {
 
 .kb-switcher:hover,
 .kb-switcher--active {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .kb-switcher:hover {
@@ -140,11 +140,11 @@ function onSelect(command) {
 
 .kb-row-hint {
   font-size: 12px;
-  color: #8e9192;
+  color: var(--nx-text-muted);
 }
 
 .kb-row--current strong {
-  color: #ffffff;
+  color: var(--nx-text-strong);
 }
 
 .kb-row-tag {
@@ -152,9 +152,9 @@ function onSelect(command) {
   font-size: 10px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #2a2a2d;
-  border: 1px solid rgba(68, 71, 72, 0.3);
-  color: #ffffff;
+  background: var(--nx-surface-hover);
+  border: 1px solid var(--nx-border);
+  color: var(--nx-text-primary);
 }
 
 .kb-manage-icon {
