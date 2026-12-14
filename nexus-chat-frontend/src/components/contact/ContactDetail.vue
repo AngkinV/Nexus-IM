@@ -2,9 +2,9 @@
   <!-- Prism c2: contact detail pane. Layout and classes follow the exported
        screen; every value shown comes from the existing profile / contacts
        endpoints — sections the backend has no data for are left out. -->
-  <div class="flex-1 flex flex-col bg-surface overflow-hidden relative min-h-0">
+  <div class="contact-detail flex-1 flex flex-col bg-surface overflow-hidden relative min-h-0">
     <!-- Breadcrumb bar -->
-    <div class="h-12 shrink-0 px-space-lg flex items-center justify-between border-b border-outline-variant/20 bg-surface">
+    <div class="contact-detail-bar h-12 shrink-0 px-space-lg flex items-center justify-between border-b border-outline-variant/20 bg-surface">
       <div class="flex items-center gap-space-sm font-label-md text-label-md text-on-surface-variant min-w-0">
         <span class="text-on-surface-variant/60 shrink-0">{{ $t('leftPanel.contacts') }}</span>
         <span class="material-symbols-outlined text-[14px] text-on-surface-variant/40">chevron_right</span>
@@ -26,7 +26,7 @@
     <div class="detail-scroll flex-1 overflow-y-auto p-space-lg space-y-space-md">
       <!-- Identity card -->
       <div class="border border-outline-variant/30 rounded-lg bg-surface-container-lowest p-space-lg">
-        <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-space-lg">
+        <div class="contact-hero-row flex flex-col md:flex-row items-start md:items-center justify-between gap-space-lg">
           <div class="flex items-center gap-space-lg min-w-0">
             <div class="relative shrink-0">
               <div class="w-20 h-20 rounded-lg p-0.5 border border-outline-variant/40 bg-surface-container">
@@ -110,15 +110,15 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-space-md">
+      <div class="contact-detail-grid grid grid-cols-1 lg:grid-cols-12 gap-space-md">
         <!-- Contact info -->
-        <div class="lg:col-span-7 flex flex-col gap-space-md min-w-0">
+        <div class="contact-detail-main lg:col-span-7 flex flex-col gap-space-md min-w-0">
           <div :class="card">
             <div class="flex items-center justify-between pb-1 border-b border-outline-variant/20">
               <span class="font-headline-md text-headline-md text-primary font-medium">{{ $t('contact.detailInfo') }}</span>
               <span v-if="loading" class="font-code text-label-sm text-on-surface-variant tracking-wider">{{ $t('common.loading') }}</span>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-space-sm pt-1">
+            <div class="contact-info-tiles grid grid-cols-1 sm:grid-cols-2 gap-space-sm pt-1">
               <div v-for="tile in infoTiles" :key="tile.label" :class="tileCls">
                 <div class="w-7 h-7 rounded bg-surface-container-high text-primary flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[16px]">{{ tile.icon }}</span>
@@ -158,7 +158,7 @@
         </div>
 
         <!-- Mutual contacts -->
-        <div class="lg:col-span-5 flex flex-col gap-space-md min-w-0">
+        <div class="contact-detail-side lg:col-span-5 flex flex-col gap-space-md min-w-0">
           <div :class="card">
             <div class="flex items-center justify-between pb-1 border-b border-outline-variant/20">
               <span class="font-headline-md text-headline-md text-primary font-medium">{{ $t('profile.mutualContacts') }}</span>
@@ -299,8 +299,43 @@ watch(() => props.contact.id, load, { immediate: true })
 </script>
 
 <style scoped>
+.contact-detail {
+  container: detail-pane / inline-size;
+}
+
+.contact-detail-bar {
+  height: var(--wb-app-height, 44px);
+  min-height: var(--wb-app-height, 44px);
+  padding: 0 16px;
+}
+
 .detail-scroll {
+  padding: 16px;
   scrollbar-width: none;
+}
+
+@container detail-pane (max-width: 720px) {
+  .contact-hero-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@container detail-pane (max-width: 760px) {
+  .contact-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .contact-detail-main,
+  .contact-detail-side {
+    grid-column: auto;
+  }
+}
+
+@container detail-pane (max-width: 460px) {
+  .contact-info-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .detail-scroll::-webkit-scrollbar {

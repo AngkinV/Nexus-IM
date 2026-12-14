@@ -15,8 +15,11 @@
     :z-index="10010"
     append-to-body
     class="knowledge-manager-dialog"
+    :class="$attrs.class"
     @close="onDialogClose"
   >
+    <p v-if="refreshError" class="kb-help" role="alert">{{ refreshError }}</p>
+    <p v-else-if="refreshing" class="kb-help" role="status">{{ $t('common.loading') }}</p>
     <div class="kb-toolbar">
       <p class="kb-help">{{ $t('agent.knowledge.help') }}</p>
       <el-button type="primary" @click="openCreate">
@@ -105,6 +108,7 @@
                 <el-tooltip
                   :disabled="!row.errorMessage"
                   :content="row.errorMessage || ''"
+                  :popper-class="$attrs.class"
                   placement="top"
                 >
                   <el-tag :type="statusTagType(row.status)" size="small">
@@ -141,6 +145,7 @@
     append-to-body
     :draggable="!isMobile"
     class="knowledge-form-dialog"
+    :class="$attrs.class"
   >
     <el-form :model="form" :label-width="isMobile ? '100%' : '120px'" :label-position="isMobile ? 'top' : 'left'">
       <el-form-item :label="$t('agent.knowledge.fieldName')" required>
@@ -164,7 +169,7 @@
       <el-form-item :label="$t('agent.knowledge.fieldEmbeddingService')">
         <el-select
           v-model="form.embeddingCredentialId"
-          popper-class="knowledge-form-select"
+          :popper-class="['knowledge-form-select', $attrs.class].filter(Boolean).join(' ')"
           :disabled="embeddingLocked"
           clearable
           :placeholder="$t('agent.knowledge.embeddingPlaceholder')"
@@ -223,20 +228,23 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, inject, useAttrs, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, Delete, Upload } from '@element-plus/icons-vue'
 
 import { useKnowledgeStore } from '@/stores/knowledge'
+import { useUserStore } from '@/stores/user'
 import { useAgentProvidersStore } from '@/stores/agentProviders'
 import { KB_FILE_MAX_BYTES, KB_ALLOWED_EXT } from '@/services/knowledgeApi'
 
 const props = defineProps({ visible: Boolean })
 const emit = defineEmits(['update:visible'])
+const attrs = useAttrs()
 
 const { t } = useI18n()
 const store = useKnowledgeStore()
+const user = useUserStore()
 const providersStore = useAgentProvidersStore()
 const isMobile = inject('isMobile', ref(false))
 
@@ -264,18 +272,31 @@ const embeddingModelPlaceholder = computed(() =>
   defaultModelHint.value || 'text-embedding-3-small / text-embedding-v3 / bge-m3 ...'
 )
 
+const refreshing = ref(false), refreshError = ref('')
+let refreshGeneration = 0, managerAlive = true
+// The same watcher handles initial visible=true and every later reopen, exactly once.
 watch(visibleModel, async (val) => {
-  if (val) {
-    await Promise.all([
-      store.fetchKbs(),
-      providersStore.fetchAll()
-    ])
-  } else {
-    store.cancelAllPolls()
+  const ticket = ++refreshGeneration, account = user.captureSession()
+  const current = () => {
+    const now = user.captureSession()
+    return managerAlive && ticket === refreshGeneration && props.visible && now.revision === account.revision &&
+      now.owner === account.owner && now.token === account.token && now.storedToken === account.storedToken && now.storedUser === account.storedUser
   }
-})
+  refreshError.value = ''
+  if (!val) { refreshing.value = false; store.cancelAllPolls(); return }
+  refreshing.value = true
+  try {
+    await Promise.all([store.fetchKbs(), providersStore.fetchAll()])
+    // fetchKbs keeps legacy failures in lastError instead of rejecting.
+    if (current() && store.lastError) refreshError.value = store.lastError?.response?.data?.message || store.lastError?.message || t('common.failed')
+  }
+  catch (error) { if (current()) refreshError.value = error?.response?.data?.message || error?.message || t('common.failed') }
+  finally { if (current()) refreshing.value = false }
+}, { immediate: true, flush: 'sync' })
+watch(() => [user.currentUser?.id, user.token], () => { ++refreshGeneration; refreshing.value = false; refreshError.value = '' }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
+  managerAlive = false; ++refreshGeneration
   store.cancelAllPolls()
 })
 
@@ -373,7 +394,7 @@ async function removeKb(kb) {
         // Parent dialog forces z-index 10010; ElMessageBox uses the global
         // nextZIndex() counter (starts ~2000), so without this override the
         // confirm box renders behind the manager dialog.
-        customClass: 'kb-confirm-on-top',
+        customClass: ['kb-confirm-on-top', attrs.class].filter(Boolean).join(' '),
         modalClass: 'kb-confirm-on-top'
       }
     )
@@ -395,7 +416,7 @@ async function removeDocument(kb, doc) {
         confirmButtonText: t('common.confirm'),
         cancelButtonText: t('common.cancel'),
         type: 'warning',
-        customClass: 'kb-confirm-on-top',
+        customClass: ['kb-confirm-on-top', attrs.class].filter(Boolean).join(' '),
         modalClass: 'kb-confirm-on-top'
       }
     )

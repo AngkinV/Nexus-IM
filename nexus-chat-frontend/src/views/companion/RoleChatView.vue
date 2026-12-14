@@ -1,7 +1,7 @@
 <template>
   <!-- Prism role conversation: the companion lives in the main area now, with
        its own dossier beside it instead of a floating window. -->
-  <section class="role-chat">
+  <section ref="roleChatEl" class="role-chat" :class="{ 'is-narrow': narrow }">
     <header class="role-chat-head">
       <button
         class="role-chat-back"
@@ -92,8 +92,14 @@
           <span class="role-chat-tool-label">{{ roleText('rename') }}</span>
         </button>
 
-        <button class="role-chat-switch" type="button" @click="emit('goAi')">
-          <span class="material-symbols-outlined">auto_awesome</span>
+        <button
+          class="role-chat-switch"
+          type="button"
+          :title="$t('companion.goAssistant')"
+          :aria-label="$t('companion.goAssistant')"
+          @click="emit('goAi')"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
           <span>{{ $t('companion.goAssistant') }}</span>
         </button>
         <button
@@ -875,15 +881,23 @@ const lastRoleReply = computed(() => {
   return ''
 })
 
-// Below the single 899px breakpoint the dossier becomes a drawer over the
-// conversation, so it needs a scrim.
-const narrowQuery = window.matchMedia('(max-width: 899px)')
-const narrow = ref(narrowQuery.matches)
-const onBreakpoint = (event) => {
-  narrow.value = event.matches
+// Switch the dossier to an overlay drawer based on the central pane's own width,
+// so collapsing or expanding nav/list columns changes inline space immediately.
+const roleChatEl = ref(null)
+const DOSSIER_DRAWER_WIDTH = 720
+const narrow = ref(window.innerWidth <= 899)
+let paneObserver = null
+const syncNarrow = (w) => {
+  narrow.value = w < DOSSIER_DRAWER_WIDTH
 }
-narrowQuery.addEventListener('change', onBreakpoint)
-onUnmounted(() => narrowQuery.removeEventListener('change', onBreakpoint))
+const onNarrowResize = () => {
+  if (!roleChatEl.value) {
+    narrow.value = window.innerWidth <= 899
+    return
+  }
+  const w = roleChatEl.value.getBoundingClientRect().width
+  if (Number.isFinite(w) && w > 0) syncNarrow(w)
+}
 
 const userId = () => userStore.currentUser?.id
 
@@ -1014,6 +1028,19 @@ watch(stageVisible, async (visible) => {
 })
 
 onMounted(async () => {
+  if (roleChatEl.value) {
+    const initialWidth = roleChatEl.value.getBoundingClientRect().width
+    if (initialWidth > 0) syncNarrow(initialWidth)
+    if (typeof ResizeObserver !== 'undefined') {
+      paneObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect?.width
+        if (Number.isFinite(w) && w > 0) syncNarrow(w)
+      })
+      paneObserver.observe(roleChatEl.value)
+    } else {
+      window.addEventListener('resize', onNarrowResize)
+    }
+  }
   if (!userId()) return
   const generation = stagesGeneration
   await companionStore.ensureInitialized(userId())
@@ -1028,6 +1055,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stagesAlive = false
+  paneObserver?.disconnect()
+  paneObserver = null
+  window.removeEventListener('resize', onNarrowResize)
   window.removeEventListener('resize', onViewport)
   motionQuery.removeEventListener('change', onMotionPreference)
   cancelAnimationFrame(scrollFrame)
@@ -1142,14 +1172,16 @@ function stop() {
   display: flex;
   flex-direction: column;
   background: var(--nx-bg);
+  container: role-chat / inline-size;
 }
 
 .role-chat-head {
-  height: 56px;
+  height: var(--wb-app-height, 44px);
+  min-height: var(--wb-app-height, 44px);
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 0 16px;
   background: var(--nx-surface-header);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
@@ -1160,10 +1192,10 @@ function stop() {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--nx-text-secondary);
   cursor: pointer;
@@ -1176,8 +1208,8 @@ function stop() {
 }
 
 .role-chat-avatar {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 9999px;
   overflow: hidden;
   flex-shrink: 0;
@@ -1202,17 +1234,19 @@ function stop() {
 
 .role-chat-name {
   color: var(--nx-text-strong);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .role-chat-sub {
-  margin-top: 1px;
+  margin-top: 0;
   color: var(--nx-text-muted);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1222,9 +1256,9 @@ function stop() {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   box-sizing: border-box;
-  height: 34px;
+  height: 28px;
   max-width: 0;
   min-width: 0;
   margin-left: 0;
@@ -1273,9 +1307,9 @@ function stop() {
 .role-mini-visual {
   position: relative;
   display: inline-block;
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
   border: 1px solid var(--nx-border);
   border-radius: 9999px;
   background: var(--nx-bg-rail);
@@ -1405,7 +1439,7 @@ function stop() {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 720px) {
+@container role-chat (max-width: 560px) {
   .role-chat-tool {
     padding: 0 7px;
   }
@@ -1421,17 +1455,17 @@ function stop() {
 .role-model-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
+  gap: 6px;
+  height: 28px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: 6px;
   border: 1px solid var(--nx-border);
   background: var(--nx-surface);
   color: var(--nx-text-primary);
   font-family: inherit;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
-  max-width: 240px;
+  max-width: 220px;
 }
 
 .role-model-capsule:hover {
@@ -1488,7 +1522,7 @@ function stop() {
   color: var(--nx-text-strong);
 }
 
-@media (max-width: 1100px) {
+@container role-chat (max-width: 780px) {
   .role-model-text {
     display: none;
   }
@@ -1504,15 +1538,15 @@ function stop() {
 .role-chat-switch {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 28px;
-  padding: 0 10px;
-  border-radius: 4px;
+  padding: 0 8px;
+  border-radius: 6px;
   border: 1px solid var(--nx-border);
   background: var(--nx-surface);
   color: var(--nx-text-secondary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
@@ -1527,20 +1561,20 @@ function stop() {
   font-size: 15px;
 }
 
-@media (max-width: 899px) {
+@container role-chat (max-width: 640px) {
   .role-chat-switch span:last-child {
     display: none;
   }
 }
 
 .role-chat-icon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--nx-text-muted);
   cursor: pointer;
@@ -1861,7 +1895,7 @@ function stop() {
   letter-spacing: 0.04em;
 }
 
-@media (max-width: 1100px) {
+@container role-chat (max-width: 780px) {
   .role-mini-copy,
   .role-stage-detail,
   .role-stage-sync-code {
@@ -2427,41 +2461,38 @@ function stop() {
   }
 }
 
-@media (max-width: 899px) {
-  .role-stage {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
+.role-chat.is-narrow .role-stage {
+  padding-left: 14px;
+  padding-right: 14px;
+}
 
-  .role-chat-scrim {
-    display: block;
-    position: absolute;
-    inset: 0;
-    z-index: 19;
-    background: var(--nx-scrim);
-  }
+.role-chat.is-narrow .role-chat-scrim {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  background: var(--nx-scrim);
+}
 
-  .role-chat-body :deep(.dossier) {
-    position: absolute;
-    right: 0;
-    top: 56px;
-    bottom: 0;
-    width: 86%;
-    max-width: 320px;
-    z-index: 20;
-    box-shadow: var(--nx-shadow-lg);
-  }
+.role-chat.is-narrow .role-chat-body :deep(.dossier) {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: min(300px, 86%);
+  max-width: 320px;
+  z-index: 20;
+  box-shadow: var(--nx-shadow-lg);
+}
 
-  .role-msg {
-    max-width: 88%;
-  }
+.role-chat.is-narrow .role-msg {
+  max-width: 88%;
+}
 
-  .role-chat-stream,
-  .role-composer {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
-
+.role-chat.is-narrow .role-chat-stream,
+.role-chat.is-narrow .role-composer {
+  padding-left: 14px;
+  padding-right: 14px;
 }
 
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {

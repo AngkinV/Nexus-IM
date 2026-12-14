@@ -2,7 +2,7 @@
   <div class="model-picker">
     <div v-if="provider" class="catalog-controls">
       <el-select
-        filterable :teleported="isMobile" popper-class="provider-model-options" :model-value="selected?.id" :disabled="disabled || !models.length"
+        filterable :teleported="isMobile" :popper-class="['provider-model-options', $attrs['popper-class']].filter(Boolean).join(' ')" :model-value="selected?.id" :disabled="disabled || !models.length"
         :aria-label="$t('agent.providers.searchModels')" :placeholder="$t('agent.providers.searchModels')"
         @update:model-value="choose"
       >

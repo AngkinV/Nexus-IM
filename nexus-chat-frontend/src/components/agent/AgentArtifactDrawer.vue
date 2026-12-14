@@ -273,7 +273,7 @@ function toggleTask(task, event) {
 
 <template>
   <el-drawer :model-value="visible" direction="rtl" size="min(100%, 36rem)" append-to-body destroy-on-close
-    :show-close="false" :title="filename || t('title')" class="agent-artifact-drawer" modal-class="agent-artifact-scrim"
+    :show-close="false" :title="filename || t('title')" class="agent-artifact-drawer" :class="$attrs.class" modal-class="agent-artifact-scrim"
     :before-close="requestClose" @open-auto-focus="focusDrawer" @opened="focusDrawer"
     @update:model-value="value => { if (!value) requestClose() }">
     <template #header>
@@ -379,7 +379,7 @@ function toggleTask(task, event) {
       </div>
     </template>
   </el-drawer>
-  <el-dialog v-model="skillDialogOpen" :title="t('skill')" width="min(720px,94vw)" :z-index="18000" append-to-body destroy-on-close>
+  <el-dialog v-model="skillDialogOpen" :title="t('skill')" width="min(720px,94vw)" :z-index="18000" append-to-body destroy-on-close :class="$attrs.class">
     <RoleSkillsPanel v-if="skillDialogOpen" :key="`${sessionId}:${artifact?.id}`" :seed-text="raw" :artifact-id="artifact?.id" :session-id="sessionId" />
   </el-dialog>
 </template>

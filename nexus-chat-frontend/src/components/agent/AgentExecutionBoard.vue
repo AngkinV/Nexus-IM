@@ -1,12 +1,12 @@
 <template>
-  <section ref="root" class="execution-board" :class="{ open: expanded }" :aria-label="t('board')">
-    <div class="board-bar">
+  <section ref="root" class="execution-board" :class="{ open: expanded, 'wb-compact-board': compact }" :aria-label="t('board')">
+    <div v-show="!compact || expanded" class="board-bar">
       <div class="board-title"><span class="material-symbols-outlined" aria-hidden="true">account_tree</span><h3>{{ t('board') }}</h3><ElTag effect="plain" :disable-transitions="true" role="status">{{ t('state.' + view.summary.state) }}</ElTag></div>
       <AgentPixelStage v-if="view.nodes.length" class="board-lane" lane :view="view" />
       <p v-else class="board-idle">{{ t('emptyNodes') }}</p>
       <p v-if="view.summary.cancel.unconfirmed" class="board-note">{{ t('cancelPending') }}</p>
       <dl v-if="tally.length" class="board-tally"><div v-for="item in tally" :key="item.state" :class="{ bad: item.state === 'failed' }"><dd>{{ item.n }}</dd><dt>{{ t('state.' + item.state) }}</dt></div></dl>
-      <ElButton ref="boardToggle" class="board-toggle" :aria-expanded="expanded" :aria-controls="detailsId" :aria-label="t(expanded ? 'hideBoard' : 'showBoard')" :title="t(expanded ? 'hideBoard' : 'showBoard')" @click="toggle"><span v-if="outputs.length" class="file-count"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ outputs.length }}</span><span class="material-symbols-outlined" aria-hidden="true">{{ expanded ? 'expand_less' : 'expand_more' }}</span></ElButton>
+      <ElButton v-if="!compact" ref="boardToggle" class="board-toggle" :aria-expanded="expanded" :aria-controls="detailsId" :aria-label="t(expanded ? 'hideBoard' : 'showBoard')" :title="t(expanded ? 'hideBoard' : 'showBoard')" @click="toggle"><span v-if="outputs.length" class="file-count"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ outputs.length }}</span><span class="material-symbols-outlined" aria-hidden="true">{{ expanded ? 'expand_less' : 'expand_more' }}</span></ElButton>
     </div>
     <div :id="detailsId" v-show="expanded" class="board-panel" :aria-hidden="!expanded">
       <div class="bust-cell"><div ref="stageHost" class="bust" aria-hidden="true"></div><span v-if="unavailable" class="no-stage">{{ t('noWebgl') }}</span><span class="bust-caption" aria-hidden="true">NEXUS AI</span></div>
@@ -32,7 +32,7 @@ import { processMessages } from './processMessages.js'
 // The board is a slim bar that stays above the conversation: who is at work and in what
 // state, in one row. Its details open as a panel over the conversation, so reading the
 // answer never loses the bar and the bar never pushes the answer down.
-const props = defineProps({ run: { type: Object, default: null }, modelLabel: String, artifacts: { type: Array, default: undefined } })
+const props = defineProps({ run: { type: Object, default: null }, modelLabel: String, artifacts: { type: Array, default: undefined }, compact: Boolean, triggerElement: { type: Object, default: null } })
 const emit = defineEmits(['preview'])
 const { t } = useI18n({ useScope: 'local', messages: processMessages })
 const detailsId = 'execution-board-' + getCurrentInstance().uid
@@ -42,8 +42,11 @@ const outputs = computed(() => props.artifacts ?? view.value.artifacts)
 // How many recorded nodes are under way, finished and failed, counted from their reported states.
 // A count of none is left out, so the bar never carries the word for a state nothing is in.
 const UNDER_WAY = new Set(['running', 'waiting_tool', 'waiting_approval'])
-const tally = computed(() => [['running', node => UNDER_WAY.has(node.state)], ['succeeded', node => node.state === 'succeeded'], ['failed', node => node.state === 'failed']]
-  .map(([state, test]) => ({ state, n: view.value.nodes.filter(test).length })).filter(item => item.n > 0))
+const tally = computed(() => {
+  if (props.compact) return ['running','waiting_tool','waiting_approval','succeeded','failed'].map(state => ({ state, n: view.value.nodes.filter(node => node.state === state).length })).filter(item => item.n > 0)
+  return [['running', node => UNDER_WAY.has(node.state)], ['succeeded', node => node.state === 'succeeded'], ['failed', node => node.state === 'failed']]
+    .map(([state, test]) => ({ state, n: view.value.nodes.filter(test).length })).filter(item => item.n > 0)
+})
 const size = bytes => Number.isFinite(bytes) && bytes >= 0 ? (bytes < 1024 ? bytes + ' B' : (bytes / 1024).toFixed(1) + ' KB') : t('unreported')
 const artifactKey = item => JSON.stringify([item.runId ?? props.run?.runId ?? null, item.attemptId ?? item.traceId ?? null, item.id])
 const canPreview = item => item.id != null && outputs.value.filter(other => other.id === item.id).length === 1
@@ -51,11 +54,13 @@ let dispose, observer, mounted = false, loading = false
 const shouldRender = () => expanded.value && inView.value && pageVisible.value
 const visibilityChanged = () => { pageVisible.value = !document.hidden }
 function toggle() { expanded.value = !expanded.value }
-async function close() { if (!expanded.value) return; expanded.value = false; await nextTick(); (boardToggle.value?.$el || boardToggle.value)?.focus({ preventScroll: true }) }
+function trigger() { return props.triggerElement?.$el || props.triggerElement || boardToggle.value?.$el || boardToggle.value }
+async function close() { if (!expanded.value) return; expanded.value = false; await nextTick(); trigger()?.focus({ preventScroll: true }) }
+defineExpose({ expanded, toggle, close, detailsId })
 // Escape puts the panel away wherever the focus is, and hands the focus back to the control that opened it.
 function onEscape(event) { if (event.key !== 'Escape' || !expanded.value) return; event.preventDefault(); close() }
 // The panel lies over the conversation, so a press anywhere else puts it away.
-function pressedOutside(event) { if (expanded.value && root.value && !root.value.contains(event.target)) expanded.value = false }
+function pressedOutside(event) { if (expanded.value && root.value && !root.value.contains(event.target) && !trigger()?.contains(event.target) && !event.target?.closest?.('.wb-chat-menu')) expanded.value = false }
 // The 3D scene is loaded the first time the panel is opened, not with the bar.
 async function mountStage() {
   if (dispose || loading || !mounted || !stageHost.value) return

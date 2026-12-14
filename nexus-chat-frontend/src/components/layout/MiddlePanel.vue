@@ -1,8 +1,8 @@
 <template>
-  <div class="middle-panel">
+  <div class="middle-panel" :class="{ 'module-middle': !isAiAssistant }">
     <!-- AI Assistant view (Mode A) -->
     <template v-if="isAiAssistant">
-      <AgentChatView />
+      <AgentChatView ref="agentChat" />
     </template>
 
     <!-- Prism c2 / c3: directory detail cards for the selected contact / group -->
@@ -255,6 +255,7 @@ const userStore = useUserStore()
 const callStore = useCallStore()
 const { t } = useI18n()
 const messageListRef = ref(null)
+const agentChat = ref(null)
 const messageLocation = inject('messageLocation', ref(null))
 watch(messageLocation, async target => {
   if (!target || String(target.chatId) !== String(chatStore.activeChat?.id)) return
@@ -300,6 +301,12 @@ const activeView = inject('activeView', ref('chats'))
 const setActiveView = inject('setActiveView', () => {})
 const selectedContactId = inject('selectedContactId', ref(null))
 const selectedGroupId = inject('selectedGroupId', ref(null))
+
+function openWorkbenchAction(action) {
+  if (activeView.value !== 'ai' || !isAiAssistant.value || !userStore.isLoggedIn) return false
+  return agentChat.value?.openWorkbenchAction(action) ?? false
+}
+defineExpose({ openWorkbenchAction })
 
 const detailContact = computed(() => {
   if (activeView.value !== 'contacts' || selectedContactId.value == null) return null
@@ -737,6 +744,10 @@ const handleReactMessage = async (msg, emoji) => {
   min-width: 0;
 }
 
+.middle-panel.module-middle {
+  container: middle-pane / inline-size;
+}
+
 /* Faint monochrome dot grid used across Prism panes */
 .grid-overlay {
   position: absolute;
@@ -750,12 +761,13 @@ const handleReactMessage = async (msg, emoji) => {
 
 /* ── Header ─────────────────────────────────────────────── */
 .chat-header {
-  height: 56px;
-  padding: 0 24px;
+  height: var(--wb-app-height, 44px);
+  min-height: var(--wb-app-height, 44px);
+  padding: 0 16px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   background: var(--nx-surface-header);
   backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
@@ -767,7 +779,7 @@ const handleReactMessage = async (msg, emoji) => {
 .header-info {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
   cursor: pointer;
@@ -779,8 +791,8 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .avatar-frame {
-  width: 36px;
-  height: 36px;
+  width: 28px;
+  height: 28px;
   border-radius: 9999px;
   overflow: hidden;
   background: var(--nx-surface-hover);
@@ -807,8 +819,8 @@ const handleReactMessage = async (msg, emoji) => {
   position: absolute;
   bottom: 0;
   right: 0;
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 9999px;
   background: var(--tg-offline);
   box-shadow: 0 0 0 2px var(--nx-bg-chat);
@@ -828,16 +840,16 @@ const handleReactMessage = async (msg, emoji) => {
 .name-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: 28px;
+  gap: 6px;
+  min-height: 18px;
   min-width: 0;
 }
 
 .chat-name {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 18px;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.015em;
   color: var(--nx-text-strong);
   white-space: nowrap;
   overflow: hidden;
@@ -846,19 +858,19 @@ const handleReactMessage = async (msg, emoji) => {
 
 .role-chip {
   flex-shrink: 0;
-  padding: 2px 6px;
+  padding: 1px 6px;
   border-radius: 4px;
   background: var(--nx-surface-hover);
   color: var(--nx-text-secondary);
-  line-height: 16px;
+  line-height: 14px;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 11px;
+  font-size: 10px;
 }
 
 .status-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .status-pip {
@@ -874,10 +886,10 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .chat-status {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 11px;
+  line-height: 14px;
   font-weight: 500;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   color: var(--nx-text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -886,7 +898,7 @@ const handleReactMessage = async (msg, emoji) => {
 
 .blade-restore-btn {
   flex-shrink: 0;
-  margin-right: 4px;
+  margin-right: 2px;
   background: transparent;
 }
 
@@ -898,21 +910,21 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 .action-btn {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
   background: var(--nx-surface);
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--nx-text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .action-btn .material-symbols-outlined {
-  font-size: 18px;
+  font-size: 16px;
 }
 
 .action-btn:hover:not(:disabled) {
@@ -1022,9 +1034,36 @@ const handleReactMessage = async (msg, emoji) => {
 /* ── Composer ───────────────────────────────────────────── */
 .input-area {
   flex-shrink: 0;
-  padding: 0 16px 16px;
+  padding: 0 16px 12px;
   background: var(--nx-bg-chat);
   z-index: 20;
+}
+
+@container middle-pane (max-width: 480px) {
+  .chat-header {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .header-info {
+    gap: 8px;
+  }
+
+  .action-divider {
+    margin: 0 2px;
+  }
+}
+
+@container middle-pane (max-width: 420px) {
+  .role-chip {
+    display: none;
+  }
+}
+
+@container middle-pane (max-width: 760px) {
+  .standby-eye {
+    --eye-size: min(320px, 64cqi, 32vh);
+  }
 }
 
 /* ── Standby state (Prism c0) ─────────────────────────────
@@ -1375,10 +1414,20 @@ const handleReactMessage = async (msg, emoji) => {
     justify-content: flex-end;
   }
 
+  .avatar-frame {
+    width: 32px;
+    height: 32px;
+  }
+
   .action-btn,
   .mobile-back-btn {
     width: 44px;
     height: 44px;
+  }
+
+  .action-btn .material-symbols-outlined,
+  .mobile-back-btn .material-symbols-outlined {
+    font-size: 18px;
   }
 
   .input-area {

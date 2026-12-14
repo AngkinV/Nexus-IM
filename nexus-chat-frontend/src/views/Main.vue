@@ -1,10 +1,17 @@
 <template>
-  <div class="main-layout">
+  <div
+    ref="layoutRoot"
+    class="main-layout workbench-layout workbench-theme"
+    :class="{
+      'module-shell': activeView !== 'ai',
+      'wb-mobile': isMobile,
+      'wb-list-collapsed': !isMobile && listCollapsed
+    }"
+  >
+    <!-- Only the visual shell is shared. Route and chat state still own the content. -->
+    <TopBar class="workbench-app-bar" @open-command="openPalette" @open-new-chat="handleOpenNewChat" />
     <NavRail class="panel-nav" />
-
-    <!-- Prism shell: fixed 56px workspace bar above the three panes. -->
     <div class="shell-column">
-      <TopBar @open-command="openPalette" />
       <div class="shell-panes">
         <LeftPanel
           class="panel-left"
@@ -31,6 +38,7 @@
         </div>
         <MiddlePanel
           v-else
+          ref="middlePanel"
           class="panel-middle"
           :class="{ 'mobile-active': mobileMiddleVisible }"
           :inert="isMobile && !mobileMiddleVisible"
@@ -79,11 +87,12 @@
 </template>
 
 <script setup>
-import { ref, inject, provide, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, inject, provide, nextTick, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent } from '@/router/navigation'
 import NavRail from '@/components/layout/NavRail.vue'
 import TopBar from '@/components/layout/TopBar.vue'
+import '@/styles/workbench-reference.css'
 import LeftPanel from '@/components/layout/LeftPanel.vue'
 import MiddlePanel from '@/components/layout/MiddlePanel.vue'
 import RightPanel from '@/components/layout/RightPanel.vue'
@@ -118,6 +127,7 @@ const callStore = useCallStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
 const agentStore = useAgentStore()
+const middlePanel = ref(null)
 const tavernEntrance = useTavernEntrance()
 const { t } = useI18n()
 const route = useRoute()
@@ -136,16 +146,11 @@ const handleResize = () => {
   width.value = window.innerWidth
   fallbackMobile.value = readPhoneViewport()
 }
+// Tablet AI navigation starts compact without writing through to desktop preferences.
 const compactWorkbench = computed(() => activeView.value === 'ai' && !isMobile.value && width.value <= 1024)
-
-// ── Dual collapse (design: 200px<->64px dock, 320px<->44px blade) ───────────
-// [ toggles the global rail, ] toggles the message-list blade. Both live here so
-// the top bar / chat header can render their restore affordances.
 const NAV_COLLAPSE_KEY = 'prism.navCollapsed'
 const LIST_COLLAPSE_KEY = 'prism.listCollapsed'
 
-// Tablet AI navigation starts compact. Expanding it must not change another
-// section (or the user's saved desktop layout when the window grows again).
 function paneFold(key) {
   const saved = ref(localStorage.getItem(key) === '1')
   const tablet = ref(true)
@@ -178,6 +183,24 @@ const toggleCinematic = () => {
   navCollapsed.value = collapsing
   listCollapsed.value = collapsing
 }
+
+// The active control can move between the rail, ribbon and title bar on fold.
+const layoutRoot = ref(null)
+watch([navCollapsed, listCollapsed], async ([nav, list], [, oldList]) => {
+  const source = document.activeElement
+  if (isMobile.value || !layoutRoot.value?.contains(source)) return
+  let target
+  if (source.matches('[data-nav-toggle]')) {
+    target = nav || list ? '.quick-expand-btn' : '.rail-collapse-btn'
+  } else if (list !== oldList && source.matches('.blade-collapse-btn, .ribbon-expand, .blade-restore-btn, .wb-collapse-btn, .wb-hdr-restore, .wb-collapsed-list > button:first-child')) {
+    target = list ? '.ribbon-expand, .wb-collapsed-list > button:first-child' : '.blade-collapse-btn, .wb-collapse-btn'
+  }
+  if (!target) return
+  await nextTick()
+  if (!isMobile.value && (document.activeElement === source || document.activeElement === document.body)) {
+    layoutRoot.value?.querySelector(target)?.focus({ preventScroll: true })
+  }
+})
 
 const showRightPanel = ref(false)
 const mobileRoleChatOpen = ref(false)
@@ -432,10 +455,13 @@ const handlePaletteAction = (command) => {
   switch (command) {
     case 'search':
       // Focus the left-pane search field the palette points at.
-      setActiveView('chats')
-      setTimeout(() => {
-        document.querySelector('.left-panel input[type="text"]')?.focus()
-      }, 60)
+      Promise.resolve(setActiveView('chats')).then(async () => {
+        if (!mainAlive || route.name !== 'Main' || activeView.value !== 'chats') return
+        if (!isMobile.value && listCollapsed.value) toggleList()
+        await nextTick()
+        if (!mainAlive || route.name !== 'Main' || activeView.value !== 'chats') return
+        layoutRoot.value?.querySelector('.left-panel input[type="text"]')?.focus()
+      })
       break
     case 'new-chat':
       handleOpenNewChat()
@@ -542,6 +568,7 @@ provide('isMobile', isMobile)
 provide('activeView', activeView)
 provide('setActiveView', setActiveView)
 provide('openPalette', openPalette)
+provide('topBarSearch', ref(''))
 provide('navCollapsed', navCollapsed)
 provide('toggleNav', toggleNav)
 provide('listCollapsed', listCollapsed)
@@ -551,6 +578,40 @@ provide('focusAgentHistory', focusAgentHistory)
 provide('agentHistoryFocusSignal', agentHistoryFocusSignal)
 provide('newAgentSession', newAgentSession)
 provide('creatingAgentSession', creatingAgentSession)
+
+// Sibling panes share this ancestor-owned dispatcher, never ChatView's private state.
+// Opening an existing panel does not send a turn, confirm scope, or save anything.
+const workbenchActions = new Set(['providers', 'knowledge', 'memory', 'tune', 'scope', 'workspace', 'files', 'tasks', 'mcp', 'artifacts'])
+let workbenchActionGeneration = 0
+// Values alone cannot detect ai→other→ai or A→B→A during an await.
+watch(() => [activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => {
+  ++workbenchActionGeneration
+}, { flush: 'sync' })
+onUnmounted(() => { ++workbenchActionGeneration })
+const openWorkbenchAction = async (action, context = {}) => {
+  if (!workbenchActions.has(action)) return false
+  if (!mainAlive || route.name !== 'Main' || activeView.value !== 'ai' || !userStore.isLoggedIn || !context || typeof context !== 'object') return false
+  if (context.ownerId != null && String(context.ownerId) !== String(userStore.currentUser?.id)) return false
+  if (Object.hasOwn(context, 'sessionId') && String(context.sessionId ?? '') !== String(agentStore.sessionId ?? '')) return false
+  const account = userStore.captureSession(), sid = agentStore.sessionId, generation = workbenchActionGeneration
+  const current = () => {
+    const now = userStore.captureSession()
+    return mainAlive && generation === workbenchActionGeneration && route.name === 'Main' && activeView.value === 'ai' && agentStore.sessionId === sid &&
+      now.revision === account.revision && now.owner === account.owner && now.token === account.token &&
+      now.storedToken === account.storedToken && now.storedUser === account.storedUser
+  }
+  try {
+    // A mobile list has no ChatView yet. Open the existing virtual chat, not a new session.
+    if (!isAiChat.value) await openAiAssistant()
+    await nextTick()
+    if (!current()) return false
+    return middlePanel.value?.openWorkbenchAction(action) ?? false
+  } catch (error) {
+    if (current()) ElMessage.error(error?.message || t('common.failed'))
+    return false
+  }
+}
+provide('openWorkbenchAction', openWorkbenchAction)
 
 // A tiny event counter used by the standby screen to ask the left pane to open
 // its create-group dialog (the dialog instance lives inside LeftPanel).
@@ -589,7 +650,7 @@ watch([selectedContactId, selectedGroupId], ([contactId, groupId]) => {
   if (router.resolve(location).fullPath !== route.fullPath) router.replace(location)
 })
 
-// "Add contact" (nav-rail button on the contacts pane) uses the same counter.
+// Title-bar and palette actions open the same contact dialog.
 const addContactSignal = ref(0)
 provide('addContactSignal', addContactSignal)
 provide('requestAddContact', async () => {
@@ -704,7 +765,7 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* Right of the 256px rail: bar on top, panes below. */
+/* The pane column occupies the second track under the shared title bar. */
 .shell-column {
   flex: 1;
   min-width: 0;
@@ -730,7 +791,7 @@ onUnmounted(() => {
   z-index: 11;
 }
 
-/* The blade owns its own 320px <-> 44px width (see LeftPanel). */
+/* The reference shell sets the list track in both fold states. */
 .panel-left {
   flex-shrink: 0;
   height: 100%;
@@ -765,7 +826,41 @@ onUnmounted(() => {
   display: none;
 }
 
-/* Dark Mode */
+/* A narrow conversation must remain usable with its info panel open. */
+.module-shell:not(.wb-mobile) .shell-panes {
+  container: module-panes / inline-size;
+}
+
+@container module-panes (max-width: 895px) {
+  .panel-left:not(.is-collapsed) ~ .panel-right:not(.collapsed) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(280px, 100%);
+    min-width: 0;
+    z-index: 25;
+    box-shadow: var(--nx-floating-shadow);
+  }
+}
+
+@container module-panes (max-width: 683px) {
+  .panel-left.is-collapsed ~ .panel-right:not(.collapsed) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(280px, 100%);
+    min-width: 0;
+    z-index: 25;
+    box-shadow: var(--nx-floating-shadow);
+  }
+}
+
+.module-shell:not(.wb-mobile) .panel-right :deep(.panel-header) {
+  height: var(--wb-app-height);
+}
+
 /* Tablet breakpoint */
 @media (max-width: 1024px) {
   .panel-middle {
