@@ -168,3 +168,85 @@ test('late real scope save after account change cannot overwrite current confirm
   assert.equal(store.sessionId, 'B'); assert.equal(store.scopeConfirmed, true)
   assert.deepEqual(store.scopeSelection.targets, [{ type: 'group', id: 'new' }]); assert.equal(store.bindingVersion, null)
 })
+
+test('createTasksFromItems and extended schedule PATCH use session task endpoints and sync chat records', async () => {
+  await workspace()
+  const sid = 'as/sync'
+  const created = { id: 'task_sync_1', title: '确认发布时间', status: 'pending', sourceKey: 'chat_12_todos_abc', dueAt: '2026-12-20T10:00:00Z', scheduleConfirmed: false }
+  const confirmed = { ...created, scheduleConfirmed: true, scheduleConfirmedAt: '2026-12-13T04:00:00Z' }
+  reply({ attachments: [], tasks: [] }, { tasks: [created] }, confirmed)
+  await store.load(sid)
+  store.setChatSyncRecord('chat_12_todos_abc', { sourceKey: 'chat_12_todos_abc', sid, tasks: [] })
+  await store.createTasksFromItems(sid, { sourceKey: 'chat_12_todos_abc', items: [{ title: '确认发布时间', dueAt: '2026-12-20T10:00:00Z', status: 'pending', scheduleConfirmed: false }] })
+  assert.deepEqual(store.tasks, [created])
+  const updated = await store.updateTask(sid, created.id, { dueAt: '2026-12-20T10:00:00Z', scheduleConfirmed: true })
+  assert.equal(updated.scheduleConfirmed, true)
+  assert.equal(store.getChatSyncRecord('chat_12_todos_abc')?.tasks?.[0]?.scheduleConfirmed, true)
+  assert.deepEqual(requests.slice(1).map(r => [r.method, r.path, r.body]), [
+    ['post', '/agent/sessions/as%2Fsync/tasks', { sourceKey: 'chat_12_todos_abc', items: [{ title: '确认发布时间', dueAt: '2026-12-20T10:00:00Z', status: 'pending', scheduleConfirmed: false }] }],
+    ['patch', '/agent/sessions/as%2Fsync/tasks/task_sync_1', { dueAt: '2026-12-20T10:00:00Z', scheduleConfirmed: true }]
+  ])
+})
+
+test('saveScopeSelection preserves preselected scope & pending banner on failure and updates on success without auto-confirming', async () => {
+  await workspace()
+  reply({ contacts: [{ type: 'contact', id: 7 }], groups: [] }, binding(2, []))
+  await store.loadScope('as_sync')
+  store.setScope({ ...emptySelection, targets: [{ type: 'contact', id: 7 }] })
+  assert.equal(store.scopeConfirmed, false)
+
+  // 409 conflict keeps original targets & scopeConfirmed=false, clears stale bindingVersion, surfaces error
+  responses.push(() => Promise.reject(Object.assign(new Error('Binding conflict'), { response: { status: 409, data: { message: 'Binding version conflict' } } })))
+  await assert.rejects(store.saveScopeSelection('as_sync', { ...emptySelection, targets: [] }), /Binding conflict/)
+  assert.deepEqual(store.scopeSelection.targets, [{ type: 'contact', id: 7 }])
+  assert.equal(store.scopeConfirmed, false)
+  assert.equal(store.bindingVersion, null)
+  assert.equal(store.scopeError, 'Binding version conflict')
+
+  // Retry fetches fresh bindingVersion without clobbering local targets until PUT succeeds
+  reply(binding(3, [{ type: 'contact', id: 7 }]), binding(4, []))
+  await store.saveScopeSelection('as_sync', { ...emptySelection, targets: [] })
+  assert.deepEqual(store.scopeSelection.targets, [])
+  assert.equal(store.scopeConfirmed, false)
+  assert.equal(store.bindingVersion, 4)
+
+  // Session switch mid-save rejects with zero cross-mutation
+  store.setScope({ ...emptySelection, targets: [{ type: 'contact', id: 7 }] })
+  const inflight = Promise.withResolvers()
+  responses.push(() => inflight.promise)
+  const pending = store.saveScopeSelection('as_sync', { ...emptySelection, targets: [] })
+  store.select('as_other')
+  inflight.resolve(ok(binding(5, [])))
+  await assert.rejects(pending, /changed/)
+  assert.equal(store.sessionId, 'as_other')
+  assert.equal(store.bindingVersion, null)
+})
+
+test('syncSessionTasks and refreshTasks keep full multi-source server list in workspace while projecting each chat sourceKey', async () => {
+  await workspace()
+  const sid = 'as_multi'
+  const taskA = { id: 't_a', title: '来源A任务', status: 'pending', sourceKey: 'src_a' }
+  const taskB = { id: 't_b', title: '来源B任务', status: 'pending', sourceKey: 'src_b' }
+  const taskBDone = { ...taskB, status: 'done' }
+  reply({ attachments: [], tasks: [taskA, taskB] }, taskBDone, { tasks: [taskA, taskBDone] })
+
+  await store.load(sid)
+  store.setChatSyncRecord('src_a', { sourceKey: 'src_a', sid, tasks: [taskA] })
+  store.setChatSyncRecord('src_b', { sourceKey: 'src_b', sid, tasks: [taskB] })
+
+  await store.updateTask(sid, 't_b', { status: 'done' })
+  await store.refreshTasks(sid)
+
+  assert.deepEqual(store.tasks.map(t => [t.id, t.status]), [['t_a', 'pending'], ['t_b', 'done']])
+  assert.deepEqual(store.getChatSyncRecord('src_a')?.tasks?.map(t => t.id), ['t_a'])
+  assert.deepEqual(store.getChatSyncRecord('src_b')?.tasks?.map(t => [t.id, t.status]), [['t_b', 'done']])
+
+  // Late refreshTasks after switching session is rejected and cannot clobber the new session
+  const delayed = Promise.withResolvers()
+  responses.push(() => delayed.promise)
+  const reading = store.refreshTasks(sid)
+  store.select('as_next')
+  delayed.resolve(ok({ tasks: [taskA] }))
+  await assert.rejects(reading, /changed/)
+  assert.deepEqual(store.tasks, [])
+})

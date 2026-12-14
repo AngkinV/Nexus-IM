@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -95,6 +96,11 @@ public class AgentSessionService {
                         "content", m.getOrDefault("content", "")
                 ))
                 .toList();
+    }
+
+    public Optional<AgentSession> findOwned(Long userId, String sessionId) {
+        if (userId == null || sessionId == null || sessionId.isBlank()) return Optional.empty();
+        return repository.findBySessionIdAndUserId(sessionId, userId);
     }
 
     public AgentSession mustOwn(Long userId, String sessionId) {

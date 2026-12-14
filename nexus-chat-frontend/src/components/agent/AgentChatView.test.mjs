@@ -15,14 +15,40 @@ import { normalizeScope } from './scopeSelection.mjs'
 // Mount real compiled Vue components using a small in-memory renderer. This needs
 // neither a DOM package nor a live backend. Invoke the rendered controls and keep
 // Vue's real event, lifecycle, child-prop, watcher and scheduling behavior.
-const here = dirname(fileURLToPath(import.meta.url)), require = createRequire(import.meta.url)
+const here = dirname(fileURLToPath(import.meta.url)), srcRoot = resolve(here, '../..'), require = createRequire(import.meta.url)
+const axios = require('axios')
 const owned = ['AgentChatView', 'AgentComposer', 'AgentScopePanel', 'AgentWorkbenchToolbar']
+const windows = { window: globalThis.window, document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver, localStorage: globalThis.localStorage }
+const prevAxiosAdapter = axios.defaults.adapter
+function createMemoryStorage() {
+  const data = new Map()
+  return {
+    getItem(key) { return data.has(String(key)) ? data.get(String(key)) : null },
+    setItem(key, value) { data.set(String(key), String(value)) },
+    removeItem(key) { data.delete(String(key)) },
+    clear() { data.clear() }
+  }
+}
 let View, stores
 before(async () => {
+  globalThis.localStorage = createMemoryStorage()
+  axios.defaults.adapter = async config => {
+    throw Object.assign(new Error(`Unexpected HTTP request in AgentChatView unit test: ${(config.method || 'GET').toUpperCase()} ${config.url}`), { code: 'ERR_NETWORK_BLOCKED' })
+  }
   const bundle = await build({
     entryPoints: [resolve(here, 'AgentChatView.vue')], bundle: true, write: false,
     format: 'cjs', platform: 'node', packages: 'external', logLevel: 'silent',
+    define: {
+      'import.meta.env.DEV': 'true',
+      'import.meta.env.VITE_API_BASE_URL': 'undefined',
+      'import.meta.env.VITE_WS_URL': 'undefined',
+      'import.meta.env.VITE_DEV_LOOPBACK_PAIR': 'undefined',
+      'import.meta.env': '{"DEV":true}'
+    },
     plugins: [{ name: 'workbench-sfc', setup(b) {
+      // Ignore CSS side-effect imports in Node unit tests; production CSS is verified by Vite build.
+      b.onResolve({ filter: /\.css$/ }, ({ path }) => ({ path, namespace: 'style' }))
+      b.onLoad({ filter: /.*/, namespace: 'style' }, () => ({ contents: '', loader: 'js' }))
       b.onResolve({ filter: /\.vue$/ }, args => {
         const name = args.path.split('/').at(-1).slice(0, -4)
         return owned.includes(name) ? { path: resolve(here, `${name}.vue`), namespace: 'sfc' } : { path: name, namespace: 'widget' }
@@ -32,6 +58,7 @@ before(async () => {
         return { contents: compileScript(descriptor, { id: 'view-contract', inlineTemplate: true }).content, resolveDir: here }
       })
       b.onResolve({ filter: /(?:@\/stores\/|abyssStage|^element-plus$)/ }, ({ path }) => ({ path, namespace: 'boundary' }))
+      b.onResolve({ filter: /^@\// }, args => b.resolve(`./${args.path.slice(2)}`, { resolveDir: srcRoot, kind: args.kind }))
       b.onLoad({ filter: /.*/, namespace: 'boundary' }, ({ path }) => {
         if (path.endsWith('abyssStage')) return { contents: 'export function mountAbyssStage() {}' }
         // ElButton is the composer's MCP entry: a plain button is all the view contract needs of it.
@@ -48,7 +75,6 @@ before(async () => {
   Function('module', 'exports', 'require', bundle.outputFiles[0].text)(mod, mod.exports, require)
   View = mod.exports.default
 })
-const windows = { window: globalThis.window, document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver }
 const apps = []
 class Host extends EventTarget {
   constructor(tag = '') { super(); Object.assign(this, { tagName: tag.toUpperCase(), style: {}, children: [], scrollHeight: 100, clientHeight: 100, scrollTop: 0 }) }
@@ -75,7 +101,7 @@ before(() => {
   globalThis.window = Object.assign(new Host(), { performance: globalThis.performance, innerWidth: 1280, matchMedia: () => ({ matches: false }) })
   globalThis.getComputedStyle = el => ({ overflowY: el.class === 'scope-context-tools' ? 'visible' : 'hidden' }); globalThis.document = new Host(); document.body = new Host('body'); document.documentElement = new Host('html'); document.documentElement.children.push(document.body)
 })
-after(() => { apps.forEach(app => app.unmount()); Object.assign(globalThis, windows); delete globalThis.workbenchTestStores })
+after(() => { apps.forEach(app => app.unmount()); axios.defaults.adapter = prevAxiosAdapter; Object.assign(globalThis, windows); delete globalThis.workbenchTestStores })
 const remove = el => { if (el.parent) el.parent.children = el.parent.children.filter(c => c !== el) }
 const renderer = createRenderer({
   querySelector: selector => selector === 'body' ? document.body : null,
@@ -111,21 +137,31 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
       confirmScope() { calls.push(['confirm']); this.scopeSelection = normalizeScope(this.scopeSelection); this.scopeConfirmed = true },
       takeScope() { return { scopeSelection: this.scopeSelection, scopeConfirmed: true, expectedBindingVersion: 1 } },
       invalidateScope() {}, async saveScope(sid) { calls.push(['saveScope', sid]); this.scopeConfirmed = false },
+      async saveScopeSelection(sid, value) { calls.push(['saveScopeSelection', sid, value]); this.scopeSelection = normalizeScope(value); this.scopeConfirmed = false },
+      handoffNotice: null,
+      setHandoffNotice(notice) { calls.push(['handoffNotice', notice]); this.handoffNotice = notice },
+      clearHandoffNotice() { calls.push(['clearHandoffNotice']); this.handoffNotice = null },
       async upload(sid, file) { calls.push(['upload', sid, file.name]); const a = { id: 'att-1', fileName: file.name }; this.attachments.push(a); return a },
       async removeAttachment(sid, id) { calls.push(['delete', sid, id]) }, async updateTask(sid, id, status) { calls.push(['task', sid, id, status]) },
+      async refreshTasks(sid) { calls.push(['refreshTasks', sid]) },
       // Switching the workspace session is not a data load; only load() records one.
       select(sid) { this.sessionId = sid }
     }),
     agentProviders: reactive({ providers: [selected, { id: 9, purpose: 'embedding', defaultModel: 'vector-only' }],
       chatProviders: [selected], defaultProvider: selected, async fetchAll() {} }),
-    knowledge: reactive({ activeKbId: 'kb-42' }), user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one' }),
+    knowledge: reactive({ activeKbId: 'kb-42' }),
+    user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one', sessionRevision: 1,
+      captureSession() { return { revision: this.sessionRevision, token: this.token, owner: this.currentUser?.id } } }),
     // The workspace can open a group conversation it already lists; only the
     // groups the chat store holds are openable, so the stub starts empty.
     chat: reactive({ groupChats: [], clearActiveChat() { calls.push(['back']) }, setActiveChat(chat) { calls.push(['open', chat.id]) },
       async fetchChats() { calls.push(['chats']); this.groupChats = [{ id: 77, type: 'GROUP', name: 'Design review' }] } })
   }
-  const root = h(View), app = renderer.createApp({ render: () => root })
-  app.provide('isMobile', ref(false)).provide('activeView', ref('ai')).provide('toggleList', () => calls.push(['list']))
+  globalThis.localStorage.clear()
+  globalThis.localStorage.setItem('token', stores.user.token)
+  globalThis.localStorage.setItem('user', JSON.stringify(stores.user.currentUser))
+  const root = h(View), app = renderer.createApp({ render: () => root }), activeView = ref('ai')
+  app.provide('isMobile', ref(false)).provide('activeView', activeView).provide('toggleList', () => calls.push(['list']))
   app.provide('setActiveView', view => calls.push(['view', view]))
   const i18n = createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false })
   app.use(i18n)
@@ -165,7 +201,7 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
   }
   // The header has one dropdown menu, "more". The model picker is its own component.
   const menu = which => { assert.equal(which, 'more'); return walk(root).filter(n => n.type?.name === 'ElDropdown')[0] }
-  return { i18n, calls, paint, nodes, button, click, type, enter, widgets, menu, textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
+  return { i18n, calls, paint, nodes, button, click, type, enter, widgets, menu, activeView, prepareHandoff: (...args) => root.component.exposed.prepareHandoff(...args), textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
 }
 
 test('IME candidate confirmation (including keyCode 229) and Shift+Enter do not submit', async () => {
@@ -225,10 +261,11 @@ test('board selection binds the drawer to the originating run, not the newest ru
   // It is docked above the conversation: not inside the feed, which is the only part that scrolls.
   const inside = (node, found = []) => { if (node && typeof node === 'object') { found.push(node); if (node.component) inside(node.component.subTree, found); else if (Array.isArray(node.children)) node.children.flat(Infinity).forEach(child => inside(child, found)) } return found }
   const feed = v.nodes('div').find(n => n.props?.class === 'feed'), dock = v.nodes('div').find(n => n.props?.class === 'board-dock')
-  assert.ok(feed && dock)
-  assert.ok(inside(dock).includes(board) && !inside(feed).includes(board))
+  const surface = v.nodes('div').find(n => /workbench-chat-surface/.test(n.props?.class || ''))
+  assert.ok(feed && dock && surface)
+  assert.ok(inside(dock).includes(board) && !inside(feed).includes(board) && !inside(surface).includes(board) && inside(surface).includes(feed))
   const shell = v.nodes('section').find(n => /agent-chat-view/.test(n.props?.class || '')).children.flat(Infinity)
-  assert.ok(shell.indexOf(dock) > -1 && shell.indexOf(dock) < shell.indexOf(feed))
+  assert.ok(shell.indexOf(dock) > -1 && shell.indexOf(dock) < shell.indexOf(surface))
   board.props.onPreview(stores.agent.messages[0].artifacts[0]); await v.paint(); v.nodes('section')
   assert.equal(v.widgets.AgentArtifactDrawer.props.run.runId, 'run-one')
   assert.equal(v.widgets.AgentArtifactDrawer.props.artifact.name, 'one.md')
@@ -908,4 +945,77 @@ test('the receipt is what the server reported for a run, kept apart from the loc
   stores.agent.messages[0].scopeState = 'unknown'; stores.agentWorkspace.bindingVersion = null; await v.paint()
   assert.match(v.textOf(s.all('details')[0]), /No usable receipt yet/)
   assert.match(v.textOf(s.all('details')[1]), /Binding version\s+—/); assert.match(v.textOf(s.all('details')[1]), /Authorization version\s+—/, 'a version that was not reported is not made up')
+})
+
+test('prepareHandoff filters targets against loaded resources, prefills draft and attachment, and never auto-confirms or sends', async () => {
+  const v = await mount()
+  stores.agentWorkspace.attachments = [{ id: 'att-sync', fileName: 'chat-summary-77.md' }]
+  stores.agentWorkspace.tasks = [{ id: 't-1', title: 'Review', status: 'pending', sourceKey: 'chat_77_summary_abc' }]
+  stores.agentWorkspace.scopeResources = people
+  v.calls.length = 0
+
+  const applied = await v.prepareHandoff({
+    sid: 'session-one',
+    targets: [{ type: 'group', id: 77 }, { type: 'group', id: 999 }],
+    chatType: 'GROUP',
+    draftText: 'Continue working from this chat summary',
+    attachmentId: 'att-sync',
+    attachmentName: 'chat-summary-77.md',
+    taskCount: 1
+  })
+  await v.paint()
+  assert.equal(applied, true)
+  assert.deepEqual(stores.agentWorkspace.scopeSelection.targets, [{ type: 'group', id: 77 }])
+  assert.equal(stores.agentWorkspace.scopeConfirmed, false)
+  assert.deepEqual(v.calls.filter(c => ['confirm', 'saveScope', 'send'].includes(c[0])), [])
+  assert.equal(v.nodes('textarea')[0].props.value, 'Continue working from this chat summary')
+  assert.match(v.text(), /chat-summary-77\.md/)
+  assert.match(v.text(), /1 synced context file\(s\), 0 \/ 1 workbench tasks completed\./)
+  assert.equal(v.button(/^send$/i).props.disabled, true)
+
+  const unauthorized = await v.prepareHandoff({
+    sid: 'session-one',
+    targets: [{ type: 'group', id: 999 }],
+    chatType: 'GROUP',
+    draftText: 'Follow up with synced file only',
+    attachmentId: 'att-sync',
+    attachmentName: 'chat-summary-77.md',
+    taskCount: 1
+  })
+  await v.paint()
+  assert.equal(unauthorized, true)
+  assert.deepEqual(stores.agentWorkspace.scopeSelection.targets, [])
+  assert.equal(stores.agentWorkspace.handoffNotice.scopeReason, 'target_not_authorized')
+  assert.match(v.text(), /not in the authorized chat scope list/i)
+})
+
+test('prepareHandoff fails closed when unauthenticated, account revision changes, or view navigates away mid-flight', async () => {
+  const v = await mount()
+  stores.agentWorkspace.scopeResources = people
+  v.calls.length = 0
+  globalThis.localStorage.removeItem('token')
+  assert.equal(await v.prepareHandoff({ sid: 'session-one', targets: [{ type: 'group', id: 77 }], draftText: 'Blocked' }), false)
+  assert.deepEqual(v.calls.filter(c => ['loadScope', 'setScope', 'handoffNotice'].includes(c[0])), [])
+  assert.equal(v.nodes('textarea')[0].props.value, '')
+
+  globalThis.localStorage.setItem('token', stores.user.token)
+  const pendingLoad = Promise.withResolvers()
+  stores.agentWorkspace.loadScope = sid => { v.calls.push(['loadScope', sid]); return pendingLoad.promise }
+  const staleAccount = v.prepareHandoff({ sid: 'session-one', targets: [{ type: 'group', id: 77 }], draftText: 'Stale account' })
+  await v.paint()
+  stores.user.sessionRevision++
+  pendingLoad.resolve()
+  assert.equal(await staleAccount, false)
+  assert.deepEqual(v.calls.filter(c => ['setScope', 'handoffNotice'].includes(c[0])), [])
+  assert.equal(v.nodes('textarea')[0].props.value, '')
+
+  const awayLoad = Promise.withResolvers()
+  stores.agentWorkspace.loadScope = sid => { v.calls.push(['loadScope', sid]); return awayLoad.promise }
+  const leftView = v.prepareHandoff({ sid: 'session-one', targets: [{ type: 'group', id: 77 }], draftText: 'Left view' })
+  await v.paint()
+  v.activeView.value = 'chats'
+  awayLoad.resolve()
+  assert.equal(await leftView, false)
+  assert.deepEqual(v.calls.filter(c => ['setScope', 'handoffNotice'].includes(c[0])), [])
+  assert.equal(v.nodes('textarea')[0].props.value, '')
 })

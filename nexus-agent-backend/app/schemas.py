@@ -145,6 +145,14 @@ class ReplySuggestOutput(BaseModel):
     draft: str = Field(min_length=1)
     alternatives: list[str] = Field(default_factory=list)
 
+    @field_validator("draft")
+    @classmethod
+    def _non_blank_draft(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("draft must not be blank")
+        return trimmed
+
 
 class InvokeResult(BaseModel):
     scope: AuthorizedScope | None = None

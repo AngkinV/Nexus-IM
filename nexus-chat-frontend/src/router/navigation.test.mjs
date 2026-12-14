@@ -316,6 +316,19 @@ test('a delayed tavern commit cannot override a newer main-module destination', 
   assert.equal(readMainState(router.currentRoute.value.query).view, 'groups')
 })
 
+test('mainLocation clears contactId/groupId only when clearDirectorySelection is requested and preserves unrelated query', () => {
+  const kept = mainLocation('chats', { contactId: '3', groupId: '4', tab: 'keep' })
+  assert.equal(kept.query.contactId, '3')
+  assert.equal(kept.query.groupId, '4')
+  assert.equal(kept.query.tab, 'keep')
+
+  const cleared = mainLocation('chats', { contactId: '3', groupId: '4', tab: 'keep' }, { clearDirectorySelection: true })
+  assert.equal(cleared.query.view, 'chats')
+  assert.equal(cleared.query.contactId, undefined)
+  assert.equal(cleared.query.groupId, undefined)
+  assert.equal(cleared.query.tab, 'keep')
+})
+
 const escapeEvent = () => ({ key: 'Escape', preventDefault() { this.defaultPrevented = true }, stopPropagation() {} })
 
 test('actual settings Escape clears search, then blurs it, before navigating back', () => {

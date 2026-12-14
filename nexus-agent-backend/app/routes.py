@@ -83,6 +83,39 @@ def health():
     }
 
 
+_FAIL_CLOSED_INVOKE_OPS = {"CHAT_SUMMARY", "TODO_EXTRACT", "REPLY_SUGGEST"}
+
+
+def _invoke_error_response(
+    trace_id: str,
+    *,
+    code: str,
+    message: str,
+    finish_reason: str,
+    reason: str | None = None,
+    output_error: str | None = None,
+) -> JSONResponse:
+    status = 502
+    if code == "AGENT_PARAM_40001":
+        status = 400
+    elif code == "AGENT_AUTHZ_40301":
+        status = 403
+    elif code == "AGENT_TIMEOUT_50401" or finish_reason == "timeout":
+        status = 504
+        code = "AGENT_TIMEOUT_50401"
+    body: dict[str, object] = {
+        "code": code,
+        "message": message[:200],
+        "traceId": trace_id,
+        "finishReason": finish_reason,
+    }
+    if reason:
+        body["reason"] = reason
+    if output_error:
+        body["outputError"] = output_error[:200]
+    return JSONResponse(status_code=status, content=body)
+
+
 @router.post("/v1/agent/invoke", response_model=InvokeResponse)
 async def invoke(request: InvokeRequest, ctx: dict = Depends(verify_internal_signature)):
     if request.actor.userId != ctx["actorUserId"]:
@@ -92,12 +125,62 @@ async def invoke(request: InvokeRequest, ctx: dict = Depends(verify_internal_sig
 
     final: dict | None = None
     error_message: str | None = None
+    error_code: str | None = None
+    error_reason: str | None = None
     # Non-streaming callers have no way to continue a run, so a failed one is not kept.
     async for event in run_agent(request, provider=ctx.get("provider"), keep_failed=False):
         if event.name == "__final__":
             final = event.data["result"]
         elif event.name == "error":
+            error_code = event.data.get("code") or error_code
+            error_reason = event.data.get("reason") or error_reason
             error_message = event.data.get("message") or "model call failed"
+    op = request.session.operationType
+    if op in _FAIL_CLOSED_INVOKE_OPS:
+        finish_reason = (final or {}).get("finishReason") or "error"
+        output_error = (final or {}).get("outputError")
+        if final is None or finish_reason != "stop" or error_message is not None:
+            code = error_code or ("AGENT_TIMEOUT_50401" if finish_reason == "timeout" else "AGENT_MODEL_50202")
+            message = output_error or error_message or f"{op} failed ({finish_reason})"
+            return _invoke_error_response(
+                request.traceId,
+                code=code,
+                message=message,
+                finish_reason=finish_reason,
+                reason=error_reason,
+                output_error=output_error,
+            )
+        if op == "TODO_EXTRACT" and not isinstance(final.get("todos"), list):
+            return _invoke_error_response(
+                request.traceId,
+                code="AGENT_MODEL_50202",
+                message=output_error or "Todo extraction did not return a valid todo list",
+                finish_reason="invalid_output",
+                output_error=output_error,
+            )
+        if op == "CHAT_SUMMARY" and (not isinstance(final.get("answer"), str) or not final["answer"].strip()):
+            return _invoke_error_response(
+                request.traceId,
+                code="AGENT_MODEL_50202",
+                message="Chat summary returned empty content",
+                finish_reason="invalid_output",
+            )
+        if op == "REPLY_SUGGEST":
+            draft = final.get("draft")
+            alternatives = final.get("alternatives")
+            valid_alternatives = alternatives is None or (
+                isinstance(alternatives, list) and all(isinstance(item, str) for item in alternatives)
+            )
+            if not isinstance(draft, str) or not draft.strip() or not valid_alternatives:
+                return _invoke_error_response(
+                    request.traceId,
+                    code="AGENT_MODEL_50202",
+                    message=output_error or "Reply suggestion did not return a valid draft",
+                    finish_reason="invalid_output",
+                    output_error=output_error,
+                )
+        return InvokeResponse(traceId=request.traceId, result=InvokeResult(**final))
+
     if final is None:
         final = InvokeResult(answer="", usage=TokenUsage(), finishReason="error").model_dump()
     if error_message and not final.get("answer"):

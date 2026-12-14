@@ -128,9 +128,12 @@ public class AgentGatewayService {
         String traceId = "tr_" + UUID.randomUUID().toString().replace("-", "");
         String ephemeralSessionId = "as_oneshot_" + UUID.randomUUID().toString().replace("-", "");
 
-        if(scopeService==null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301,"Scope authority unavailable");
-        if(extra!=null && extra.keySet().stream().anyMatch(k -> !java.util.Set.of("summaryRangeType","rangeValue","targetMessageId","tone","length").contains(k)))
-            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301,"Reserved one-shot input");
+        if (scopeService == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+        java.util.Set<String> allowedExtra = operationType == AgentEnums.OperationType.CHAT_SUMMARY
+                ? java.util.Set.of("summaryRangeType", "rangeValue", "outputStyle", "targetMessageId", "tone", "length")
+                : java.util.Set.of("summaryRangeType", "rangeValue", "targetMessageId", "tone", "length");
+        if (extra != null && extra.keySet().stream().anyMatch(k -> !allowedExtra.contains(k)))
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Reserved one-shot input");
         req.setRunId("r_"+UUID.randomUUID().toString().replace("-", ""));
         req.setAuthorizedScope(scopeService.authorizeOneShotChat(actorUserId,ephemeralSessionId,req.getRunId(),chatId));
 
@@ -160,6 +163,8 @@ public class AgentGatewayService {
                 throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Python agent returned non-2xx");
             }
             return response.getBody() == null ? Map.of() : response.getBody();
+        } catch (org.springframework.web.client.HttpStatusCodeException e) {
+            throw translateOneShotHttpError(e);
         } catch (AgentException e) {
             throw e;
         } catch (Exception e) {
@@ -180,6 +185,43 @@ public class AgentGatewayService {
                 }
             }
         }
+    }
+
+    private AgentException translateOneShotHttpError(org.springframework.web.client.HttpStatusCodeException ex) {
+        int status = ex.getStatusCode().value();
+        AgentErrorCode code = switch (status) {
+            case 400 -> AgentErrorCode.AGENT_PARAM_40001;
+            case 403 -> AgentErrorCode.AGENT_AUTHZ_40301;
+            case 504 -> AgentErrorCode.AGENT_TIMEOUT_50401;
+            default -> AgentErrorCode.AGENT_MODEL_50202;
+        };
+        String message = "Python agent returned " + status;
+        Map<String, Object> details = new LinkedHashMap<>();
+        String raw = ex.getResponseBodyAsString();
+        if (raw != null && !raw.isBlank()) {
+            try {
+                Map<?, ?> parsed = objectMapper.readValue(raw, Map.class);
+                if (parsed.get("code") instanceof String rawCode) {
+                    for (AgentErrorCode candidate : AgentErrorCode.values()) {
+                        if (candidate.name().equals(rawCode)) {
+                            code = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (parsed.get("message") instanceof String rawMsg && !rawMsg.isBlank()) {
+                    message = rawMsg.length() > 200 ? rawMsg.substring(0, 200) : rawMsg;
+                }
+                for (String key : java.util.List.of("reason", "finishReason", "outputError")) {
+                    if (parsed.get(key) instanceof String val && !val.isBlank()) {
+                        details.put(key, val.length() > 200 ? val.substring(0, 200) : val);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Non-JSON error body falls back to status-based code and generic message.
+            }
+        }
+        return new AgentException(code, message, details);
     }
 
     public Map<String, Object> pendingRuns(Long actorUserId, String traceId, String sessionId) {

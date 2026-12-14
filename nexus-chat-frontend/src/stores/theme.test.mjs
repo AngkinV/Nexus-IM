@@ -437,5 +437,54 @@ test('batch-5 command palette, modals, chat list, social module and tavern sideb
   assert.match(roleSettings, /\.role-avatar img\s*\{[\s\S]*?filter:\s*grayscale\(1\)/)
 })
 
+test('light chat reference stylesheet stays locally scoped without mutating :root or dark mode, and mounts textless particle loaders', () => {
+  const chatRef = readSource('src/styles/chat-reference.css')
+  assert.match(chatRef, /\[data-theme="light"\]\s+\.nx-chat-reference\s*\{/)
+  assert.doesNotMatch(chatRef, /:root\b|\[data-theme="dark"\]/)
+  for (const token of [
+    '#faf8ff',
+    'rgba(255, 255, 255, 0.8)',
+    'rgba(255, 255, 255, 0.7)',
+    '#eeedf6',
+    '#f4f2fc',
+    '#EEF0FF',
+    '#E0E4FA',
+    '#1E2028',
+    '#F5F6FA',
+    '#E5E7EB',
+    '#F7F8FC',
+    '#ffffff',
+    '0 4px 20px rgba(28, 28, 33, 0.06)',
+    '#1c1c21',
+    '#000000',
+    '#434CE6'
+  ]) {
+    assert.ok(chatRef.includes(token), `chat-reference.css must include ${token}`)
+  }
+
+  const middle = readSource('src/components/layout/MiddlePanel.vue')
+  assert.match(middle, /class="chat-stage nx-chat-reference"/)
+  assert.match(middle, /import '@\/styles\/chat-reference\.css'/)
+  assert.match(middle, /<ParticleSphereLoader[\s\S]*?size="md"[\s\S]*?:visible="isLoadingMessages && !currentMessages\.length"[\s\S]*?:active="isLoadingMessages && !currentMessages\.length"/)
+  assert.match(middle, /:loading-older="loadingOlder"/)
+  assert.match(middle, /chat\.messagesLoadFailed/)
+  assert.match(middle, /common\.retry/)
+  assert.doesNotMatch(middle, /<ComputerEye\b|import ComputerEye\b/)
+
+  const msgList = readSource('src/components/chat/MessageList.vue')
+  assert.match(msgList, /<ParticleSphereLoader[\s\S]*?size="sm"[\s\S]*?:visible="loadingOlder"[\s\S]*?:active="loadingOlder"/)
+  assert.match(msgList, /\.bubble-in\s*\{[\s\S]*?border:\s*1px solid var\(--nx-chat-bubble-in-border,\s*var\(--nx-border-subtle\)\)/)
+  assert.match(msgList, /\.bubble-out\s*\{[\s\S]*?border:\s*1px solid var\(--nx-chat-bubble-out-border,\s*transparent\)/)
+  assert.match(msgList, /\.message-image\s*\{[\s\S]*?filter:\s*grayscale\(100%\)\s*contrast\(1\.05\)/)
+  assert.match(msgList, /\.video-content\s*\{[\s\S]*?filter:\s*grayscale\(100%\)\s*contrast\(1\.05\)/)
+  assert.match(msgList, /\.audio-content\s*\{[\s\S]*?filter:\s*grayscale\(100%\)/)
+
+  const msgInput = readSource('src/components/chat/MessageInput.vue')
+  assert.match(msgInput, /var\(--nx-chat-input-shadow,\s*0 0 0 0 transparent\)/)
+  assert.match(msgInput, /background:\s*var\(--nx-chat-send-bg,\s*var\(--nx-primary\)\)/)
+  assert.match(msgInput, /color:\s*var\(--nx-chat-send-text,\s*var\(--nx-on-primary\)\)/)
+  assert.match(msgInput, /background:\s*var\(--nx-chat-send-hover,\s*var\(--nx-primary-hover\)\)/)
+})
+
 
 

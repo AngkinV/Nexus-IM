@@ -114,15 +114,57 @@
         </template>
       </div>
     </div>
-    <p v-if="scopePending && draft.trim() && !busy" class="feedback" role="status">{{ g('agentScope.confirmFirst') }} <button type="button" @click="scopePanel.open()">{{ g('agentScope.openPanel') }}</button></p>
+    <div v-if="activeHandoff" class="handoff-banner" role="status">
+      <div class="handoff-banner-main">
+        <span class="material-symbols-outlined" aria-hidden="true">task_alt</span>
+        <span class="handoff-banner-text">
+          {{ g('chat.ai.workbenchSyncedBanner', { files: workspace.attachments.length, done: taskProgress.done, total: taskProgress.total }) }}
+        </span>
+      </div>
+      <div class="handoff-banner-actions">
+        <button type="button" class="scope-guide-btn" @click="openWorkspace">{{ t('workspace') }}</button>
+        <button type="button" class="scope-guide-close" :aria-label="g('common.close')" @click="workspace.clearHandoffNotice?.()"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
+      </div>
+    </div>
+    <p v-if="activeHandoff?.scopeReason" class="scope-reason-banner" role="status">
+      <span class="material-symbols-outlined" aria-hidden="true">info</span>
+      <span>{{ g(activeHandoff.scopeReason === 'peer_unresolvable' ? 'chat.ai.scopePeerUnresolvable' : 'chat.ai.scopeTargetNotAuthorized') }}</span>
+      <button type="button" class="scope-guide-btn" @click="openScope">{{ g('agentScope.openPanel') }}</button>
+    </p>
+    <div v-if="scopePending && !busy" class="scope-pending-banner" role="status">
+      <span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>
+      <span class="scope-pending-text">{{ g('agentScope.confirmFirst') }}</span>
+      <div class="scope-pending-actions"><button type="button" class="scope-primary-btn" @click="openScope">{{ g('agentScope.openPanel') }}</button>
+        <button type="button" class="scope-guide-btn" :disabled="clearingScope || !agent.sessionId" @click="useSyncedContextOnly">{{ g('chat.ai.useSyncedOnly') }}</button>
+      </div>
+    </div>
     <p v-if="uploading" role="status" class="feedback">{{ t('uploading') }}</p>
     <p v-if="errorText" class="feedback" role="alert">{{ errorText }} <button v-if="retryFile" type="button" @click="upload([retryFile])">{{ t('retry') }}</button></p>
     <div v-if="web || collaboration" class="disclosure" role="status"><span v-if="web">{{ t('webHint') }}</span><span v-if="collaboration">{{ t('collaborationHint') }}</span></div>
-    <el-dialog v-model="workspaceOpen" :title="t('workspace')" width="min(92vw, 520px)" append-to-body :class="props.workbench ? 'wb-overlay wb-workspace-dialog' : undefined">
+    <el-dialog v-model="workspaceOpen" :title="t('workspace')" width="min(92vw, 560px)" append-to-body :class="props.workbench ? 'wb-overlay wb-workspace-dialog' : undefined">
       <section class="workspace"><h4>{{ t('files') }}</h4><p v-if="!workspace.attachments.length">{{ t('noFiles') }}</p>
-        <div v-for="file in workspace.attachments" :key="file.id" class="file-row"><label><input type="checkbox" :checked="selection.includes(file.id)" :disabled="!selection.includes(file.id) && selection.length >= 4" @change="toggle(file)" /> {{ file.fileName }}</label><button type="button" :title="g('common.delete')" @click="removeFile(file)">{{ g('common.delete') }}</button></div>
-        <h4>{{ t('tasks') }}</h4><p v-if="!workspace.tasks.length">{{ t('noTasks') }}</p>
-        <label v-for="task in workspace.tasks" :key="task.id" class="task-row" :aria-busy="taskPending(task) || undefined"><input type="checkbox" :data-task-id="task.id" :checked="task.status === 'done'" :disabled="taskPending(task) || agent.switching || !user.isLoggedIn || !agent.sessionId || workspace.sessionId !== agent.sessionId" @change="changeTask(task, $event)" /> {{ task.title }}<small v-if="taskPending(task)" role="status">{{ t('taskSaving') }}</small></label>
+        <div v-for="file in workspace.attachments" :key="file.id" class="file-row" :class="{ 'is-highlighted': activeHandoff?.attachmentId === file.id }"><label><input type="checkbox" :checked="selection.includes(file.id)" :disabled="!selection.includes(file.id) && selection.length >= 4" @change="toggle(file)" /> {{ file.fileName }}</label><button type="button" :title="g('common.delete')" @click="removeFile(file)">{{ g('common.delete') }}</button></div>
+        <div class="workspace-task-head">
+          <h4>{{ t('tasks') }}</h4>
+          <span v-if="workspace.tasks.length" class="workspace-task-progress">{{ g('chat.ai.taskProgress', { done: taskProgress.done, total: taskProgress.total }) }}</span>
+        </div>
+        <p v-if="!workspace.tasks.length">{{ t('noTasks') }}</p>
+        <div v-for="task in workspace.tasks" :key="task.id" class="task-row-wrap" :class="{ 'is-highlighted': Boolean(task.sourceKey && activeHandoff) }">
+          <label class="task-row" :aria-busy="taskPending(task) || isTaskBusy(task.id) || undefined"><input type="checkbox" :data-task-id="task.id" :checked="task.status === 'done'" :disabled="taskPending(task) || isTaskBusy(task.id) || agent.switching || !user.isLoggedIn || !agent.sessionId || workspace.sessionId !== agent.sessionId" @change="changeTask(task, $event)" /> <span :class="{ 'task-done': task.status === 'done' }">{{ task.title }}</span><small v-if="taskPending(task) || isTaskBusy(task.id)" role="status">{{ t('taskSaving') }}</small></label>
+          <div class="task-meta-line">
+            <span v-if="task.owner" class="task-meta-text">{{ g('chat.ai.ownerLabel') }}: {{ task.owner }}</span>
+            <span class="task-sched-pill" :class="isTaskScheduleConfirmed(task) ? 'is-confirmed' : ''">{{ isTaskScheduleConfirmed(task) ? g('chat.ai.scheduleConfirmed') : task.dueAt ? g('chat.ai.scheduleSuggested') : g('chat.ai.scheduleUnset') }}</span>
+            <span v-if="task.dueAt" class="task-meta-text">{{ formatTaskDueAt(task.dueAt) }}</span>
+            <button v-if="task.dueAt && !isTaskScheduleConfirmed(task) && isValidTaskDueAt(task.dueAt)" type="button" class="task-mini-btn" :disabled="taskPending(task) || isTaskBusy(task.id)" @click="confirmTaskSchedule(task)">{{ g('chat.ai.confirmSchedule') }}</button>
+            <button type="button" class="task-mini-btn" :disabled="taskPending(task) || isTaskBusy(task.id)" @click="openTaskSchedule(task)">{{ g(task.dueAt ? 'chat.ai.adjustSchedule' : 'chat.ai.pickSchedule') }}</button>
+          </div>
+          <div v-if="editingTaskId === task.id" class="task-sched-editor">
+            <input v-model="taskScheduleValue" type="datetime-local" :disabled="taskPending(task) || isTaskBusy(task.id)" :aria-label="g('chat.ai.dueAtLabel')" />
+            <button type="button" class="task-mini-btn" :disabled="taskPending(task) || isTaskBusy(task.id) || !taskScheduleValue" @click="saveTaskSchedule(task)">{{ g('chat.ai.confirmSchedule') }}</button>
+            <button v-if="task.dueAt" type="button" class="task-mini-btn" :disabled="taskPending(task) || isTaskBusy(task.id)" @click="clearTaskSchedule(task)">{{ g('chat.ai.clearSchedule') }}</button>
+            <button type="button" class="task-mini-btn" :disabled="taskPending(task) || isTaskBusy(task.id)" @click="closeTaskSchedule">{{ g('common.cancel') }}</button>
+          </div>
+        </div>
         <p v-if="errorText" role="alert">{{ errorText }}</p>
       </section>
     </el-dialog>
@@ -134,6 +176,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElButton, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { agentOwnerId } from '@/services/agentApi'
 import { useAgentStore } from '@/stores/agent'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
@@ -143,6 +186,7 @@ import ModelChannelSwitcher from './ModelChannelSwitcher.vue'
 import KnowledgeBaseSelector from './KnowledgeBaseSelector.vue'
 import AgentScopePanel from './AgentScopePanel.vue'
 import AgentMcpManager from './AgentMcpManager.vue'
+import { formatTaskDueAt, isTaskScheduleConfirmed, isValidTaskDueAt, localInputToIsoInstant, summarizeTaskProgress, toDateTimeLocalInput } from '../chat/chatAi.mjs'
 
 const props = defineProps({
   options: { type: Object, required: true }, mcpRunAuthorization: { type: Object, default: null },
@@ -189,10 +233,21 @@ onBeforeUnmount(() => syncMotion(false))
 const draft = ref(''), input = ref(null), picker = ref(null), composing = ref(false)
 const selection = ref([]), web = ref(false), collaboration = ref(false), workspaceOpen = ref(false)
 const mcpOpen = ref(false), scopePanel = ref(null), modelPicker = ref(null), toolsMenuOpen = ref(false), attachMenuHost = ref(null)
-const submitting = ref(false), uploading = ref(false), errorText = ref(''), retryFile = ref(null)
+const submitting = ref(false), uploading = ref(false), clearingScope = ref(false), errorText = ref(''), retryFile = ref(null)
+const editingTaskId = ref(null), taskScheduleValue = ref(''), taskBusyIds = ref(new Set())
+const isTaskBusy = id => Boolean(id && taskBusyIds.value.has(id))
+const markTaskBusy = (id, active) => {
+  if (!id) return
+  const next = new Set(taskBusyIds.value)
+  if (active) next.add(id)
+  else next.delete(id)
+  taskBusyIds.value = next
+}
 const count = computed(() => Array.from(draft.value).length)
 const busy = computed(() => agent.switching || submitting.value || agent.streaming)
 const selected = computed(() => workspace.attachments.filter(f => selection.value.includes(f.id)))
+const activeHandoff = computed(() => workspace.handoffNotice && workspace.handoffNotice.sid === agent.sessionId ? workspace.handoffNotice : null)
+const taskProgress = computed(() => summarizeTaskProgress(workspace.tasks))
 // Selecting chats to read is not consent to read them: with targets chosen, each
 // request waits for its own confirmation in the scope panel.
 const scopePending = computed(() => workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed)
@@ -230,11 +285,12 @@ const messageOf = err => err?.response?.data?.message || err?.message || g('comm
 watch(() => agent.sessionId, (sid, previous) => {
   workspace.select(sid)
   if (!previous || previous === sid) return
-  epoch++; draft.value = ''; selection.value = []; retryFile.value = null; errorText.value = ''; workspaceOpen.value = false; uploading.value = false; submitting.value = false
+  epoch++; draft.value = ''; selection.value = []; retryFile.value = null; errorText.value = ''; workspaceOpen.value = false; uploading.value = false; submitting.value = false; clearingScope.value = false; editingTaskId.value = null; taskScheduleValue.value = ''; taskBusyIds.value = new Set()
 })
 watch(() => [user.currentUser?.id, user.token], () => {
   epoch++; draft.value = ''; selection.value = []; retryFile.value = null; errorText.value = ''
-  uploading.value = submitting.value = false; web.value = collaboration.value = false; closePanels()
+  uploading.value = submitting.value = clearingScope.value = false; web.value = collaboration.value = false
+  editingTaskId.value = null; taskScheduleValue.value = ''; taskBusyIds.value = new Set(); closePanels()
 }, { flush: 'sync' })
 watch(() => [activeView.value, agent.sessionId, user.currentUser?.id, user.token, props.workbench], () => {
   ++actionEpoch; clearTaskLocks()
@@ -250,7 +306,13 @@ function inputChanged(event) {
 }
 function endComposition(e) { composing.value = false; inputChanged(e) }
 function keyDown(e) { if (e.key !== 'Enter' || e.shiftKey || e.isComposing || composing.value || e.keyCode === 229) return; e.preventDefault(); send() }
-function prefill(value) { updateDraft(value); input.value?.focus() }
+function prefill(value, meta = null) {
+  updateDraft(value)
+  if (meta?.attachmentId && workspace.attachments.some(f => f.id === meta.attachmentId) && !selection.value.includes(meta.attachmentId) && selection.value.length < 4) {
+    selection.value = [...selection.value, meta.attachmentId]
+  }
+  input.value?.focus()
+}
 function openScope() { if (!scopePanel.value) return false; scopePanel.value.open(); return true }
 function openMcp() { if (agent.switching) return false; mcpOpen.value = true; return true }
 function closePanels() { toolsMenuOpen.value = workspaceOpen.value = mcpOpen.value = false; scopePanel.value?.close?.(); modelPicker.value?.close?.() }
@@ -332,7 +394,9 @@ async function changeTask(task, event) {
   const ownsLock = () => taskLocks.get(key) === lock
   taskLocks.set(key, lock); pendingTaskKeys.value.add(key)
   try {
-    const saved = await workspace.updateTask(sid, id, targetStatus)
+    const saved = await workspace.updateTask(sid, id, { status: targetStatus })
+    if (!current() || !ownsLock()) return
+    await workspace.refreshTasks(sid)
     if (!current() || !ownsLock()) return
     const authoritative = workspace.tasks.find(row => String(row.id) === String(id))
     if (String(saved?.id) !== String(id) || !['pending','done'].includes(authoritative?.status)) errorText.value = t('taskStateUnreported')
@@ -348,6 +412,55 @@ async function changeTask(task, event) {
         // Disabled is owned by the reactive binding, avoiding DOM/VNode drift on a rapid context round trip.
       }
     }
+  }
+}
+async function patchComposerTask(task, patch) {
+  const sid = agent.sessionId
+  const startOwner = agentOwnerId()
+  if (!alive || !sid || !startOwner || !task?.id || taskPending(task) || isTaskBusy(task.id)) return false
+  const start = epoch, ticket = actionEpoch, view = activeView.value, workbench = props.workbench
+  const isCurrent = () => alive && start === epoch && ticket === actionEpoch && agent.sessionId === sid && workspace.sessionId === sid && view === activeView.value && workbench === props.workbench && agentOwnerId() === startOwner
+  markTaskBusy(task.id, true)
+  errorText.value = ''
+  try {
+    await workspace.updateTask(sid, task.id, patch)
+    if (!isCurrent()) return false
+    await workspace.refreshTasks(sid)
+    return isCurrent()
+  } catch (e) {
+    if (isCurrent()) errorText.value = messageOf(e)
+    return false
+  } finally {
+    markTaskBusy(task.id, false)
+  }
+}
+function openTaskSchedule(task) { editingTaskId.value = task.id; taskScheduleValue.value = toDateTimeLocalInput(task.dueAt) }
+function closeTaskSchedule() { editingTaskId.value = null; taskScheduleValue.value = '' }
+async function confirmTaskSchedule(task) {
+  if (!isValidTaskDueAt(task.dueAt)) { openTaskSchedule(task); return }
+  await patchComposerTask(task, { dueAt: task.dueAt, scheduleConfirmed: true })
+}
+async function saveTaskSchedule(task) {
+  const iso = localInputToIsoInstant(taskScheduleValue.value)
+  if (!iso) { errorText.value = g('chat.ai.invalidSchedule'); return }
+  if (await patchComposerTask(task, { dueAt: iso, scheduleConfirmed: true })) closeTaskSchedule()
+}
+async function clearTaskSchedule(task) {
+  if (await patchComposerTask(task, { dueAt: null, scheduleConfirmed: false })) closeTaskSchedule()
+}
+async function useSyncedContextOnly() {
+  const sid = agent.sessionId
+  const startOwner = agentOwnerId()
+  if (!alive || !sid || !startOwner || clearingScope.value || busy.value) return
+  const start = epoch
+  const isCurrent = () => alive && start === epoch && agent.sessionId === sid && agentOwnerId() === startOwner
+  clearingScope.value = true; errorText.value = ''
+  try {
+    await workspace.saveScopeSelection(sid, { targets: [], timeRange: workspace.scopeSelection.timeRange })
+  } catch (e) {
+    if (isCurrent()) errorText.value = messageOf(e)
+  } finally {
+    if (isCurrent()) clearingScope.value = false
   }
 }
 </script>
@@ -388,8 +501,32 @@ textarea::placeholder{color:var(--field-placeholder)}
 .selected-files .material-symbols-outlined{font-size:14px}
 .feedback button,.file-row button{text-decoration:underline}
 .feedback{margin:5px 8px 0}
+.handoff-banner,.scope-pending-banner,.scope-reason-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:8px 2px 0;padding:8px 12px;border-radius:12px;border:1px solid var(--nx-border);background:var(--nx-surface);font-size:12px;line-height:1.45;color:var(--nx-text-primary)}
+.scope-pending-banner{border-color:var(--nx-chat-accent,var(--nx-primary));background:var(--nx-chat-accent-soft,var(--nx-surface-hover))}
+.handoff-banner-main,.handoff-banner-actions,.scope-pending-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.scope-pending-text{flex:1;min-width:160px;font-weight:500;color:var(--nx-text-strong)}
+.scope-reason-banner{justify-content:flex-start;color:var(--nx-text-secondary)}
+.scope-guide-btn,.scope-primary-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11.5px;font-weight:500;cursor:pointer}
+.scope-guide-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
+.scope-primary-btn{border-color:var(--nx-chat-accent,var(--nx-primary));background:var(--nx-chat-accent,var(--nx-primary));color:#ffffff}
+.scope-primary-btn:hover:not(:disabled){opacity:.92;color:#ffffff}
+.scope-guide-close{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;color:var(--nx-text-secondary)}
+.scope-guide-close:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}
 .workspace h4{font-weight:600;margin:14px 0 6px}
+.workspace-task-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px}
+.workspace-task-head h4{margin:0}
+.workspace-task-progress{font-size:11px;font-weight:600;color:var(--nx-text-secondary)}
 .file-row,.task-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;overflow-wrap:anywhere}
+.file-row.is-highlighted,.task-row-wrap.is-highlighted{padding:6px 8px;border-radius:8px;background:var(--nx-chat-accent-soft,var(--nx-surface-hover))}
+.task-row-wrap{display:flex;flex-direction:column;gap:4px;padding:4px 0;border-bottom:1px solid var(--nx-border-subtle)}
+.task-done{text-decoration:line-through;color:var(--nx-text-muted)}
+.task-meta-line,.task-sched-editor{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-left:22px}
+.task-meta-text{font-size:11px;color:var(--nx-text-muted)}
+.task-sched-pill{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--nx-border);color:var(--nx-text-secondary)}
+.task-sched-pill.is-confirmed{border-color:var(--nx-chat-accent,var(--nx-primary));color:var(--nx-chat-accent,var(--nx-text-strong))}
+.task-mini-btn{padding:1px 7px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-secondary);font-size:10.5px;cursor:pointer}
+.task-mini-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
+.task-sched-editor input{height:26px;padding:0 6px;border-radius:6px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11px}
 .workspace input{accent-color:var(--nx-primary)}
 .task-row{justify-content:flex-start}
 .composer-foot button:focus-visible{outline:2px solid var(--nx-primary);outline-offset:2px}

@@ -29,10 +29,36 @@ JAVA_TOKEN = "eval-internal-token"
 EVAL_API_KEY = "sk-eval-credential-marker"
 
 
+EXPECTED_ERROR_KEYS = frozenset({"code", "reason", "finishReason", "status"})
+
+
+def _validate_expected_error(spec: Any, *, case_id: str | None = None) -> dict[str, Any]:
+    prefix = f"case {case_id!r}: " if case_id else ""
+    assert isinstance(spec, dict) and spec, f"{prefix}expectedError must be a non-empty object"
+    unknown = set(spec) - EXPECTED_ERROR_KEYS
+    assert not unknown, f"{prefix}unknown expectedError keys: {sorted(unknown)}"
+    assert isinstance(spec.get("code"), str) and spec["code"].strip(), f"{prefix}expectedError.code must be a non-empty string"
+    if "reason" in spec:
+        assert isinstance(spec["reason"], str) and spec["reason"].strip(), f"{prefix}expectedError.reason must be a non-empty string"
+    if "finishReason" in spec:
+        assert isinstance(spec["finishReason"], str) and spec["finishReason"].strip(), f"{prefix}expectedError.finishReason must be a non-empty string"
+    if "status" in spec:
+        assert isinstance(spec["status"], int) and not isinstance(spec["status"], bool), f"{prefix}expectedError.status must be an integer"
+    return spec
+
+
 def load_cases() -> list[dict[str, Any]]:
     cases = [json.loads(line) for line in CASES_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
     ids = [c["id"] for c in cases]
     assert len(ids) == len(set(ids)), "duplicate case id in cases.jsonl"
+    for case in cases:
+        expect = case.get("expect") or {}
+        if "expectedError" in expect:
+            spec = _validate_expected_error(expect["expectedError"], case_id=case["id"])
+            if "finishReason" in spec and "finishReason" in expect:
+                assert spec["finishReason"] == expect["finishReason"], (
+                    f"case {case['id']!r}: expectedError.finishReason does not match expect.finishReason"
+                )
     return cases
 
 
@@ -465,6 +491,33 @@ def check_invariants(run: EvalRun) -> None:
     assert run.rag_writes == ([(run.request.input.text, final["answer"])] if clean else [])
 
 
+def check_expected_error(expected_error: dict[str, Any], run: EvalRun) -> None:
+    """Strictly verify structured error contract; normal completion or mismatched error must fail."""
+    spec = _validate_expected_error(expected_error)
+    final_reason = run.final.get("finishReason")
+    assert final_reason != "stop", "expected failure, got normal finishReason='stop'"
+    if "finishReason" in spec:
+        assert final_reason == spec["finishReason"], (
+            f"expected finishReason={spec['finishReason']!r}, got {final_reason!r}"
+        )
+        done_event = next((e for e in run.events if e.name == "done"), None)
+        assert done_event is not None and done_event.data.get("finishReason") == spec["finishReason"], (
+            f"done event finishReason did not match {spec['finishReason']!r}"
+        )
+    error_events = [e.data for e in run.events if e.name == "error"]
+    assert error_events, "expected structured error event, got none"
+    matched = [
+        data for data in error_events
+        if data.get("code") == spec["code"]
+        and ("reason" not in spec or data.get("reason") == spec["reason"])
+        and ("status" not in spec or data.get("status") == spec["status"])
+    ]
+    assert matched, f"expected error {spec!r} did not match emitted errors {error_events!r}"
+    assert len(matched) == len(error_events), (
+        f"unexpected extra error events emitted alongside {spec!r}: {error_events!r}"
+    )
+
+
 def check_expectations(case: dict[str, Any], run: EvalRun) -> None:
     expect = case["expect"]
     events = run.events
@@ -489,7 +542,10 @@ def check_expectations(case: dict[str, Any], run: EvalRun) -> None:
         assert len(run.java.requests) == expect["javaRequests"]
     if "usage" in expect:
         assert final["usage"] == expect["usage"]
-    assert sum(e.name == "error" for e in events) == expect.get("errorEvents", 0)
+    expected_error_events = expect.get("errorEvents", 1 if "expectedError" in expect else 0)
+    assert sum(e.name == "error" for e in events) == expected_error_events
+    if "expectedError" in expect:
+        check_expected_error(expect["expectedError"], run)
     for field_name, value in expect.get("structured", {}).items():
         assert final[field_name] == value
 
