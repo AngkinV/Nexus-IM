@@ -1,14 +1,33 @@
 <template>
-  <section ref="processHost" class="thought-ribbon" :aria-label="t('thought')" @keydown.esc="onEscape">
-    <header class="ribbon-bar">
+  <section ref="processHost" class="thought-ribbon" :class="{ 'wb-collaboration': props.workbench, 'is-open': open }" :aria-label="t(props.workbench ? 'collaborationTitle' : 'thought')" @keydown.esc="onEscape">
+    <header v-if="props.workbench" class="ribbon-bar wb-collab-summary">
+      <button ref="ribbonToggle" type="button" class="wb-collab-toggle" :aria-expanded="open" :aria-controls="detailsId" @click="manualOpen = !open">
+        <span class="wb-collab-left">
+          <span class="wb-collab-dot" :class="{ live: view.summary.state === 'running' && props.live, warn: ['waiting_tool','waiting_approval','limited','partial'].includes(view.summary.state), bad: ['failed','interrupted','stop_requested'].includes(view.summary.state) }" aria-hidden="true"></span>
+          <span class="wb-collab-title">{{ t('collaborationTitle') }}</span>
+          <span class="wb-collab-state" role="status">· {{ t('state.' + view.summary.state) }}</span>
+        </span>
+        <span class="wb-collab-right">
+          <span>{{ t(open ? 'collapseLabel' : 'expandLabel') }}</span>
+          <svg class="wb-collab-caret" :class="{ open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m19.5 8.25-7.5 7.5-7.5-7.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </span>
+      </button>
+    </header>
+    <header v-else class="ribbon-bar">
       <ElButton ref="ribbonToggle" class="ribbon-toggle" :aria-expanded="open" :aria-controls="detailsId" @click="manualOpen = !open"><span class="material-symbols-outlined chevron" :class="{ open }" aria-hidden="true">chevron_right</span><strong>{{ t('thought') }}</strong><ElTag effect="plain" :disable-transitions="true" role="status">{{ t('state.' + view.summary.state) }}</ElTag></ElButton>
       <div class="ribbon-actions"><ElButton @click="copy" :disabled="!canCopy">{{ t('copy') }}</ElButton><ElButton @click="onlyAnswer">{{ t('conclusion') }}</ElButton></div>
     </header>
-    <AgentPixelStage v-if="stageShown" :view="view" :selected-id="open ? selectedId : null" @focus-node="openStep" />
-    <dl class="summary-fields"><div><dt>{{ t('task') }}</dt><dd>{{ view.task || t('unreported') }}</dd></div><div><dt>{{ t('scope') }}</dt><dd>{{ evidenceText(view.scope) || t('unreported') }}</dd></div></dl>
-    <div class="metrics"><span>{{ t('recorded', { n: view.summary.recordedNodes }) }}</span><span>{{ view.summary.roles ? t('roles', { n: view.summary.roles }) : t('role') + ': ' + t('unreported') }}</span><span>{{ t('elapsed') }}: {{ view.summary.elapsed.ms == null ? t('unreported') : duration(view.summary.elapsed.ms) }}<small v-if="view.summary.elapsed.basis"> · {{ t(view.summary.elapsed.basis === 'wall' ? 'wallElapsed' : 'eventElapsed') }}</small></span><span>{{ t('totalTokens') }}: {{ count(view.summary.usage?.totalTokens) }}</span></div>
+    <!-- Move the existing whole stage into this viewport; do not redraw its actors or roads. -->
+    <div v-if="stageShown" class="pixel-stage-host" :class="{ 'wb-pixel-viewport': props.workbench }"><AgentPixelStage :view="view" :selected-id="open ? selectedId : null" @focus-node="openStep" /></div>
+    <dl v-if="!props.workbench" class="summary-fields"><div><dt>{{ t('task') }}</dt><dd>{{ view.task || t('unreported') }}</dd></div><div><dt>{{ t('scope') }}</dt><dd>{{ evidenceText(view.scope) || t('unreported') }}</dd></div></dl>
+    <div v-if="!props.workbench" class="metrics"><span>{{ t('recorded', { n: view.summary.recordedNodes }) }}</span><span>{{ view.summary.roles ? t('roles', { n: view.summary.roles }) : t('role') + ': ' + t('unreported') }}</span><span>{{ t('elapsed') }}: {{ view.summary.elapsed.ms == null ? t('unreported') : duration(view.summary.elapsed.ms) }}<small v-if="view.summary.elapsed.basis"> · {{ t(view.summary.elapsed.basis === 'wall' ? 'wallElapsed' : 'eventElapsed') }}</small></span><span>{{ t('totalTokens') }}: {{ count(view.summary.usage?.totalTokens) }}</span></div>
     <p v-if="view.summary.cancel.unconfirmed" class="diagnostic">{{ t('cancelPending') }}</p><p v-else-if="view.summary.state === 'interrupted'" class="diagnostic">{{ t('interruptedNote') }}</p>
-    <div :id="detailsId" v-show="open" class="ribbon-details" :aria-hidden="!open">
+    <div :id="detailsId" v-show="open && (!props.workbench || detailExpanded)" class="ribbon-details" :aria-hidden="!(open && (!props.workbench || detailExpanded))">
+      <div v-if="props.workbench" class="wb-detail-bar">
+        <dl class="summary-fields"><div><dt>{{ t('task') }}</dt><dd>{{ view.task || t('unreported') }}</dd></div><div><dt>{{ t('scope') }}</dt><dd>{{ evidenceText(view.scope) || t('unreported') }}</dd></div></dl>
+        <div class="metrics"><span>{{ t('recorded', { n: view.summary.recordedNodes }) }}</span><span>{{ view.summary.roles ? t('roles', { n: view.summary.roles }) : t('role') + ': ' + t('unreported') }}</span><span>{{ t('elapsed') }}: {{ view.summary.elapsed.ms == null ? t('unreported') : duration(view.summary.elapsed.ms) }}<small v-if="view.summary.elapsed.basis"> · {{ t(view.summary.elapsed.basis === 'wall' ? 'wallElapsed' : 'eventElapsed') }}</small></span><span>{{ t('totalTokens') }}: {{ count(view.summary.usage?.totalTokens) }}</span></div>
+        <div class="ribbon-actions"><ElButton @click="copy" :disabled="!canCopy">{{ t('copy') }}</ElButton><ElButton @click="onlyAnswer">{{ t('conclusion') }}</ElButton></div>
+      </div>
       <div class="trace-layout">
         <section v-if="open" class="graph-panel"><h4>{{ t('graph') }}</h4><AgentRunGraph v-if="view.nodes.length" :nodes="view.nodes" :edges="view.edges" :selected-id="selectedId" :details-id="nodeDetailsId" :active="open" @focus-node="focusStep" /><p v-else>{{ t('emptyNodes') }}</p></section>
         <section :id="nodeDetailsId" ref="nodeDetails" class="node-detail" tabindex="-1" :aria-labelledby="nodeTitleId">
@@ -37,6 +56,17 @@
         <ElCollapseItem name="run-error" :title="t('error')"><pre>{{ evidenceText(view.summary.error) || t('unreported') }}</pre></ElCollapseItem>
       </ElCollapse>
     </div>
+    <div v-if="props.workbench" class="wb-role-strip" :aria-label="t('collaborationTitle')">
+      <span class="wb-role-label">{{ t('multiAgentLabel') }}</span>
+      <button v-for="(node, idx) in roleNodes" :key="node.id" type="button" class="wb-role-chip" :class="[roleTone(idx), { selected: node.id === selectedId }]" :title="title(node)" :data-exec-node="node.id" @click="openStep(node.id)">
+        <AgentPixelSprite :agent-id="node.agentId" :node-id="node.id" :state="node.state" style="--px-unit:1px" />
+        <span class="wb-role-dot" :class="{ pulse: node.state === 'running' && props.live }" aria-hidden="true"></span>
+        <span class="wb-role-name">{{ node.agentName || node.agentId }}</span>
+        <span class="wb-role-state">· {{ t('state.' + node.state) }}</span>
+      </button>
+      <small v-if="!roleNodes.length" class="wb-role-empty">{{ t('noReportedRoles') }}</small>
+      <button v-if="open" type="button" class="wb-detail-toggle" @click="detailExpanded = !detailExpanded">{{ t(detailExpanded ? 'hideTraceDetail' : 'showTraceDetail') }}</button>
+    </div>
     <span class="copy-feedback" role="status">{{ copyFeedback }}</span>
   </section>
 </template>
@@ -51,16 +81,22 @@ import AgentPixelStage from './AgentPixelStage.vue'
 import { buildRunPresentation, evidenceText, formatPresentationText } from './runPresentation.js'
 import { processMessages } from './processMessages.js'
 
-const props = defineProps({ trace: { type: Array, required: true }, run: { type: Object, default: null }, live: Boolean, elapsedMs: { type: Number, default: null }, usage: Object, status: String, runId: String, defaultExpanded: Boolean })
+const props = defineProps({ trace: { type: Array, required: true }, run: { type: Object, default: null }, live: Boolean, elapsedMs: { type: Number, default: null }, usage: Object, status: String, runId: String, defaultExpanded: Boolean, workbench: Boolean })
 const emit = defineEmits(['preview'])
-const { t, te } = useI18n({ useScope: 'local', messages: processMessages })
+const { t, te } = useI18n({ useScope: 'local', messages: {
+  en: { ...processMessages.en, collaborationTitle:'Collaboration · run trace', noReportedRoles:'No role nodes reported.', multiAgentLabel:'Multi-agent:', expandLabel:'Expand', collapseLabel:'Collapse', showTraceDetail:'Trace & copy', hideTraceDetail:'Hide trace' },
+  zh: { ...processMessages.zh, collaborationTitle:'协同视图 · 实时调度', noReportedRoles:'尚未上报角色节点', multiAgentLabel:'多智能体协同:', expandLabel:'展开', collapseLabel:'收起', showTraceDetail:'详情与复制', hideTraceDetail:'收起详情' }
+} })
 const instance = getCurrentInstance().uid
 const detailsId = 'thought-' + instance, nodeDetailsId = 'thought-node-' + instance, nodeTitleId = 'thought-node-title-' + instance
-const manualOpen = ref(null), open = computed(() => manualOpen.value ?? props.defaultExpanded)
-// The room stays with the reply until the reader asks for the conclusion only.
-const stageShown = computed(() => manualOpen.value !== false)
+const manualOpen = ref(null), detailExpanded = ref(false), open = computed(() => manualOpen.value ?? props.defaultExpanded)
+const roleTones = ['tone-emerald', 'tone-sky', 'tone-amber', 'tone-purple']
+const roleTone = index => roleTones[index % roleTones.length]
+// One workbench expansion source controls stage and details. Other callers keep their original default.
+const stageShown = computed(() => props.workbench ? open.value : manualOpen.value !== false)
 const options = computed(() => ({ ...props.run, runId: props.runId ?? props.run?.runId, status: props.status ?? props.run?.status, usage: props.usage ?? props.run?.usage, elapsedMs: props.elapsedMs ?? props.run?.elapsedMs, live: props.live || props.run?.status === 'streaming' }))
 const view = computed(() => buildRunPresentation(props.trace, options.value))
+const roleNodes = computed(() => view.value.nodes.filter(node => node.agentId))
 const selectedId = ref(null), selected = computed(() => view.value.nodes.find(node => node.id === selectedId.value) || null)
 const ribbonToggle = ref(null), nodeDetails = ref(null), processHost = ref(null), copyFeedback = ref('')
 const detailPanels = ref(['reasoning']), runPanels = ref([]), tokenKeys = ['inputTokens', 'outputTokens', 'totalTokens']
@@ -82,7 +118,7 @@ function toggleElement() { return ribbonToggle.value?.$el || ribbonToggle.value 
 watch(open, (shown, previous) => {
   if (!shown && previous && typeof document !== 'undefined' && processHost.value?.contains(document.activeElement)) nextTick(() => toggleElement()?.focus({ preventScroll: true }))
 })
-async function onlyAnswer() { manualOpen.value = false; await nextTick(); toggleElement()?.focus({ preventScroll: true }) }
+async function onlyAnswer() { manualOpen.value = false; detailExpanded.value = false; await nextTick(); toggleElement()?.focus({ preventScroll: true }) }
 function onEscape(event) { if (!open.value) return; event.preventDefault(); event.stopPropagation(); onlyAnswer() }
 async function focusStep(id) { if (!view.value.nodes.some(node => node.id === id)) return; selectedId.value = id; await nextTick(); nodeDetails.value?.focus({ preventScroll: true }); nodeDetails.value?.scrollIntoView({ block: 'nearest', behavior: 'auto' }) }
 watch(() => view.value.nodes.map(node => node.id), ids => {
@@ -93,7 +129,7 @@ watch(() => view.value.nodes.map(node => node.id), ids => {
   if (!ids.includes(selectedId.value)) selectedId.value = ids.at(-1) ?? null
   if (restore) nextTick(() => toggleElement()?.focus({ preventScroll: true }))
 }, { immediate: true })
-async function openStep(id) { manualOpen.value = true; await nextTick(); focusStep(id) }
+async function openStep(id) { manualOpen.value = true; if (props.workbench) detailExpanded.value = true; await nextTick(); focusStep(id) }
 function webUrl(value) { if (typeof value !== 'string') return null; try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) ? url.href : null } catch { return null } }
 async function copy() {
   try { await navigator.clipboard.writeText(formatPresentationText(view.value, { reasoning: t('reasoningNote') })); copyFeedback.value = t('copied') }

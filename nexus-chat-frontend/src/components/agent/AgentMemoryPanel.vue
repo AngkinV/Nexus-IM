@@ -1,11 +1,12 @@
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { ref, watch, onBeforeUnmount, useAttrs } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import api from '@/services/api'
 const props=defineProps({sessionId:{type:String,default:''}})
 const user=useUserStore()
+const attrs=useAttrs()
 const {t}=useI18n({useScope:'local',messages:{
   zh:{title:'会话记忆',help:'候选只来自真实用户输入。确认后作为偏好使用；不同读取范围与会话代数隔离，不混用旧授权内容。',empty:'暂无长期记忆候选。短期上下文与滚动摘要仍由数据库恢复。',source:'来源执行',saved:'保存时间',pending:'未确认候选',confirmed:'已确认',confirm:'确认记忆',forget:'遗忘',reload:'刷新',limit:'这里只显示最近 256 条有效记录。',forgetConfirm:'遗忘这条记忆？会清除衍生摘要并撤销使用旧内容的运行，原会话历史仍保留。',cancel:'取消',failed:'读取或保存失败，请重试。'},
   en:{title:'Session memory',help:'Candidates come only from real user input. Confirmed preferences are isolated by reading scope and session generation.',empty:'No long-term candidates. Recent context and rolling summaries still recover from the database.',source:'Source run',saved:'Saved at',pending:'Unconfirmed candidate',confirmed:'Confirmed',confirm:'Confirm memory',forget:'Forget',reload:'Refresh',limit:'Showing the latest 256 active records at most.',forgetConfirm:'Forget this memory? Derived summaries are cleared and runs using the old content are revoked. Original history stays available.',cancel:'Cancel',failed:'Could not load or save memory. Retry.'}
@@ -33,7 +34,7 @@ async function confirm(row){
 async function forget(row){
   if(busy.value)return
   const s=capture()
-  try{await ElMessageBox.confirm(t('forgetConfirm'),t('title'),{confirmButtonText:t('forget'),cancelButtonText:t('cancel'),customClass:'agent-memory-confirm'})}catch{return}
+  try{await ElMessageBox.confirm(t('forgetConfirm'),t('title'),{confirmButtonText:t('forget'),cancelButtonText:t('cancel'),customClass:['agent-memory-confirm',attrs.class].filter(Boolean).join(' ')})}catch{return}
   if(!current(s))return
   busy.value=true;error.value=''
   try{await api.delete(`/agent/memory/${row.id}`,config(s));if(current(s))rows.value=rows.value.filter(m=>m.id!==row.id)}

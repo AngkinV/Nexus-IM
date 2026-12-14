@@ -1,14 +1,21 @@
 <template>
-  <div class="blade-shell" :class="{ 'is-collapsed': isFolded }">
-    <!-- ── Collapsed: activity signal ribbon ─────────────────────────────── -->
+  <div class="blade-shell" :class="{ 'is-collapsed': isFolded, 'workbench-theme': activeView === 'ai', 'wb-blade': activeView === 'ai' }">
+    <div v-if="isFolded && activeView === 'ai'" class="wb-collapsed-list" :aria-label="$t('leftPanel.ai')">
+      <el-button text :title="$t('leftPanel.expandList')" :aria-label="$t('leftPanel.expandList')" @click="toggleList"><span class="material-symbols-outlined" aria-hidden="true">side_navigation</span></el-button>
+      <small :title="$t('agent.history.count', { n: agentStore.sessions.length })">{{ agentStore.sessions.length }}</small>
+      <el-button v-for="item in collapsedWorkbenchTools" :key="item.action" text :disabled="item.session && !agentStore.sessionId" :title="item.label" :aria-label="item.label" @click="openCollapsedAction(item.action)"><span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span></el-button>
+      <p v-if="collapsedFeedback" class="sr-only" role="status">{{ collapsedFeedback }}</p>
+    </div>
+    <!-- ── Other modules retain their original activity ribbon ───────────── -->
     <div
-      v-if="isFolded"
+      v-if="isFolded && activeView !== 'ai'"
       class="blade-ribbon"
       :title="$t('leftPanel.expandList')"
       @click="toggleList"
     >
       <div class="flex flex-col items-center gap-2.5 w-full px-1">
-        <button class="ribbon-expand" type="button" :title="$t('leftPanel.expandList')" @click.stop="toggleList">
+        <button class="ribbon-expand" type="button" :title="$t('leftPanel.expandList')" :aria-label="$t('leftPanel.expandList')"
+          aria-controls="secondary-list" :aria-expanded="!isFolded" @click.stop="toggleList">
           <span class="material-symbols-outlined text-[16px]">keyboard_double_arrow_right</span>
         </button>
 
@@ -100,19 +107,19 @@
     </div>
 
     <!-- ── Expanded: the standard list ───────────────────────────────────── -->
-    <div v-show="!isFolded" class="left-panel">
+    <div v-show="!isFolded" id="secondary-list" class="left-panel" :class="{ 'module-list': activeView !== 'ai' && !isMobile }">
     <AgentSessionList v-if="activeView === 'ai'" />
     <RoleList v-else-if="activeView === 'companion'" />
 
     <!-- Prism pane header: title + count + filter, search with ⌘K, filter tags -->
     <div
       v-if="activeView !== 'ai' && activeView !== 'companion'"
-      class="p-space-md flex flex-col gap-space-sm shrink-0"
+      class="list-toolbar p-space-md flex flex-col gap-space-sm shrink-0"
       :class="{ 'border-b border-outline-variant/20': activeView === 'contacts' }"
     >
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-space-xs min-w-0">
-          <span class="font-headline-md text-[14px] leading-5 tracking-tight text-primary font-medium truncate">
+          <span class="list-title font-headline-md text-[14px] leading-5 tracking-tight text-primary font-medium truncate">
             {{ paneTitle }}
           </span>
           <span
@@ -140,6 +147,9 @@
           <button
             class="blade-collapse-btn shrink-0 w-7 h-7 rounded bg-surface-container-low hover:bg-primary hover:text-on-primary text-on-surface-variant flex items-center justify-center transition-all duration-200 active:scale-90"
             :title="$t('leftPanel.collapseList')"
+            :aria-label="$t('leftPanel.collapseList')"
+            aria-controls="secondary-list"
+            :aria-expanded="!isFolded"
             type="button"
             @click="toggleList"
           >
@@ -158,6 +168,9 @@
           <button
             class="blade-collapse-btn shrink-0 w-7 h-7 rounded bg-surface-container-low hover:bg-primary hover:text-on-primary text-on-surface-variant flex items-center justify-center transition-all duration-200 active:scale-90"
             :title="$t('leftPanel.collapseList')"
+            :aria-label="$t('leftPanel.collapseList')"
+            aria-controls="secondary-list"
+            :aria-expanded="!isFolded"
             type="button"
             @click="toggleList"
           >
@@ -176,6 +189,9 @@
           <button
             class="blade-collapse-btn shrink-0 w-7 h-7 rounded bg-surface-container-low hover:bg-primary hover:text-on-primary text-on-surface-variant flex items-center justify-center transition-all duration-200 active:scale-90"
             :title="$t('leftPanel.collapseList')"
+            :aria-label="$t('leftPanel.collapseList')"
+            aria-controls="secondary-list"
+            :aria-expanded="!isFolded"
             type="button"
             @click="toggleList"
           >
@@ -207,7 +223,7 @@
       </div>
 
       <!-- Filter tags (chats only — the other panes have their own headers) -->
-      <div v-if="activeView === 'chats'" class="flex items-center gap-1.5 pt-1 overflow-x-auto">
+      <div v-if="activeView === 'chats'" class="list-filters flex items-center gap-1.5 pt-1 overflow-x-auto">
         <button
           v-for="tag in filterTags"
           :key="tag.key"
@@ -246,7 +262,7 @@
     <!-- Link status strip (chats pane) -->
     <div
       v-if="activeView === 'chats'"
-      class="shrink-0 p-3 bg-surface-container-low/50 flex items-center justify-between"
+      class="list-footer shrink-0 p-3 bg-surface-container-low/50 flex items-center justify-between"
     >
       <div class="flex items-center gap-2 min-w-0">
         <span
@@ -263,7 +279,7 @@
     <!-- Directory totals (contacts pane) -->
     <div
       v-if="activeView === 'contacts'"
-      class="shrink-0 px-space-md py-2.5 bg-surface-container-low border-t border-outline-variant/20 flex items-center justify-between"
+      class="list-footer shrink-0 px-space-md py-2.5 bg-surface-container-low border-t border-outline-variant/20 flex items-center justify-between"
     >
       <span class="font-code text-label-sm text-on-surface-variant/70">
         {{ $t('leftPanel.directoryTotal', { n: contactStore.contacts?.length || 0 }) }}
@@ -290,7 +306,7 @@
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
 import { isGroup, presence } from '@/components/identity/presentation.mjs'
-import { computed, ref, inject, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, inject, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
@@ -310,6 +326,10 @@ import { useAgentStore } from '@/stores/agent'
 import { useCompanionStore } from '@/stores/companion'
 
 const { t } = useI18n()
+const { t: wb } = useI18n({ useScope: 'local', messages: {
+  en: { memory:'Session memory', workspace:'Session files and tasks', artifacts:'Artifacts', mcp:'MCP services' },
+  zh: { memory:'会话记忆', workspace:'会话文件与任务', artifacts:'产物', mcp:'MCP 服务' }
+} })
 const userStore = useUserStore()
 const chatStore = useChatStore()
 const settings = useSettingsStore()
@@ -323,7 +343,7 @@ const setActiveView = inject('setActiveView', () => {})
 const openPalette = inject('openPalette', () => {})
 const createGroupSignal = inject('createGroupSignal', ref(0))
 
-// ── Blade collapse (list 320px <-> 44px ribbon) ─────────────────────────────
+// The list and its ribbon fold independently of the primary rail.
 // State lives in Main.vue so the chat header can offer a restore button.
 const listCollapsed = inject('listCollapsed', ref(false))
 const toggleList = inject('toggleList', () => {})
@@ -331,6 +351,23 @@ const isMobile = inject('isMobile', ref(false))
 
 // Phones have no room for a ribbon: the blade stays expanded there.
 const isFolded = computed(() => listCollapsed.value && !isMobile.value)
+const dispatchWorkbench = inject('openWorkbenchAction', async () => false)
+const collapsedFeedback = ref('')
+let workbenchGeneration = 0, panelAlive = true
+watch(() => [activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => { ++workbenchGeneration; collapsedFeedback.value = '' }, { flush: 'sync' })
+onBeforeUnmount(() => { panelAlive = false; ++workbenchGeneration })
+const collapsedWorkbenchTools = computed(() => [
+  {action:'scope',icon:'mark_chat_read',label:t('agentScope.title')}, {action:'providers',icon:'memory',label:t('agent.providers.manage')},
+  {action:'knowledge',icon:'menu_book',label:t('agent.knowledge.manage')}, {action:'memory',icon:'psychology',label:wb('memory'),session:true},
+  {action:'mcp',icon:'extension',label:wb('mcp')}, {action:'files',icon:'folder_open',label:wb('workspace'),session:true},
+  {action:'artifacts',icon:'folder_zip',label:wb('artifacts'),session:true}
+])
+async function openCollapsedAction(action) {
+  if (activeView.value !== 'ai' || !userStore.isLoggedIn) return
+  const ticket = workbenchGeneration, account = userStore.captureSession(), sid = agentStore.sessionId
+  const opened = await dispatchWorkbench(action, { ownerId: account.owner, sessionId: sid })
+  if (panelAlive && ticket === workbenchGeneration && sid === agentStore.sessionId && userStore.captureSession().revision === account.revision && !opened) collapsedFeedback.value = t('common.failed')
+}
 
 const ribbonLabel = computed(() => paneTitle.value.toUpperCase())
 
@@ -359,11 +396,20 @@ const openFromRibbon = (chat) => {
   toggleList()
 }
 
-const searchQuery = ref('')
+// Both group search fields filter the same loaded rows across tab switches.
+const groupSearch = inject('topBarSearch', ref(''))
+const directorySearch = ref('')
+const searchQuery = computed({
+  get: () => activeView.value === 'groups' ? groupSearch.value : directorySearch.value,
+  set: value => {
+    if (activeView.value === 'groups') groupSearch.value = value
+    else directorySearch.value = value
+  }
+})
 const showCreateGroup = ref(false)
 const showAddContact = ref(false)
 
-// Same counter pattern for "add contact" (nav-rail button, command palette).
+// Same counter pattern for the title bar and command palette.
 const addContactSignal = inject('addContactSignal', ref(0))
 watch(addContactSignal, () => {
   showAddContact.value = true
@@ -379,11 +425,17 @@ const handleMoreCommand = (command) => {
 
 // ⌘F focuses the directory search while the contacts pane is open.
 const searchInput = ref(null)
-const focusSearch = () => searchInput.value?.focus()
+const focusSearch = async () => {
+  if (!isMobile.value && listCollapsed.value) toggleList()
+  await nextTick()
+  if (!panelAlive || activeView.value !== 'contacts' || isFolded.value) return
+  searchInput.value?.focus()
+}
 const onDirectoryKeydown = (event) => {
-  if (activeView.value !== 'contacts') return
+  if (activeView.value !== 'contacts' || event.defaultPrevented || event.isComposing) return
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
     event.preventDefault()
+    event.stopPropagation()
     focusSearch()
   }
 }
@@ -467,9 +519,8 @@ const handleGroupSelect = (group) => {
 </script>
 
 <style scoped>
-/* ── Blade shell: 320px list <-> 44px signal ribbon ─────────────────────── */
 .blade-shell {
-  width: 320px;
+  width: var(--wb-list-width, 256px);
   flex-shrink: 0;
   height: 100%;
   min-width: 0;
@@ -482,7 +533,7 @@ const handleGroupSelect = (group) => {
 }
 
 .blade-shell.is-collapsed {
-  width: 44px;
+  width: var(--wb-list-folded-width, 44px);
 }
 
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
@@ -514,7 +565,8 @@ const handleGroupSelect = (group) => {
 
 /* ── Ribbon ─────────────────────────────────────────────── */
 .blade-ribbon {
-  width: 44px;
+  width: 100%;
+  min-width: 0;
   flex-shrink: 0;
   height: 100%;
   display: flex;
@@ -523,7 +575,7 @@ const handleGroupSelect = (group) => {
   justify-content: space-between;
   padding: 12px 0;
   background: var(--nx-bg-rail);
-  border-right: 1px solid var(--nx-outline-soft);
+  border-right: 0;
   cursor: pointer;
   user-select: none;
   position: relative;
@@ -683,6 +735,75 @@ const handleGroupSelect = (group) => {
   min-width: 0;
   flex: 1;
 }
+
+/* Keep handheld targets and the workbench session list on their own rules. */
+.module-list .list-toolbar,
+.module-list :deep(.role-list-toolbar) {
+  padding: 8px 12px;
+  gap: 8px;
+}
+.module-list .list-title,
+.module-list :deep(.role-list-title) {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.module-list :deep(.nx-field) {
+  height: 28px;
+  padding-left: 32px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.module-list .list-filters { gap: 4px; padding-top: 0; }
+.module-list .list-filters button {
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 16.5px;
+  letter-spacing: 0;
+}
+.module-list :deep(.blade-collapse-btn) { border-radius: 6px; }
+.module-list :deep(.blade-collapse-btn:focus-visible),
+.ribbon-expand:focus-visible { outline: 2px solid var(--wb-focus); outline-offset: -2px; }
+
+.module-list :deep(:is(.chat-item, .contact-row, .group-item, .role-row)) {
+  padding: 8px;
+  gap: 10px;
+}
+.module-list :deep(:is(.chat-name, .contact-name, .portal-label, .group-name, .role-row-title)) {
+  font-size: 12.5px;
+  line-height: 18px;
+  letter-spacing: 0;
+}
+.module-list :deep(:is(.last-message, .contact-sub, .group-message, .role-row-preview)) {
+  font-size: 11px;
+  line-height: 15px;
+}
+.module-list :deep(:is(.chat-time, .group-time)) { font-size: 10px; line-height: 14px; }
+.module-list :deep(:is(.chat-avatar, .chat-avatar .avatar-frame, .ai-avatar, .avatar-wrap, .avatar-wrap .avatar-img, .avatar-wrap .avatar-initial, .group-item .avatar-frame)) {
+  width: 32px;
+  height: 32px;
+}
+.module-list :deep(.role-list-action) {
+  padding: 6px 10px;
+}
+.module-list :deep(.role-list-action .material-symbols-outlined) {
+  font-size: 16px;
+}
+.module-list :deep(.role-list-action-label) {
+  font-size: 12px;
+  line-height: 16px;
+}
+.module-list :deep(.role-search-clear) {
+  width: 28px;
+  height: 28px;
+}
+.module-list .list-footer {
+  padding: 8px 12px;
+}
+.module-list :deep(.group-meta) { margin-top: 2px; }
+.module-list :deep(.group-chip) { padding-block: 0; }
+.module-list :deep(.directory-list) { gap: 10px; }
 
 .list-container {
   flex: 1;

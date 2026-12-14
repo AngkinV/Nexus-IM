@@ -1,7 +1,7 @@
 <template>
   <!-- One capsule in the composer toolbar; everything about the reading scope lives
        in the panel it opens. Closing the panel never confirms, saves or clears. -->
-  <div ref="anchor" class="scope-anchor" @keydown="onKey">
+  <div ref="anchor" class="scope-anchor" :class="{ 'wb-scope-anchor': props.workbench }" @keydown="onKey">
     <button ref="trigger" type="button" class="scope-trigger" :class="state" aria-haspopup="dialog" :aria-expanded="open" aria-controls="agent-scope-panel" :title="`${t('agentScope.title')} · ${stateText}`" @click="open ? close() : show()">
       <span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>
       <span class="scope-name wide">{{ t('agentScope.title') }}</span>
@@ -11,8 +11,8 @@
       <span class="material-symbols-outlined scope-chevron" aria-hidden="true">expand_less</span>
     </button>
     <Teleport to="body" :disabled="!narrow">
-    <div v-if="open" class="scope-backdrop" @click="close()"></div>
-    <section v-if="open" id="agent-scope-panel" ref="panel" class="scope-panel" role="dialog" :aria-modal="narrow ? 'true' : undefined" aria-labelledby="agent-scope-title" aria-describedby="agent-scope-about" :style="place" @keydown="onKey">
+    <div v-if="open" class="scope-backdrop" :class="props.workbench ? 'wb-overlay wb-scope-backdrop' : undefined" @click="close()"></div>
+    <section v-if="open" id="agent-scope-panel" ref="panel" class="scope-panel" :class="props.workbench ? 'wb-overlay wb-scope-panel' : undefined" role="dialog" :aria-modal="narrow ? 'true' : undefined" aria-labelledby="agent-scope-title" aria-describedby="agent-scope-about" :style="place" @keydown="onKey">
       <header class="scope-head">
         <h3 id="agent-scope-title" ref="heading" tabindex="-1">{{ t('agentScope.title') }}</h3>
         <button type="button" class="scope-icon" :aria-label="t('common.close')" :title="t('common.close')" @click="close(true)"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
@@ -141,7 +141,7 @@ import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { canonicalZone, lastDay, utcToWall, wallRange, weekToDate } from './scopeTime.mjs'
 
-const props = defineProps({ submitting: { type: Boolean, default: false } })
+const props = defineProps({ submitting: { type: Boolean, default: false }, workbench: Boolean })
 const { t } = useI18n({ useScope: 'global' })
 const agent = useAgentStore(), workspace = useAgentWorkspaceStore(), chatStore = useChatStore(), user = useUserStore()
 const setActiveView = inject('setActiveView', () => {})
@@ -210,7 +210,8 @@ function onKey(event) {
   if (document.activeElement !== edge && document.activeElement !== heading.value) return
   event.preventDefault(); (event.shiftKey ? stops.at(-1) : stops[0]).focus()
 }
-defineExpose({ open: show })
+// Only existing visibility methods are exposed; neither confirms nor saves scope.
+defineExpose({ open: show, close })
 
 // ── Binding and resources ──
 const loadError = ref(''), saveError = ref(''), groupError = ref(''), savedKey = ref('')

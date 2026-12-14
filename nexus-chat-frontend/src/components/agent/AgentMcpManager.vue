@@ -61,8 +61,8 @@
             <ElFormItem :label="t('mcp.enabled')"><ElSwitch v-model="form.enabled" :disabled="busy" :aria-label="t('mcp.enabled')" /></ElFormItem>
             <ElFormItem :label="t('mcp.timeout')"><ElInputNumber v-model="form.timeoutSec" :min="1" :max="60" :step="1" :disabled="busy" /></ElFormItem>
             <ElFormItem :label="t('mcp.resultLimit')"><ElInputNumber v-model="form.resultMaxChars" :min="256" :max="64000" :step="1" :disabled="busy" /></ElFormItem>
-            <ElFormItem :label="t('mcp.credentialKind')"><ElSelect v-model="form.credentialKind" :disabled="busy || form.clearCredential" @change="form.secret = ''"><ElOption label="Bearer" value="bearer" /><ElOption :label="t('mcp.header')" value="header" /></ElSelect></ElFormItem>
-            <ElFormItem v-if="form.credentialKind === 'header'" :label="t('mcp.headerName')"><ElSelect v-model="form.headerName" :disabled="busy || form.clearCredential"><ElOption label="X-API-Key" value="X-API-Key" /><ElOption label="api-key" value="api-key" /></ElSelect></ElFormItem>
+            <ElFormItem :label="t('mcp.credentialKind')"><ElSelect v-model="form.credentialKind" :popper-class="attrs.class" :disabled="busy || form.clearCredential" @change="form.secret = ''"><ElOption label="Bearer" value="bearer" /><ElOption :label="t('mcp.header')" value="header" /></ElSelect></ElFormItem>
+            <ElFormItem v-if="form.credentialKind === 'header'" :label="t('mcp.headerName')"><ElSelect v-model="form.headerName" :popper-class="attrs.class" :disabled="busy || form.clearCredential"><ElOption label="X-API-Key" value="X-API-Key" /><ElOption label="api-key" value="api-key" /></ElSelect></ElFormItem>
             <ElFormItem :label="t('mcp.newCredential')"><ElInput v-model="form.secret" maxlength="4000" type="password" autocomplete="new-password" :disabled="busy || form.clearCredential" /></ElFormItem>
             <p>{{ t('mcp.keepCredential') }}</p><p>{{ t('mcp.connectionChanged') }}</p>
             <ElCheckbox v-if="form.serverId" v-model="form.clearCredential" :disabled="busy" @change="form.secret = ''">{{ t('mcp.clearCredential') }}</ElCheckbox>
@@ -82,7 +82,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useAttrs, watch } from 'vue'
 import { ElDrawer, ElForm, ElFormItem, ElInput, ElInputNumber, ElSelect, ElOption, ElButton, ElSwitch, ElTag, ElCollapse, ElCollapseItem, ElCheckbox, ElCheckboxGroup, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
@@ -93,6 +93,7 @@ import { mcpMessages } from './mcpMessages'
 
 const props = defineProps({ modelValue: Boolean, runAuthorization: { type: Object, default: null } })
 const emit = defineEmits(['update:modelValue'])
+const attrs = useAttrs()
 const { t } = useI18n({ useScope: 'local', messages: mcpMessages })
 const workspace = useAgentWorkspaceStore(), user = useUserStore()
 const busy = ref(false), feedback = ref(''), editing = ref(false), nameInput = ref(null)
@@ -138,7 +139,7 @@ async function save() {
 }
 async function remove(server) {
   const start = epoch, owner = agentOwnerId(), id = server.serverId, version = server.configVersion
-  try { await ElMessageBox.confirm(t('mcp.deleteConfirm'), t('mcp.delete'), { confirmButtonText: t('mcp.delete'), cancelButtonText: t('mcp.cancel') }) } catch { return }
+  try { await ElMessageBox.confirm(t('mcp.deleteConfirm'), t('mcp.delete'), { confirmButtonText: t('mcp.delete'), cancelButtonText: t('mcp.cancel'), customClass: attrs.class || '' }) } catch { return }
   if (start !== epoch || owner !== agentOwnerId() || !props.modelValue) return
   const deleted = await perform(() => workspace.deleteMcpServer(id, version))
   if (deleted && form.serverId === id) cancelEdit()
