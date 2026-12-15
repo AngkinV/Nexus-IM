@@ -76,6 +76,18 @@ class InputPayload(BaseModel):
 class Options(BaseModel):
     maxIterations: int = Field(default=6, ge=1, le=32, strict=True)
     maxOutputTokens: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
+    # Compatibility input only. Absence never opts into thinking or a vendor budget.
+    thinking: bool | None = Field(default=None, strict=True, exclude=True)
+    reasoningEffort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+
+    @field_validator('reasoningEffort')
+    @classmethod
+    def compatible_reasoning(cls, value, info):
+        thinking = info.data.get('thinking')
+        if value is not None and ((thinking is False and value != 'none')
+                                  or (thinking is True and value == 'none')):
+            raise ValueError('reasoningEffort conflicts with thinking')
+        return value
 
     @field_validator('maxOutputTokens', mode='before')
     @classmethod

@@ -26,6 +26,12 @@ public final class AgentSessionAndChatDtos {
         @NotBlank
         private String title;
         private Long boundChatId;
+        /** Optional public parent session ID; not a message or retry parent. */
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$", message = "must be 1-64 of A-Z a-z 0-9 _ -")
+        private String parentSessionId;
+        /** Optional source run in that parent; the service contract requires an owned parent. */
+        @Pattern(regexp = "^[A-Za-z0-9_-]{8,64}$", message = "must be 8-64 of A-Z a-z 0-9 _ -")
+        private String originRunId;
     }
 
     @Data
@@ -101,6 +107,50 @@ public final class AgentSessionAndChatDtos {
     public static class Options {
         private AgentEnums.Visibility visibility = AgentEnums.Visibility.PRIVATE_ONLY;
         private Integer maxOutputTokens;
+        /** Exact request value, not a claim about the selected model's capability. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        private String reasoningEffort;
+        /** Compatibility input only; never a new default or a vendor budget mapping. */
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+        private Boolean thinking;
+        private static final java.util.Set<String> REASONING_EFFORTS =
+                java.util.Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+
+        @com.fasterxml.jackson.annotation.JsonSetter("reasoningEffort")
+        public void readReasoningEffort(com.fasterxml.jackson.databind.JsonNode value) {
+            if (value == null || value.isNull()) { setReasoningEffort(null); return; }
+            if (!value.isTextual()) throw new IllegalArgumentException("Invalid reasoningEffort");
+            setReasoningEffort(value.textValue());
+        }
+
+        public void setReasoningEffort(String value) {
+            validateReasoning(value, thinking);
+            reasoningEffort = value;
+        }
+
+        @com.fasterxml.jackson.annotation.JsonSetter("thinking")
+        public void readThinking(com.fasterxml.jackson.databind.JsonNode value) {
+            if (value == null || value.isNull()) { setThinking(null); return; }
+            if (!value.isBoolean()) throw new IllegalArgumentException("Invalid thinking");
+            setThinking(value.booleanValue());
+        }
+
+        public void setThinking(Boolean value) {
+            validateReasoning(reasoningEffort, value);
+            thinking = value;
+        }
+
+        public void validateReasoningEffort() { validateReasoning(reasoningEffort, thinking); }
+
+        private static void validateReasoning(String effort, Boolean thinking) {
+            if (effort == null) return;
+            if (!REASONING_EFFORTS.contains(effort)) throw new IllegalArgumentException("Invalid reasoningEffort");
+            if ((Boolean.FALSE.equals(thinking) && !"none".equals(effort))
+                    || (Boolean.TRUE.equals(thinking) && "none".equals(effort))) {
+                throw new IllegalArgumentException("reasoningEffort conflicts with thinking");
+            }
+        }
+
         @com.fasterxml.jackson.annotation.JsonSetter("maxOutputTokens")
         public void readMaxOutputTokens(com.fasterxml.jackson.databind.JsonNode value) {
             maxOutputTokens = com.nexus.chat.dto.ModelOutputTokens.parse(value);

@@ -24,6 +24,9 @@ public final class AgentSessionDtos {
         private com.nexus.chat.service.agent.scope.ScopeDtos.Binding scope;
         private Long boundChatId;
         private String sessionId;
+        /** Hierarchy metadata only; existing service projections leave both fields null. */
+        private String parentSessionId;
+        private String originRunId;
         private String title;
         private String createdAt;
         private String updatedAt;

@@ -37,6 +37,8 @@ from .collaboration import run_collaboration
 from .config import SUPPORTED_ENGINE, get_settings
 from .knowledge.qa import build_kb_context
 from .llm import LLMClient, ProviderConfig, build_client
+from .llm.base import (LLMError, ReasoningCapability, classify_error, controlled_reasoning_error,
+                       error_chunks, reasoning_effort_error, reasoning_effort_metadata)
 from .memory import ShortTermMemory, get_memory
 from .scope import AuthorizedScope, ScopeClient, ScopeDenied, resume_scope, ScopedModel
 from .resume_authorization import refresh_checkpoint_scope
@@ -236,8 +238,11 @@ class _MeteredClient:
     before sending) is not a model call.
     """
     runtime_metered = True
-    def __init__(self, client, store, thread_id, stats, *, policy=None):
+    def __init__(self, client, store, thread_id, stats, *, policy=None,
+                 reasoning_effort=None, reasoning_config=None):
         self.client, self.store, self.thread_id, self.stats = client, store, thread_id, stats
+        # The same request value/declaration reaches every analyst, synthesis and resumed call.
+        self.reasoning_effort, self.reasoning_config = reasoning_effort, reasoning_config
         limits = BudgetLimits()
         self.policy = policy or {
             "calls": limits.max_model_calls, "output": limits.output_reserve_tokens,
@@ -266,6 +271,23 @@ class _MeteredClient:
 
     async def _complete(self, messages, **kwargs):
         start_event = kwargs.pop("_runtime_start", None)
+        if self.reasoning_effort is not None:
+            problem = reasoning_effort_error(self.reasoning_config, self.reasoning_effort)
+            if problem is None and (
+                    kwargs.get("reasoning_effort", self.reasoning_effort) != self.reasoning_effort
+                    or kwargs.get("reasoning_capability", self.reasoning_config.reasoning_capability)
+                    != self.reasoning_config.reasoning_capability):
+                problem = LLMError("REASONING_REQUEST_CONFLICT", "A model caller changed the requested reasoning effort or declaration")
+            if problem is not None:
+                for chunk in error_chunks(problem):
+                    yield chunk
+                return
+            kwargs["reasoning_effort"] = self.reasoning_effort
+            # factory currently reconstructs cfg; pass the trusted declaration explicitly.
+            kwargs["reasoning_capability"] = self.reasoning_config.reasoning_capability
+            if start_event:
+                start_event = (start_event[0], {**start_event[1], "reasoningEffort": reasoning_effort_metadata(
+                    self.reasoning_config, self.reasoning_effort, status="requested")})
         output = min(kwargs.get("max_tokens") or self.policy["output"], self.policy["output"])
         prepared = ContextBudget(self.policy["context"], self.policy["output"]).fit(
             messages, kwargs.get("tools") or (), max_output_tokens=output)
@@ -309,6 +331,13 @@ class _MeteredClient:
                     if chunk.kind == "usage" and chunk.usage is not None:
                         usage = chunk.usage
                     yield chunk
+        except (ScopeDenied, BudgetLimited):
+            raise
+        except Exception as exc:
+            if self.reasoning_effort is None:
+                raise
+            for chunk in error_chunks(controlled_reasoning_error(classify_error(exc, self.reasoning_config))):
+                yield chunk
         finally:
             if usage is not None and call_id is not None:
                 self.stats["reportedCalls"] += 1
@@ -357,7 +386,8 @@ def _resolve_provider_config(provider: dict | None) -> ProviderConfig | None:
         key = provider.get("apiKey") or ("ollama" if name.lower() == "ollama" else None)
         if not name or not model or not key:
             raise ValueError("Selected channel is missing a provider, model or credential")
-        return ProviderConfig(name=name, base_url=provider.get("baseUrl"), model=model, api_key=key)
+        return ProviderConfig(name=name, base_url=provider.get("baseUrl"), model=model, api_key=key,
+                              reasoning_capability=ReasoningCapability.from_metadata(provider.get("reasoningCapability")))
 
     settings = get_settings()
     if settings.openai_api_key:
@@ -368,6 +398,23 @@ def _resolve_provider_config(provider: dict | None) -> ProviderConfig | None:
             api_key=settings.openai_api_key,
         )
     return None
+
+
+def _reasoning_call_options(cfg: ProviderConfig | None, options: Any) -> dict[str, Any]:
+    if options.reasoningEffort is None:
+        return {}
+    return {"reasoning_effort": options.reasoningEffort,
+            "reasoning_capability": cfg.reasoning_capability if cfg else None}
+
+
+async def _check_reasoning_request(ctx, emit) -> None:
+    effort = ctx.request.options.reasoningEffort
+    problem = reasoning_effort_error(ctx.cfg, effort)
+    if problem is not None:
+        await emit("error", {"code": "AGENT_PARAM_40001", "message": problem.summary,
+                            **problem.as_payload(), "scope": "run",
+                            "reasoningEffort": reasoning_effort_metadata(ctx.cfg, effort, status=problem.code.lower())})
+        raise _RunFailed("error")
 
 
 def _public(event: Event, sequence: int, *, run_id: str | None = None,
@@ -576,6 +623,7 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         await emit("error", {"code": "AGENT_MODEL_50202", "message": "no model provider configured for this run"})
         raise _RunFailed("error")
 
+    await _check_reasoning_request(ctx, emit)
     forced = _operation_required_tool(request.session.operationType)
     offered = await _offered_tools(ctx, forced if iteration == 1 else None)
     text_parts: list[str] = []
@@ -602,6 +650,8 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         "provider": ctx.cfg.name,
         "model": ctx.cfg.model,
     }
+    if request.options.reasoningEffort is not None:
+        start_data["reasoningEffort"] = reasoning_effort_metadata(ctx.cfg, request.options.reasoningEffort, status="requested")
     started = time.monotonic()
     with tracer.start_as_current_span("llm.call", attributes={
         "gen_ai.system": ctx.cfg.name or "",
@@ -617,6 +667,7 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
                 temperature=request.options.temperature,
                 max_tokens=request.options.maxOutputTokens,
                 timeout_sec=settings.model_timeout_sec,
+                **_reasoning_call_options(ctx.cfg, request.options),
             )
             # Closing the stream promptly is what releases the provider connection
             # when this node is cancelled or the consumer stalls.
@@ -652,8 +703,10 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         except _ConsumerStalled:
             raise
         except Exception as exc:
-            log.warning("LLM client failed: %s", _public_message(exc, ctx.cfg))
-            await emit("error", {"code": "AGENT_MODEL_50202", "message": _public_message(exc, ctx.cfg)})
+            message = (controlled_reasoning_error(LLMError("UNKNOWN", "")).summary
+                       if request.options.reasoningEffort is not None else _public_message(exc, ctx.cfg))
+            log.warning("LLM client failed: %s", message)
+            await emit("error", {"code": "AGENT_MODEL_50202", "message": message})
             finish_reason = "timeout" if finish_reason == "timeout" else "error"
 
         failed = finish_reason in ("error", "timeout")
@@ -678,6 +731,9 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         "outputTokens": usage_out,
         "toolCalls": len(tool_calls),
         "finishReason": finish_reason,
+        **({"reasoningEffort": reasoning_effort_metadata(ctx.cfg, request.options.reasoningEffort,
+             status="failed" if failed else "completed_unconfirmed")}
+           if request.options.reasoningEffort is not None else {}),
     })
     if failed:
         raise _RunFailed(finish_reason, usage_in, usage_out)
@@ -850,6 +906,7 @@ async def _collaborate(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     if ctx.client is None or ctx.cfg is None:
         await ctx.outbox.emit("error", {"code": "AGENT_MODEL_50202", "message": "no model provider configured for this run"})
         raise _RunFailed("error")
+    await _check_reasoning_request(ctx, ctx.outbox.emit)
     await _offered_tools(ctx, None)  # keeps the tool-service status visible even without tool use
     async def authorize_agent(agent_id):
         return reuse_authorizer is not None and await reuse_authorizer(ctx.request, "agent", {"agentId": agent_id})
@@ -1324,6 +1381,16 @@ async def _drive_execution(
         yield Event("done", rejected)
         return
 
+    # An explicit effort must not enter the no-provider mock path or register a new run.
+    if request is not None:
+        problem = reasoning_effort_error(cfg, request.options.reasoningEffort)
+        if problem is not None:
+            metadata = reasoning_effort_metadata(cfg, request.options.reasoningEffort, status=problem.code.lower())
+            yield Event("error", {"code": "AGENT_PARAM_40001", "message": problem.summary,
+                                 **problem.as_payload(), "reasoningEffort": metadata})
+            yield Event("done", {**rejected, "reasoningEffort": metadata})
+            return
+
     if thread_id in _active_runs:
         yield Event("error", {"code": "AGENT_RUN_40901", "message": "run is already executing"})
         yield Event("done", rejected)
@@ -1420,6 +1487,15 @@ async def _drive_execution(
                     yield Event("error", {"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": str(exc)})
                     yield Event("done", {**rejected, "resumable": True})
                     return
+                # Rehydrate the original options, but validate the channel selected for this attempt.
+                problem = reasoning_effort_error(cfg, request.options.reasoningEffort)
+                if problem is not None:
+                    done_sent = True
+                    metadata = reasoning_effort_metadata(cfg, request.options.reasoningEffort, status=problem.code.lower())
+                    yield Event("error", {"code": "AGENT_PARAM_40001", "message": problem.summary,
+                                         **problem.as_payload(), "reasoningEffort": metadata})
+                    yield Event("done", {**rejected, "resumable": True, "reasoningEffort": metadata})
+                    return
             else:
                 registered = await store.register(
                     thread_id, run_id, actor_user_id, session_id, request.session.operationType)
@@ -1447,6 +1523,8 @@ async def _drive_execution(
                 "executionMode": "collaboration" if request.options.collaborationEnabled
                                  and request.session.operationType == "ASSISTANT_CHAT" else "single",
             }
+            if request.options.reasoningEffort is not None:
+                meta["reasoningEffort"] = reasoning_effort_metadata(cfg, request.options.reasoningEffort, status="requested")
             if resumed:
                 meta["resumed"] = True
             answer_parts: list[str] = []
@@ -1519,7 +1597,9 @@ async def _drive_execution(
                             request=request,
                             provider=provider,
                             cfg=cfg,
-                            client=_MeteredClient(model, store, thread_id, stats, policy=policy) if model is not None else None,
+                            client=_MeteredClient(model, store, thread_id, stats, policy=policy,
+                                                  reasoning_effort=request.options.reasoningEffort,
+                                                  reasoning_config=cfg) if model is not None else None,
                             tools=executor,
                             memory=get_memory(),
                             outbox=outbox,

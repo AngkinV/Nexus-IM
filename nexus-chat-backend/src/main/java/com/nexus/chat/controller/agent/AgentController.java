@@ -120,6 +120,16 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeService.update(requireUserId(http), sessionId, update)));
     }
 
+    /** Owned role directory only: no session binding, snapshot or read grant. */
+    @GetMapping("/presets")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionService.PresetCatalogItem>>> listPresets(
+            HttpServletRequest httpRequest
+    ) {
+        Long userId = requireUserId(httpRequest);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
+                agentSessionService.listPresetsForUser(userId)));
+    }
+
     @PostMapping("/sessions")
     @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createSession(
@@ -129,7 +139,12 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var selection=scopeService.checkedSelection(userId,scopeResources.selectionForChat(userId,request.getBoundChatId()));
-        AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
+        if (request.getParentSessionId() != null && request.getBoundChatId() != null) {
+            var parentScope = scopeService.get(userId, request.getParentSessionId());
+            selection = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(selection.targets(), parentScope.selection().timeRange());
+        }
+        AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle(),
+                request.getParentSessionId(), request.getOriginRunId(), request.getBoundChatId() == null ? null : selection);
         agentSessionService.bindEntryChat(userId,created.getSessionId(),request.getBoundChatId());
 
         Map<String, Object> data = new LinkedHashMap<>();
@@ -137,7 +152,9 @@ public class AgentController {
         data.put("entryMode", request.getEntryMode().name());
         data.put("title", created.getTitle());
         data.put("boundChatId", request.getBoundChatId());
-        data.put("scope", scopeService.create(userId, created.getSessionId(), selection));
+        data.put("parentSessionId", created.getParentSessionId());
+        data.put("originRunId", created.getOriginRunId());
+        data.put("scope", created.getScope() == null ? scopeService.create(userId, created.getSessionId(), selection) : created.getScope());
         data.put("createdAt", created.getCreatedAt());
         data.put("updatedAt", created.getUpdatedAt());
         data.put("ownerUserId", userId);
@@ -224,15 +241,24 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         var sessions = agentSessionService.listForUser(userId);
-        sessions.forEach(s -> { try { s.setScope(scopeService.get(userId,s.getSessionId())); } catch(org.springframework.web.server.ResponseStatusException legacy) { s.setScope(null); } });
+        sessions.forEach(s -> { try { s.setScope(scopeService.get(userId,s.getSessionId())); } catch(org.springframework.web.server.ResponseStatusException legacy) { if (s.getParentSessionId() != null) throw legacy; s.setScope(null); } });
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), sessions));
+    }
+
+    @GetMapping("/sessions/{sessionId}/children")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> childSessions(@PathVariable String sessionId, HttpServletRequest http) {
+        Long actor = requireUserId(http);
+        var children = agentSessionService.childrenForUser(actor, sessionId);
+        children.forEach(child -> child.setScope(scopeService.get(actor, child.getSessionId())));
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), children));
     }
 
     @GetMapping("/sessions/{sessionId}")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> getSession(@PathVariable String sessionId,HttpServletRequest http) {
         Long actor=requireUserId(http);var entity=agentSessionService.mustOwn(actor,sessionId);
         Map<String,Object> data=new LinkedHashMap<>();data.put("sessionId",sessionId);data.put("title",entity.getTitle());
-        data.put("boundChatId",entity.getBoundChatId());data.put("scope",scopeService.get(actor,sessionId));
+        data.put("boundChatId",entity.getBoundChatId());data.put("parentSessionId",entity.getParentSessionId());
+        data.put("originRunId",entity.getOriginRunId());data.put("scope",scopeService.get(actor,sessionId));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),data));
     }
 
@@ -254,9 +280,10 @@ public class AgentController {
     ) {
         Long userId = requireUserId(httpRequest);
         agentSessionService.mustOwn(userId, sessionId);
-        revokeScopeIfPresent(userId, sessionId, true);
-        purgeDerived(userId, sessionId, ensureRequestId(httpRequest));
-        agentSessionService.delete(userId, sessionId);
+        agentSessionService.delete(userId, sessionId, () -> {
+            revokeScopeIfPresent(userId, sessionId, true);
+            purgeDerived(userId, sessionId, ensureRequestId(httpRequest));
+        });
         String prefix = userId + ":";
         syncSessionReservations.entrySet().removeIf(entry -> entry.getKey().startsWith(prefix) && sessionId.equals(entry.getValue()));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), Map.of("deleted", true)));

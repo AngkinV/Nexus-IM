@@ -15,6 +15,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "agent_session", uniqueConstraints = {
         @UniqueConstraint(name = "uk_agent_session_sid", columnNames = {"session_id"})
+}, indexes = {
+        @Index(name = "idx_agent_session_owner_parent", columnList = "user_id, parent_session_id")
 })
 @Data
 public class AgentSession {
@@ -29,6 +31,14 @@ public class AgentSession {
     /** Public session identifier (the {@code as_xxxx} string clients see). */
     @Column(name = "session_id", nullable = false, length = 64)
     private String sessionId;
+
+    /** Optional public identifier of the parent session; null for existing roots. */
+    @Column(name = "parent_session_id", nullable = true, length = 64)
+    private String parentSessionId;
+
+    /** Optional source run in the owned parent session; not a retry relationship. */
+    @Column(name = "origin_run_id", nullable = true, length = 64)
+    private String originRunId;
 
     /**
      * User-friendly title shown in the history dropdown. Auto-generated from the first

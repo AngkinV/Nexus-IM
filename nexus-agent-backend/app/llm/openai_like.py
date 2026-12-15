@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 import httpx
 
 from .base import LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, ModelTransport, classify_error, error_chunks
+from .base import ReasoningCapability, controlled_reasoning_error, reasoning_effort_error
 
 log = logging.getLogger(__name__)
 
@@ -21,6 +22,8 @@ _FINISH = {"stop": "stop", "tool_calls": "tool_calls", "function_call": "tool_ca
 
 class OpenAILikeClient(LLMClient):
     signals_dispatch = True
+    # Verified SDK protocol values only; this is NOT the selected account model's capability list.
+    native_reasoning_efforts = ("minimal", "low", "medium", "high")
 
     async def complete(
         self,
@@ -30,13 +33,25 @@ class OpenAILikeClient(LLMClient):
         tool_choice: str | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_capability: ReasoningCapability | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
     ) -> AsyncIterator[LLMChunk]:
+        problem = reasoning_effort_error(self.cfg, reasoning_effort, capability=reasoning_capability,
+                                         native_efforts=self.native_reasoning_efforts)
+        if problem is not None:
+            for chunk in error_chunks(problem):
+                yield chunk
+            return
         try:
             from openai import AsyncOpenAI
         except ImportError as exc:
-            raise RuntimeError("openai SDK not installed") from exc
+            if reasoning_effort is None:
+                raise RuntimeError("openai SDK not installed") from exc
+            for chunk in error_chunks(LLMError("DEPENDENCY", "openai SDK is not installed")):
+                yield chunk
+            return
 
         kwargs: dict[str, Any] = {
             "model": self.cfg.model,
@@ -47,14 +62,23 @@ class OpenAILikeClient(LLMClient):
         }
         if max_tokens is not None:
             kwargs["max_completion_tokens" if self.cfg.name == "openai" else "max_tokens"] = max_tokens
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
         if tools:
             kwargs["tools"] = tools
             if tool_choice:
                 kwargs["tool_choice"] = tool_choice
 
         # max_retries=0: a silent retry of a 429 only deepens the rate limit.
-        client = AsyncOpenAI(api_key=self.cfg.api_key, base_url=self.cfg.base_url or None, max_retries=0,
-                             http_client=httpx.AsyncClient(transport=ModelTransport(), follow_redirects=False, trust_env=False))
+        try:
+            client = AsyncOpenAI(api_key=self.cfg.api_key, base_url=self.cfg.base_url or None, max_retries=0,
+                                 http_client=httpx.AsyncClient(transport=ModelTransport(), follow_redirects=False, trust_env=False))
+        except Exception as exc:
+            if reasoning_effort is None:
+                raise
+            for chunk in error_chunks(controlled_reasoning_error(classify_error(exc, self.cfg))):
+                yield chunk
+            return
         stream = None
         tool_acc: dict[int, dict[str, str]] = {}
         usage: Any = None
@@ -101,9 +125,14 @@ class OpenAILikeClient(LLMClient):
                 error = classify_error(exc, self.cfg)
                 log.warning("OpenAI-compatible stream failed: code=%s http=%s", error.code, error.http_status)
         finally:
-            if stream is not None:
-                await stream.close()
-            await client.close()
+            try:
+                if stream is not None:
+                    await stream.close()
+                await client.close()
+            except Exception as exc:
+                if reasoning_effort is None:
+                    raise
+                error = controlled_reasoning_error(classify_error(exc, self.cfg))
 
         if error is None and finish_reason is None:
             # The connection closed without the provider saying the turn was over.
@@ -133,6 +162,8 @@ class OpenAILikeClient(LLMClient):
                 ),
             )
         if error is not None:
+            if reasoning_effort is not None:
+                error = controlled_reasoning_error(error)
             for chunk in error_chunks(error):
                 yield chunk
             return
