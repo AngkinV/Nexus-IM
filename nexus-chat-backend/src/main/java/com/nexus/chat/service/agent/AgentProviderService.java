@@ -197,7 +197,11 @@ public class AgentProviderService {
      * A channel ready to be called. {@code provider} is the adapter name the Python
      * model service keys on ({@link ModelChannels#adapterName}), not the channel's id.
      */
-    public record ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel, String apiKeyPlain) {
+    public record ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel,
+                                   String apiKeyPlain, String revision, AgentProviderDtos.ReasoningCapability reasoningCapability) {
+        public ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel, String apiKeyPlain) {
+            this(id, provider, displayName, baseUrl, defaultModel, apiKeyPlain, null, null);
+        }
         @Override public String toString() { return "ResolvedProvider[id=" + id + ", provider=" + provider + "]"; }
     }
 
@@ -207,6 +211,9 @@ public class AgentProviderService {
         JsonNode response = gateway.catalog(userId, toResolved(channel), purpose);
         ObjectNode result = response.deepCopy();
         result.put("providerId", providerId).put("purpose", purpose).put("revision", revision(channel));
+        if (result.path("models").isArray()) for (JsonNode row : result.path("models")) {
+            if (row instanceof ObjectNode model) projectReasoningCapability(model);
+        }
         return result;
     }
 
@@ -253,7 +260,7 @@ public class AgentProviderService {
     private ResolvedProvider toResolved(ModelCredential m) {
         String key = m.getApiKeyEncrypted() == null ? null : crypto.decrypt(m.getApiKeyEncrypted());
         return new ResolvedProvider(m.getId(), ModelChannels.adapterName(m, key != null && !key.isBlank()),
-                m.getDisplayName(), m.getBaseUrl(), m.getDefaultModel(), key);
+                m.getDisplayName(), m.getBaseUrl(), m.getDefaultModel(), key, revision(m), null);
     }
 
     private static String revision(ModelCredential m) {
@@ -271,6 +278,10 @@ public class AgentProviderService {
         view.setKeyOptional(ModelChannels.keyOptional(m));
         view.setDisplayName(m.getDisplayName() == null ? m.getProvider() : m.getDisplayName());
         view.setBaseUrl(m.getBaseUrl()); view.setDefaultModel(m.getDefaultModel());
+        // This row has no persisted model capability declaration. null is not an empty supported list.
+        view.setSupportedReasoningEfforts(null);
+        view.setReasoningEffortSource("not_reported");
+        view.setReasoningEffortStatus("unreported");
         view.setHasApiKey(emptyToNull(m.getApiKeyEncrypted()) != null);
         if (view.isHasApiKey()) {
             String plain = crypto.decrypt(m.getApiKeyEncrypted());
@@ -280,6 +291,120 @@ public class AgentProviderService {
         view.setStatus(m.getStatus() == null ? "unknown" : m.getStatus().name());
         view.setRevision(revision(m)); view.setCreatedAt(m.getCreatedAt()); view.setUpdatedAt(m.getUpdatedAt());
         return view;
+    }
+
+    /** Only the normalized Python vendor response can populate this projection. */
+    static void projectReasoningCapability(ObjectNode model) {
+        JsonNode metadata = model.get("reasoningCapability");
+        if (metadata == null || metadata.isNull()) {
+            JsonNode flat = model.get("supportedReasoningEfforts");
+            unavailableReasoning(model, (flat != null && !flat.isNull())
+                    || "invalid_report".equals(model.path("reasoningEffortStatus").asText()));
+            return;
+        }
+        try {
+            AgentProviderDtos.ReasoningCapability capability = readReasoningCapability(model);
+            model.set("supportedReasoningEfforts", metadata.get("supportedReasoningEfforts").deepCopy());
+            var unknown = model.putArray("unreportedReasoningEfforts");
+            capability.unreportedReasoningEfforts().forEach(unknown::add);
+            model.put("reasoningEffortSource", capability.source());
+            model.put("reasoningEffortStatus", !capability.supportedReasoningEfforts().isEmpty() ? "supported"
+                    : capability.unreportedReasoningEfforts().isEmpty() ? "unsupported" : "unreported");
+        } catch (IllegalArgumentException e) {
+            unavailableReasoning(model, true);
+        }
+    }
+
+    private static void unavailableReasoning(ObjectNode model, boolean invalid) {
+        model.putNull("reasoningCapability").putNull("supportedReasoningEfforts").putNull("unreportedReasoningEfforts");
+        model.put("reasoningEffortSource", "not_reported")
+                .put("reasoningEffortStatus", invalid ? "invalid_report" : "unreported");
+    }
+
+    private static AgentProviderDtos.ReasoningCapability readReasoningCapability(ObjectNode model) {
+        JsonNode metadata = model.get("reasoningCapability");
+        JsonNode id = model.get("id");
+        if (metadata == null || !metadata.isObject()
+                || !(metadata.size() == 3 || metadata.size() == 4 && metadata.has("unreportedReasoningEfforts"))
+                || id == null || !id.isTextual()
+                || !metadata.path("model").isTextual() || !id.textValue().equals(metadata.path("model").textValue())
+                || !metadata.path("source").isTextual() || !metadata.path("supportedReasoningEfforts").isArray()) {
+            throw new IllegalArgumentException("Invalid model capability declaration");
+        }
+        java.util.List<String> levels = new java.util.ArrayList<>();
+        for (JsonNode level : metadata.get("supportedReasoningEfforts")) {
+            if (!level.isTextual()) throw new IllegalArgumentException("Invalid model capability declaration");
+            levels.add(level.textValue());
+        }
+        java.util.List<String> unknown = new java.util.ArrayList<>();
+        JsonNode unknownReport = metadata.get("unreportedReasoningEfforts");
+        if (unknownReport != null) {
+            if (!unknownReport.isArray()) throw new IllegalArgumentException("Invalid model capability declaration");
+            for (JsonNode level : unknownReport) {
+                if (!level.isTextual()) throw new IllegalArgumentException("Invalid model capability declaration");
+                unknown.add(level.textValue());
+            }
+        }
+        var capability = new AgentProviderDtos.ReasoningCapability(id.textValue(), levels, metadata.get("source").textValue(), unknown);
+        JsonNode flat = model.get("supportedReasoningEfforts");
+        JsonNode source = model.get("reasoningEffortSource");
+        JsonNode flatUnknown = model.get("unreportedReasoningEfforts");
+        if ((flatUnknown != null && !flatUnknown.isNull()
+                && (unknownReport == null ? !flatUnknown.isArray() || !flatUnknown.isEmpty() : !flatUnknown.equals(unknownReport)))
+                || (flat != null && !flat.isNull() && !flat.equals(metadata.get("supportedReasoningEfforts")))
+                || (source != null && !source.isNull()
+                    && (!source.isTextual() || !capability.source().equals(source.textValue())))) {
+            throw new IllegalArgumentException("Invalid model capability declaration");
+        }
+        // The producer's finite order is also the transport canonical, not a guessed support set.
+        if (!levels.equals(capability.supportedReasoningEfforts())) {
+            throw new IllegalArgumentException("Invalid model capability declaration");
+        }
+        return capability;
+    }
+
+    /** Fresh, account-owned report for this exact selected model/configuration; no persistence/cache. */
+    public ResolvedProvider withReasoningCapability(Long userId, ResolvedProvider selected) {
+        if (selected == null) return null;
+        ModelCredential before = owned(userId, selected.id());
+        ResolvedProvider owned = toResolved(before);
+        if (!ModelCredential.PURPOSE_CHAT.equals(normalizePurpose(before.getPurpose()))
+                || !owned.revision().equals(selected.revision())
+                || !Objects.equals(owned.provider(), selected.provider()) || !Objects.equals(owned.baseUrl(), selected.baseUrl())
+                || !Objects.equals(owned.defaultModel(), selected.defaultModel()) || !Objects.equals(owned.apiKeyPlain(), selected.apiKeyPlain())) {
+            throw capabilityConfigurationChanged();
+        }
+        selected = owned; // discard any caller-supplied/stale capability before obtaining current evidence
+        // These catalogues do not provide verified per-model effort evidence in this source batch.
+        if (!java.util.Set.of("anthropic", "claude").contains(selected.provider())) return selected;
+        JsonNode response = gateway.catalog(userId, selected, ModelCredential.PURPOSE_CHAT);
+        ModelCredential after = owned(userId, selected.id());
+        if (!revision(after).equals(selected.revision())) throw capabilityConfigurationChanged();
+        if (response == null || !"ready".equals(response.path("status").asText())
+                || !response.path("models").isArray()) return selected;
+        if (response.path("models").size() > 1000) throw invalidCapabilityReport();
+        ObjectNode matched = null;
+        for (JsonNode row : response.path("models")) {
+            if (row instanceof ObjectNode model && model.path("id").isTextual()
+                    && selected.defaultModel().equals(model.path("id").textValue())) {
+                if (matched != null) throw invalidCapabilityReport();
+                matched = model.deepCopy();
+            }
+        }
+        if (matched == null) return selected; // not reported is not permission to dispatch an effort
+        projectReasoningCapability(matched);
+        if ("invalid_report".equals(matched.path("reasoningEffortStatus").asText())) throw invalidCapabilityReport();
+        if (matched.path("reasoningCapability").isNull()) return selected;
+        return new ResolvedProvider(selected.id(), selected.provider(), selected.displayName(), selected.baseUrl(),
+                selected.defaultModel(), selected.apiKeyPlain(), selected.revision(), readReasoningCapability(matched));
+    }
+
+    private static AgentException capabilityConfigurationChanged() {
+        return new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Selected channel changed while obtaining model capability");
+    }
+
+    private static AgentException invalidCapabilityReport() {
+        return new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Selected model capability report is invalid");
     }
 
     private static String normalizePurpose(String raw) {

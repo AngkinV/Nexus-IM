@@ -29,9 +29,11 @@ class AgentScopeRegistryRegressionTest {
     final Map<String,AgentScopeBinding> bs=new HashMap<>();
     final Map<String,AgentScopeGrant> gs=new HashMap<>();
     final AgentScopeService scopes=new AgentScopeService(bindings,grants,members,chats,contacts,json);
+    final AgentScopeHierarchyFixture hierarchy = new AgentScopeHierarchyFixture(scopes, members, contacts);
     final AgentToolService tools=new AgentToolService(members,messages,chats,users);
     final AgentToolRegistry registry;
     AgentScopeRegistryRegressionTest() {
+        hierarchy.root(1L, "session").member(1L, 101L).member(1L, 202L);
         tools.setScopeService(scopes); registry=new AgentToolRegistry(List.of(tools));
         when(bindings.lockBySessionId(anyString())).thenAnswer(i->Optional.ofNullable(bs.get(i.getArgument(0))));
         when(bindings.saveAndFlush(any())).thenAnswer(i->{AgentScopeBinding b=i.getArgument(0);bs.put(b.sessionId,b);return b;});

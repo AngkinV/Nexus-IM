@@ -632,6 +632,10 @@ public class AgentRunService {
         options.put("temperature", given == null || given.getTemperature() == null ? 0.2 : given.getTemperature());
         options.put("collaborationEnabled", given != null && Boolean.TRUE.equals(given.getCollaborationEnabled()));
         options.put("webSearchEnabled", given != null && Boolean.TRUE.equals(given.getWebSearchEnabled()));
+        if (given != null) {
+            given.validateReasoningEffort();
+            if (given.getReasoningEffort() != null) options.put("reasoningEffort", given.getReasoningEffort());
+        }
         return options;
     }
 

@@ -12,6 +12,7 @@ import logging
 from typing import Any, AsyncIterator
 
 from .base import LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, ModelTransport, classify_error, error_chunks
+from .base import ReasoningCapability, controlled_reasoning_error, reasoning_effort_error
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ def _to_gemini(messages: list[dict[str, Any]], types: Any) -> tuple[str, list[An
 
 class GeminiClient(LLMClient):
     signals_dispatch = True
+    # Verified SDK protocol values only; this is NOT the selected account model's capability list.
+    native_reasoning_efforts = ("minimal", "low", "medium", "high", "xhigh")
 
     async def complete(
         self,
@@ -70,9 +73,17 @@ class GeminiClient(LLMClient):
         tool_choice: str | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_capability: ReasoningCapability | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
     ) -> AsyncIterator[LLMChunk]:
+        problem = reasoning_effort_error(self.cfg, reasoning_effort, capability=reasoning_capability,
+                                         native_efforts=self.native_reasoning_efforts)
+        if problem is not None:
+            for chunk in error_chunks(problem):
+                yield chunk
+            return
         try:
             from google import genai
             from google.genai import types
@@ -83,6 +94,9 @@ class GeminiClient(LLMClient):
 
         system, contents = _to_gemini(messages, types)
         config: dict[str, Any] = {"temperature": temperature}
+        if reasoning_effort is not None:
+            # google-genai 3.6.1 ThinkingLevel: exact enum case conversion, never max->xhigh or a budget.
+            config["thinking_config"] = {"thinking_level": reasoning_effort.upper()}
         if max_tokens is not None:
             config["max_output_tokens"] = max_tokens
         if system:
@@ -100,14 +114,20 @@ class GeminiClient(LLMClient):
             # The agent graph executes tools; the SDK must not call anything itself.
             config["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
 
-        client = genai.Client(api_key=self.cfg.api_key, http_options=types.HttpOptions(
-            # cfg.base_url (normalized to the API root by the Java gateway) must be
-            # honored, otherwise a proxy endpoint silently falls back to Google.
-            base_url=self.cfg.base_url or None,
-            client_args={'trust_env': False, 'follow_redirects': False},
-            async_client_args={'transport': ModelTransport(), 'follow_redirects': False, 'trust_env': False},
-            retry_options=types.HttpRetryOptions(attempts=1),
-        ))
+        try:
+            client = genai.Client(api_key=self.cfg.api_key, http_options=types.HttpOptions(
+                # Keep the saved endpoint and the original single-attempt transport.
+                base_url=self.cfg.base_url or None,
+                client_args={'trust_env': False, 'follow_redirects': False},
+                async_client_args={'transport': ModelTransport(), 'follow_redirects': False, 'trust_env': False},
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ))
+        except Exception as exc:
+            if reasoning_effort is None:
+                raise
+            for chunk in error_chunks(controlled_reasoning_error(classify_error(exc, self.cfg))):
+                yield chunk
+            return
         stream = None
         calls: list[LLMToolCall] = []
         usage: Any = None
@@ -152,12 +172,17 @@ class GeminiClient(LLMClient):
                 error = classify_error(exc, self.cfg)
                 log.warning("Gemini stream failed: code=%s http=%s", error.code, error.http_status)
         finally:
-            if stream is not None:
-                await stream.aclose()
             try:
-                await client.aio.aclose()
-            finally:
-                client.close()
+                if stream is not None:
+                    await stream.aclose()
+                try:
+                    await client.aio.aclose()
+                finally:
+                    client.close()
+            except Exception as exc:
+                if reasoning_effort is None:
+                    raise
+                error = controlled_reasoning_error(classify_error(exc, self.cfg))
 
         if error is None and finish_name is None:
             error = LLMError("INCOMPLETE", "model stream ended without a finish reason")
@@ -171,6 +196,8 @@ class GeminiClient(LLMClient):
                 total_tokens=usage.total_token_count or 0,
             ))
         if error is not None:
+            if reasoning_effort is not None:
+                error = controlled_reasoning_error(error)
             for chunk in error_chunks(error):
                 yield chunk
             return
