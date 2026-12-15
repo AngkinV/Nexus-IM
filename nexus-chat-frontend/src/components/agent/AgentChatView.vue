@@ -7,7 +7,7 @@
           <svg class="wb-hdr-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatHdrGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatHdrGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
           <h2 class="wb-hdr-name" :title="sessionTitle">{{ sessionTitle }}</h2>
           <span class="wb-hdr-slash" aria-hidden="true">/</span>
-          <button type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="`${scopeLabel} · ${g('agentScope.about')}`" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
+          <button ref="scopeTrigger" type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="`${scopeLabel} · ${g('agentScope.about')}`" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
             <span class="wb-scope-tag is-hash" aria-hidden="true">#</span>
             <span class="wb-scope-tag is-at" aria-hidden="true">@</span>
             <span class="wb-scope-text">{{ scopeLabel }}</span>
@@ -38,20 +38,6 @@
           </el-dropdown>
         </div>
       </template>
-      <template v-else>
-        <div class="breadcrumb">
-          <button type="button" class="icon-btn" :aria-label="isMobile ? g('common.back') : t('sessions')" :title="isMobile ? g('common.back') : t('sessions')" @click="toggleList"><span class="material-symbols-outlined" aria-hidden="true">{{ isMobile ? 'arrow_back' : 'side_navigation' }}</span></button>
-          <span class="root-name">{{ g('leftPanel.ai') }} /</span><h2 :title="sessionTitle">{{ sessionTitle }}</h2>
-          <span class="state-pill" role="status"><i :class="{ active: currentState === 'running' }"></i>{{ stateLabel }}</span>
-        </div>
-        <div class="header-actions"><ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
-        <button type="button" class="output-count" :disabled="!files.length" :title="`${t('outputs')} · ⌘E`" :aria-label="t('outputs')" @click="openLatest"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span>{{ files.length }}</button>
-        <button type="button" class="icon-btn" :disabled="agent.streaming || agent.switching || refreshing || !agent.sessionId" :title="t('reload')" :aria-label="t('reload')" @click="refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span></button>
-        <button type="button" class="icon-btn" :title="t('tune')" :aria-label="t('tune')" @click="startTuning"><span class="material-symbols-outlined" aria-hidden="true">tune</span></button>
-        <el-dropdown trigger="click" @command="more"><button type="button" class="icon-btn" :title="t('more')" :aria-label="t('more')"><span class="material-symbols-outlined" aria-hidden="true">more_vert</span></button><template #dropdown><el-dropdown-menu>
-          <el-dropdown-item command="fullscreen" :disabled="!fullscreenSupported">{{ t('fullscreen') }}</el-dropdown-item><el-dropdown-item command="export" :disabled="!agent.hasMessages">{{ g('agent.export') }}</el-dropdown-item><el-dropdown-item command="providers">{{ g('agent.providers.manage') }}</el-dropdown-item><el-dropdown-item command="knowledge">{{ g('agent.knowledge.manage') }}</el-dropdown-item><el-dropdown-item command="memory" :disabled="!agent.sessionId">{{t('memories')}}</el-dropdown-item><el-dropdown-item command="clear" divided :disabled="agent.streaming || !agent.hasMessages">{{ g('agent.clearMemory') }}</el-dropdown-item>
-        </el-dropdown-menu></template></el-dropdown></div>
-      </template>
     </header>
     <div class="board-dock" :class="{ 'wb-board-dock': isWorkbench }"><AgentExecutionBoard ref="executionBoard" :run="lastReply" :model-label="modelLabel" :compact="isWorkbench" :trigger-element="boardTrigger" @preview="openArtifact" /></div>
     <div ref="feed" class="feed" @scroll.passive="checkScroll"><div class="reading-column">
@@ -63,16 +49,12 @@
           <div class="user-copy">
             <p>{{ msg.content }}</p>
             <small v-if="isWorkbench && msg.createdAt">{{ time(msg.createdAt) }}</small>
-            <small v-else-if="!isWorkbench">{{ time(msg.createdAt) }}<span v-if="msg.createdAt"> · </span>{{ user.currentUser?.nickname || g('agent.you') }}</small>
           </div>
-          <span v-if="!isWorkbench" class="avatar"><img v-if="user.currentUser?.avatar" :src="user.currentUser.avatar" alt="" /><span v-else aria-hidden="true" class="material-symbols-outlined">person</span></span>
         </template>
         <template v-else>
           <svg v-if="isWorkbench" class="wb-msg-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatMsgGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatMsgGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
-          <span v-else class="avatar ai" aria-hidden="true"><span class="material-symbols-outlined">smart_toy</span></span>
           <div class="reply">
             <div class="answer-card">
-              <AgentTrace v-if="!isWorkbench && msg.scopeState !== 'unavailable' && (msg.trace?.length || msg.status === 'streaming')" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
               <p v-if="msg.scopeState !== 'unavailable' && msg.status === 'streaming' && !msg.content" class="reply-waiting" role="status">{{ t('waitingContent') }}</p>
               <AgentMarkdown v-if="msg.content" :content="msg.content" :sources="msg.sources || []" @source="s => openSources(msg, s)" />
               <AgentTrace v-if="isWorkbench && msg.scopeState !== 'unavailable' && hasWorkbenchTrace(msg)" workbench :default-expanded="msg.id === lastReply?.id" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
@@ -91,7 +73,6 @@
     <div v-if="showRunStatus" class="run-status" role="status">
       <button type="button" :title="t('locateRun')" @click="locateRun">
         <svg v-if="isWorkbench" class="wb-run-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatRunGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatRunGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
-        <span v-else class="material-symbols-outlined" aria-hidden="true">smart_toy</span>
         <span class="wb-run-label">{{ stateLabel }}</span>
         <span class="wb-run-arrow" aria-hidden="true">›</span>
       </button>
@@ -107,7 +88,7 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
@@ -117,6 +98,7 @@ import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useSettingsStore } from '@/stores/settings'
+import { sameAccountSession, hasBlockingOverlay } from '@/router/navigation'
 import AgentComposer from './AgentComposer.vue'
 import AgentTrace from './AgentTrace.vue'
 import AgentExecutionBoard from './AgentExecutionBoard.vue'
@@ -137,7 +119,20 @@ const { t } = useI18n({ useScope:'local', messages: {
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
-const isWorkbench = computed(() => activeView.value === 'ai')
+// This component has one presentation; navigation eligibility belongs to Main/Middle.
+const isWorkbench = computed(() => true)
+const navigationGeneration = inject('navigationGeneration', ref(0)), displayTarget = inject('displayTarget', null)
+let alive = true, viewEpoch = 0, confirmationPending = null
+function viewContext() {
+  const epoch = viewEpoch, navigation = navigationGeneration.value, sid = agent.sessionId, account = user.captureSession(), target = displayTarget?.value
+  return () => {
+    const shown = displayTarget?.value
+    const sameTarget = displayTarget == null || shown?.kind === 'agent' && shown.generation === navigation &&
+      (target === shown || !sid && target?.sessionId == null && shown.sessionId === (agent.sessionId || null)) && sameAccountSession(shown.account, user.captureSession())
+    return alive && epoch === viewEpoch && navigation === navigationGeneration.value && activeView.value === 'ai' &&
+      (!sid || sid === agent.sessionId) && sameTarget && sameAccountSession(account, user.captureSession())
+  }
+}
 // Show workbench trace card for live runs, non-trivial stages/tools/reasoning,
 // metadata carrying real scope/task/agent/usage/evidence, or non-done outcomes;
 // hide only plain completed turns whose trace holds bare meta/delta/done frames.
@@ -147,7 +142,7 @@ function hasWorkbenchTrace(msg) {
   if (msg.status && msg.status !== 'done' && msg.status !== 'succeeded') return true
   return Boolean(msg.trace?.some(s => (s.kind !== 'meta' && s.kind !== 'delta' && s.kind !== 'done') || (s.kind === 'meta' && (s.scope || s.task || s.agentId))))
 }
-const shell = ref(null), composer = ref(null), headerModel = ref(null), boardTrigger = ref(null), executionBoard = ref(null), feed = ref(null), follow = ref(true)
+const shell = ref(null), composer = ref(null), scopeTrigger = ref(null), headerModel = ref(null), boardTrigger = ref(null), executionBoard = ref(null), feed = ref(null), follow = ref(true)
 const messageElements = new Map()
 function rememberMessage(id, element) { if (element) messageElements.set(id, element); else messageElements.delete(id) }
 function locateRun() { messageElements.get(lastReply.value?.id)?.scrollIntoView({ block: 'end', behavior: 'auto' }) }
@@ -155,7 +150,14 @@ const memoryOpen = ref(false)
 const drawerOpen = ref(false), sourceOpen = ref(false), kbOpen = ref(false), providersOpen = ref(false), tuneOpen = ref(false), refreshing = ref(false)
 const sourceItems = ref([]), selectedFile = ref(null), fileRun = ref(null)
 const examples = ['summarize','weeklyReport','quickReply']
-const options = reactive({ temperature:0.2, maxOutputTokens:null, maxIterations:6 }), tuning = reactive({ ...options })
+const defaultOptions = { temperature:0.2, maxOutputTokens:null, maxIterations:6 }
+const options = reactive({ ...defaultOptions, ...agent.getComposerState?.(agent.sessionId)?.options }), tuning = reactive({ ...options })
+let restoringOptions = false
+watch(() => ({ ...options }), value => {
+  if (restoringOptions || !viewContext()()) return
+  const state = agent.getComposerState?.(agent.sessionId) || {}
+  agent.saveComposerState?.(agent.sessionId, { ...state, options: value }, user.captureSession())
+}, { flush: 'sync' })
 const lastReply = computed(() => agent.messages.findLast(m => m.role === 'assistant') || null)
 const files = computed(() => agent.messages.flatMap(m => m.artifacts || []))
 const activeChannel = computed(() => providers.chatProviders.find(x => x.id === agent.activeProviderId) || providers.defaultProvider || null)
@@ -202,12 +204,12 @@ function saveTuning() { Object.assign(options,tuning); tuneOpen.value = false }
 function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => p.id === id)) agent.setActiveProviderId(id) }
 // Only opening methods are public. Dialog state stays in this view; scope/files/MCP stay in Composer.
 function openWorkbenchAction(action) {
-  if (!isWorkbench.value || !user.isLoggedIn) return false
+  if (!viewContext()() || !user.isLoggedIn) return false
   if (action === 'providers') providersOpen.value = true
   else if (action === 'knowledge') kbOpen.value = true
   else if (action === 'memory') { if (!agent.sessionId) return false; memoryOpen.value = true }
   else if (action === 'tune') startTuning()
-  else if (action === 'scope') return composer.value?.openScope() ?? false
+  else if (action === 'scope') return composer.value?.openScope(scopeTrigger.value) ?? false
   else if (action === 'workspace' || action === 'files' || action === 'tasks') { if (!composer.value || agent.switching) return false; composer.value.openWorkspace() }
   else if (action === 'mcp') return composer.value?.openMcp() ?? false
   else if (action === 'artifacts') { if (!files.value.length) return false; openLatest() }
@@ -215,10 +217,27 @@ function openWorkbenchAction(action) {
   return true
 }
 defineExpose({ openWorkbenchAction })
-async function refresh() { refreshing.value = true; try { await Promise.all([agent.refreshActiveSession(), workspace.load(agent.sessionId)]) } catch(e) { fail(e) } finally { refreshing.value = false } }
-async function copyAnswer(msg) { try { await navigator.clipboard.writeText(msg.content); ElMessage.success(g('agent.copied')) } catch(e) { fail(e) } }
-async function retry(msg) { try { await agent.retryMessage(msg.id) } catch(e) { fail(e) } }
-async function resume(msg) { try { await agent.resumeMessage(msg.id) } catch(e) { fail(e) } }
+async function refresh() {
+  const current = viewContext(), sid = agent.sessionId
+  if (!current() || refreshing.value || !sid) return
+  refreshing.value = true
+  try { await Promise.all([agent.refreshActiveSession(), workspace.load(sid)]); if (!current()) return }
+  catch(e) { if (current()) fail(e) }
+  finally { if (current()) refreshing.value = false }
+}
+async function copyAnswer(msg) { const current = viewContext(); if (!current()) return; try { await navigator.clipboard.writeText(msg.content); if (current()) ElMessage.success(g('agent.copied')) } catch(e) { if (current()) fail(e) } }
+async function confirmOwned(...args) {
+  const current = viewContext()
+  if (!current() || confirmationPending) throw 'close'
+  const confirmation = {}; confirmationPending = confirmation
+  try {
+    const result = await ElMessageBox.confirm(args[0], args[1], { ...args[2], customClass: 'wb-overlay wb-confirm-dialog' })
+    if (!current()) throw 'close'
+    return result
+  } finally { if (confirmationPending === confirmation) confirmationPending = null }
+}
+async function retry(msg) { const current = viewContext(); if (!current()) return; try { await agent.retryMessage(msg.id, { current, confirm: confirmOwned }); if (!current()) return } catch(e) { if (current()) fail(e) } }
+async function resume(msg) { const current = viewContext(); if (!current()) return; try { await agent.resumeMessage(msg.id, { current, confirm: confirmOwned }); if (!current()) return } catch(e) { if (current()) fail(e) } }
 function openSources(msg, selected) { const list = msg.sources || []; sourceItems.value = selected ? list.filter(s => s.id === selected.id) : list; sourceOpen.value = true }
 function openArtifact(artifact) {
   if (!artifact) return
@@ -228,10 +247,12 @@ function openArtifact(artifact) {
 }
 function openLatest() { openArtifact(files.value.at(-1)) }
 function shortcut(e) {
-  if (e.defaultPrevented || activeView.value !== 'ai' || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'e' || e.altKey || !files.value.length || drawerOpen.value || sourceOpen.value || kbOpen.value || providersOpen.value || tuneOpen.value || memoryOpen.value) return
+  if (!viewContext()() || e.defaultPrevented || hasBlockingOverlay() || activeView.value !== 'ai' || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'e' || e.altKey || !files.value.length || drawerOpen.value || sourceOpen.value || kbOpen.value || providersOpen.value || tuneOpen.value || memoryOpen.value) return
   e.preventDefault(); openLatest()
 }
 async function more(cmd) {
+  const current = viewContext()
+  if (!current()) return
   try {
     if (cmd === 'artifacts' && files.value.length) openLatest()
     if (cmd === 'board') executionBoard.value?.toggle()
@@ -242,38 +263,61 @@ async function more(cmd) {
     if (cmd === 'memory') memoryOpen.value = true
     if (cmd === 'fullscreen') { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen() }
     if (cmd === 'clear') {
-      const sid = agent.sessionId, account = user.captureSession(), view = activeView.value
-      try { await ElMessageBox.confirm(g('agent.clearConfirm'),g('agent.clearMemory'), { customClass: isWorkbench.value ? 'wb-overlay wb-confirm-dialog' : '' }) } catch { return }
-      const current = user.captureSession()
-      if (agent.sessionId !== sid || activeView.value !== view || current.revision !== account.revision || current.owner !== account.owner || current.token !== account.token || current.storedToken !== account.storedToken || current.storedUser !== account.storedUser) return // late confirmation cannot clear another account, view, or session
-      await agent.clearConversation(); await workspace.load(agent.sessionId); ElMessage.success(g('agent.cleared'))
+      const sid = agent.sessionId
+      if (!sid || agent.streaming || agent.switching || confirmationPending) return
+      const confirmation = {}; confirmationPending = confirmation
+      try { await ElMessageBox.confirm(g('agent.clearConfirm'),g('agent.clearMemory'), { customClass: 'wb-overlay wb-confirm-dialog' }) } catch { return }
+      finally { if (confirmationPending === confirmation) confirmationPending = null }
+      if (!current() || agent.streaming || agent.switching) return
+      await agent.clearConversation(current)
+      if (!current()) return
+      await workspace.load(sid)
+      if (current()) ElMessage.success(g('agent.cleared'))
     }
     if (cmd === 'export') {
       const text = agent.messages.map(m => `## ${m.role === 'user' ? g('agent.you') : g('agent.title')}\n\n${m.content}`).join('\n\n')
       const url = URL.createObjectURL(new Blob([`# ${sessionTitle.value}\n\n${text}\n`], {type:'text/markdown;charset=utf-8'}))
       const link = document.createElement('a'); link.href = url; link.download = `${sessionTitle.value.replace(/[\\/:*?"<>|]/g, '_')}.md`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
     }
-  } catch(e) { fail(e) }
+  } catch(e) { if (current()) fail(e) }
 }
 function closeOwnedPanels() {
+  if (confirmationPending) { confirmationPending = null; ElMessageBox.close?.() }
   memoryOpen.value = drawerOpen.value = sourceOpen.value = kbOpen.value = providersOpen.value = tuneOpen.value = false
   selectedFile.value = fileRun.value = null; sourceItems.value = []; headerModel.value?.close?.(); composer.value?.closePanels(); executionBoard.value?.close()
 }
-watch(activeView, (view, previous) => { if (previous === 'ai' && view !== 'ai') closeOwnedPanels() })
-watch(() => [user.currentUser?.id, user.token], closeOwnedPanels, { flush: 'sync' })
+watch(() => [navigationGeneration.value, activeView.value, user.currentUser?.id, user.currentUser, user.token], () => {
+  ++viewEpoch; closeOwnedPanels(); refreshing.value = false
+}, { flush: 'sync' })
+watch(() => [user.currentUser?.id, user.currentUser, user.token], () => {
+  restoringOptions = true
+  try { Object.assign(options, defaultOptions); Object.assign(tuning, defaultOptions) } finally { restoringOptions = false }
+}, { flush: 'sync' })
 function checkScroll() { const el = feed.value; if (el) follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
 function bottom() { const el = feed.value; if (el) el.scrollTo({ top:el.scrollHeight, behavior:'auto' }) }
-watch(() => agent.sessionId, sid => {
-  memoryOpen.value = false; drawerOpen.value = sourceOpen.value = false; selectedFile.value = fileRun.value = null; sourceItems.value = []; follow.value = true; messageElements.clear(); executionBoard.value?.close()
-  workspace.load(sid).catch(fail) // uploads and tasks belong to the session now shown
-})
-watch(() => agent.messages.length, async () => { await nextTick(); if (agent.hasMessages) bottom() })
-watch(() => { const m = lastReply.value; return [m?.content?.length,m?.trace?.length,m?.trace?.at(-1)?.text?.length] }, async () => { if (follow.value) { await nextTick(); bottom() } })
+watch(() => agent.sessionId, (sid, previous) => {
+  if (previous) { ++viewEpoch; closeOwnedPanels() }
+  follow.value = true; messageElements.clear()
+  restoringOptions = true
+  try { Object.assign(options, defaultOptions, agent.getComposerState?.(sid)?.options || {}) } finally { restoringOptions = false }
+  const current = viewContext()
+  if (current()) workspace.load(sid).catch(error => { if (current()) fail(error) })
+}, { flush: 'sync' })
+watch(() => agent.messages.length, async () => { const current = viewContext(); await nextTick(); if (current() && agent.hasMessages) bottom() })
+watch(() => { const m = lastReply.value; return [m?.content?.length,m?.trace?.length,m?.trace?.at(-1)?.text?.length] }, async () => { const current = viewContext(); if (follow.value) { await nextTick(); if (current()) bottom() } })
 onMounted(async () => {
   window.addEventListener('keydown', shortcut)
-  try { await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()]); /* Older pickers also stored embedding credential IDs. Never send those for chat. */ if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null); if (agent.sessionId) await workspace.load(agent.sessionId) } catch(e) { fail(e) }
+  const current = viewContext(), sid = agent.sessionId
+  try {
+    await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()])
+    if (!current()) return
+    // Older pickers also stored embedding credential IDs. Never send those for chat.
+    if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null)
+    if (sid) { await workspace.load(sid); if (!current()) return }
+  } catch(e) { if (current()) fail(e) }
 })
-onUnmounted(() => { clearInterval(waitTimer); messageElements.clear(); window.removeEventListener('keydown', shortcut) })
+onBeforeUnmount(() => { alive = false; ++viewEpoch; closeOwnedPanels(); clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
+onUnmounted(() => { messageElements.clear() })
 </script>
 
 <style scoped>

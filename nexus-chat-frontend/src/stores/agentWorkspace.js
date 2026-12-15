@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { useUserStore } from './user'
 import { emptyScope, normalizeScope, scopeRequest } from '@/components/agent/scopeSelection.mjs'
 import { agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
+import { sameAccountSession } from '@/router/navigation'
 
 function items(data, field) {
     const list = Array.isArray(data) ? data : data?.[field]
@@ -48,24 +49,26 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
         scopeConfirmed.value = false
         return request
     }
-    async function loadScope(sid) {
+    async function loadScope(sid, callerCurrent = () => true) {
+        if (!callerCurrent()) return
         select(sid || null)
-        const version = generation, read = ++scopeRead, edit = scopeEdit
+        const version = generation, read = ++scopeRead, edit = scopeEdit, account = auth.captureSession()
+        const valid = () => current(version) && read === scopeRead && sameAccountSession(account, auth.captureSession()) && callerCurrent()
         scopeLoading.value = true; scopeError.value = ''; invalidateScope()
         try {
             const resources = agentData(await agentAPI.scopeResources())
-            if (!current(version) || read !== scopeRead) return
+            if (!valid()) return
             if (!Array.isArray(resources?.contacts) || !Array.isArray(resources?.groups)) throw new Error('Invalid scope resources')
             scopeResources.value = resources
             if (!sid) return
             const binding = agentData(await agentAPI.getScope(sid))
-            if (!current(version) || read !== scopeRead || edit !== scopeEdit) return
+            if (!valid() || edit !== scopeEdit) return
             if (!Number.isInteger(binding.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
             const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
             setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
             if (intent) intent.edit = scopeEdit
         } catch (error) {
-            if (current(version) && read === scopeRead && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
+            if (valid() && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
             throw error
         } finally { if (current(version) && read === scopeRead) scopeLoading.value = false }
     }
@@ -147,11 +150,26 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     const createTasks = (sid, id) => operation(sid, () => agentAPI.createTasks(sid, id), data => {
         for (const task of items(data, 'tasks')) upsert(tasks.value, task)
     })
+    // UI unmount is not completion of a PATCH. Keep its single-flight identity in
+    // this existing workspace until it settles, including a same-sid reopen.
+    const taskUpdateLocks = new Map(), pendingTaskUpdates = ref(new Set())
+    const taskUpdateKey = (sid, id, actor = owner) => JSON.stringify([String(actor ?? ''), String(sid ?? ''), String(id)])
+    const isTaskUpdatePending = (sid, id) => pendingTaskUpdates.value.has(taskUpdateKey(sid, id))
+    function claimTaskUpdate(sid, id, lock, actor = owner) {
+        const key = taskUpdateKey(sid, id, actor)
+        if (!sid || String(actor) !== String(agentOwnerId()) || taskUpdateLocks.has(key)) return false
+        taskUpdateLocks.set(key, lock); pendingTaskUpdates.value.add(key); return true
+    }
+    function releaseTaskUpdate(sid, id, lock, actor = owner) {
+        const key = taskUpdateKey(sid, id, actor)
+        if (taskUpdateLocks.get(key) !== lock) return
+        taskUpdateLocks.delete(key); pendingTaskUpdates.value.delete(key)
+    }
     const updateTask = (sid, id, status) => operation(sid, () => agentAPI.updateTask(sid, id, status), data => upsert(tasks.value, data))
     const saveArtifact = (sid, id) => operation(sid, () => agentAPI.saveArtifact(sid, id), saveFile)
 
     const auth = useUserStore()
-    watch(() => [auth.currentUser?.id, auth.token], () => { ++generation; owner = agentOwnerId(); ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
+    watch(() => [auth.currentUser?.id, auth.token], () => { taskUpdateLocks.clear(); pendingTaskUpdates.value = new Set(); ++generation; owner = agentOwnerId(); ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
     // Independent user-level branch. Session selection never resets MCP state.
     const mcp = ref({ owner: agentOwnerId(), servers: [], catalogs: {}, error: null, loading: false })
     let mcpGeneration = 0, mcpReadVersion = 0, mcpWriteVersion = 0
@@ -290,5 +308,5 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     }
 
     return { mcp, syncMcpOwner, loadMcpServers, createMcpServer, patchMcpServer, deleteMcpServer, loadMcpTools, loadMcpStatus, probeMcpServer,
-        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, invalidateScope, sessionId, attachments, tasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, updateTask, saveArtifact }
+        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, invalidateScope, sessionId, attachments, tasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, updateTask, saveArtifact, pendingTaskUpdates, isTaskUpdatePending, claimTaskUpdate, releaseTaskUpdate }
 })

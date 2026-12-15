@@ -159,6 +159,10 @@ const props = defineProps({
 
 const { t } = useI18n()
 const chatStore = useChatStore()
+const activeView = inject('activeView', ref('chats'))
+const setActiveView = inject('setActiveView', () => {})
+const openMainTarget = inject('openMainTarget', async () => false)
+const openAiAssistant = inject('openAiAssistant', async () => false)
 const settings = useSettingsStore()
 const messageStore = useMessageStore()
 
@@ -280,7 +284,9 @@ const handleChatClick = (chat) => {
     closeSwipe(swipedChatId.value)
   }
 
-  chatStore.toggleActiveChat(chat)
+  if (chat.id === 'ai-assistant' || chat.type === 'AI') return openAiAssistant()
+  if (activeView.value === 'chats' && String(chatStore.activeChat?.id) === String(chat.id)) return setActiveView('chats')
+  return openMainTarget({ kind: 'chat', id: chat.id, chat })
 }
 
 const handleTogglePin = (chat) => {

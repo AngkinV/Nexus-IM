@@ -139,12 +139,15 @@ import { useAgentStore } from '@/stores/agent'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
+import { sameAccountSession } from '@/router/navigation'
 import { canonicalZone, lastDay, utcToWall, wallRange, weekToDate } from './scopeTime.mjs'
 
 const props = defineProps({ submitting: { type: Boolean, default: false }, workbench: Boolean })
 const { t } = useI18n({ useScope: 'global' })
 const agent = useAgentStore(), workspace = useAgentWorkspaceStore(), chatStore = useChatStore(), user = useUserStore()
-const setActiveView = inject('setActiveView', () => {})
+const activeView = inject('activeView', ref('ai')), navigationGeneration = inject('navigationGeneration', ref(0))
+const openMainTarget = inject('openMainTarget', async () => false)
+let alive = true
 const messageOf = error => error.response?.data?.message || error.message || t('common.failed')
 const displayError = text => /^(?:Network\s*Error|Failed to fetch)$/i.test(text || '') ? t('agentScope.serviceUnavailable') : text
 // The device zone leads the suggestions; the scope itself keeps the zone it was given.
@@ -166,6 +169,8 @@ const summaryText = computed(() => t(`agentScope.compact.${state.value}`, { n: c
 // ── Panel: above the button on a desktop, a bottom sheet on a narrow screen ──
 const open = ref(false), anchor = ref(null), trigger = ref(null), panel = ref(null), heading = ref(null)
 const place = ref({}), narrow = ref(false), roomy = ref(false)
+let returnFocus = null, groupGeneration = 0
+watch(open, () => { ++groupGeneration }, { flush: 'sync' })
 // The nearest box that clips the panel (the workbench column).
 function clipBox() {
   let clip = anchor.value.parentElement
@@ -183,8 +188,12 @@ function measure() {
 // Seen before anything under the press can swallow it.
 const capture = { capture: true }
 const outside = event => { if (!anchor.value.contains(event.target) && !panel.value?.contains(event.target)) close() }
-function show() { measure(); open.value = true }
-function close(refocus = false) { open.value = false; if (refocus) trigger.value.focus() }
+function show(focusTarget = null) {
+  if (!alive || activeView.value !== 'ai' || !anchor.value) return false
+  returnFocus = focusTarget?.focus ? focusTarget : trigger.value
+  measure(); open.value = true; return true
+}
+function close(refocus = false) { open.value = false; if (refocus && alive) returnFocus?.focus() }
 // The window is not the only thing that moves the button. The input growing, a hint
 // appearing under the toolbar and the column changing width all do, without any
 // window resize, so every box from the button up to the one that clips the panel is
@@ -197,9 +206,11 @@ watch(open, async shown => {
   const clip = clipBox()
   for (let box = anchor.value; box !== clip; box = box.parentElement) sizes.observe(box)
   sizes.observe(clip)
-  await nextTick(); heading.value?.focus()
+  const mine = epoch, generation = navigationGeneration.value, account = user.captureSession()
+  await nextTick()
+  if (alive && open.value && mine === epoch && generation === navigationGeneration.value && activeView.value === 'ai' && sameAccountSession(account, user.captureSession())) heading.value?.focus()
 })
-onBeforeUnmount(release)
+onBeforeUnmount(() => { alive = false; ++epoch; open.value = false; release() })
 function onKey(event) {
   if (!open.value) return
   if (event.key === 'Escape') { event.stopPropagation(); close(true); return }
@@ -222,18 +233,23 @@ const bindingError = computed(() => displayError(loadError.value || (workspace.s
 // What a request reports belongs to the account and session it was made for. Each
 // change of either starts a new epoch; an answer from an earlier one is dropped.
 let epoch = 0
+function scopeContext() {
+  const mine = epoch, generation = navigationGeneration.value, account = user.captureSession(), view = activeView.value
+  return () => alive && mine === epoch && generation === navigationGeneration.value && view === 'ai' && activeView.value === view && sameAccountSession(account, user.captureSession())
+}
 async function load() {
-  const mine = epoch
+  const current = scopeContext()
+  if (!current()) return
   loading.value = true; loadError.value = ''; saveError.value = ''
+  let sid
   try {
-    const sid = await agent.ensureSession()
-    // A session lookup can settle after the user has already switched. Do not even
-    // ask the workspace to select or load that stale session in the new context.
-    if (mine !== epoch || sid !== agent.sessionId) return
-    await workspace.loadScope(sid)
+    sid = await agent.ensureSession()
+    if (!current() || sid !== agent.sessionId) return
+    await workspace.loadScope(sid, current)
+    if (!current() || sid !== agent.sessionId) return
   }
-  catch (error) { if (mine === epoch) loadError.value = messageOf(error) }
-  finally { if (mine === epoch) loading.value = false }
+  catch (error) { if (current() && (!sid || sid === agent.sessionId)) loadError.value = messageOf(error) }
+  finally { if (current()) loading.value = false }
 }
 // Sending reloads a missing binding by itself; any load that starts supersedes the last one's failure.
 watch(() => workspace.scopeLoading, started => { if (started) loadError.value = '' }, { flush: 'sync' })
@@ -241,12 +257,13 @@ const selectionKey = computed(() => JSON.stringify(workspace.scopeSelection))
 // "Saved" describes the selection that was saved, not whatever is edited afterwards.
 const saved = computed(() => savedKey.value === selectionKey.value && !workspace.scopeConfirmed)
 async function save() {
-  const mine = epoch
+  const current = scopeContext(), sid = agent.sessionId, key = selectionKey.value
+  if (!current() || !sid) return
   saving.value = true; saveError.value = ''; savedKey.value = ''
-  // saveScope spends the confirmation whether or not the server accepts the binding.
-  try { await workspace.saveScope(agent.sessionId); if (mine === epoch) savedKey.value = selectionKey.value }
-  catch (error) { if (mine === epoch) saveError.value = messageOf(error) }
-  finally { if (mine === epoch) saving.value = false }
+  // Only this explicit save spends confirmation. Leaving the view never saves scope.
+  try { await workspace.saveScope(sid); if (current() && sid === agent.sessionId && key === selectionKey.value) savedKey.value = key }
+  catch (error) { if (current() && sid === agent.sessionId) saveError.value = messageOf(error) }
+  finally { if (current()) saving.value = false }
 }
 
 // ── Targets: only what the server listed, plus what is selected but no longer listed ──
@@ -269,21 +286,24 @@ function toggle(item) {
 // selects or confirms anything.
 const groupChatOf = chatId => chatStore.groupChats.find(chat => String(chat.id) === String(chatId))
 async function enterGroup(item) {
-  const mine = epoch
+  const context = scopeContext(), sid = agent.sessionId, account = user.captureSession(), request = ++groupGeneration
+  const current = () => context() && open.value && request === groupGeneration
+  if (!current() || !user.isLoggedIn) return
   groupError.value = ''
   const chatId = item.chatId ?? item.id
   let group = groupChatOf(chatId)
   if (!group) {
-    // The chat snapshot may not have arrived yet; ask once instead of hiding the entry.
-    const userId = user.currentUser?.id
-    try { if (userId) await chatStore.fetchChats(userId) } catch (error) { if (mine === epoch) groupError.value = messageOf(error) }
-    if (mine !== epoch) return
+    try { await chatStore.fetchChats(account.owner) } catch (error) { if (current() && sid === agent.sessionId) groupError.value = messageOf(error) }
+    if (!current() || sid !== agent.sessionId) return
     group = groupChatOf(chatId)
   }
+  if (!current() || sid !== agent.sessionId) return
   if (!group) { groupError.value = t('agentScope.groupUnavailable'); return }
   close()
-  chatStore.setActiveChat(group)
-  setActiveView('chats')
+  // Resolving the real group is not selecting, confirming or saving read authority.
+  const pending = openMainTarget({ kind: 'chat', id: group.id, chat: group }), generation = navigationGeneration.value
+  const opened = await pending
+  if (!opened && alive && generation === navigationGeneration.value && sameAccountSession(account, user.captureSession())) groupError.value = t('agentScope.groupUnavailable')
 }
 
 // ── Receipt: what Java reported for a run. It never decides the local state above. ──
@@ -362,6 +382,9 @@ function changeZone(event, settled) {
 watch(() => [user.currentUser?.id, user.token, agent.sessionId], (now, was) => {
   if (now[0] !== was[0] || now[1] !== was[1] || (was[2] && was[2] !== now[2])) { epoch++; loading.value = false; saving.value = false }
   query.value = ''; loadError.value = ''; saveError.value = ''; groupError.value = ''; savedKey.value = ''
+}, { flush: 'sync' })
+watch(() => [navigationGeneration.value, activeView.value], () => {
+  ++epoch; loading.value = saving.value = false; close(); release()
 }, { flush: 'sync' })
 watch(() => agent.sessionId, follow)
 </script>

@@ -553,6 +553,7 @@ const { t: localT } = useI18n({
 const companionStore = useCompanionStore()
 const toggleList = inject('toggleList', () => {})
 const openRoleConversation = inject('openRoleConversation', () => {})
+const captureMainContext = inject('captureMainContext', () => () => true)
 const userStore = useUserStore()
 const settings = useSettingsStore()
 let alive = true
@@ -672,10 +673,10 @@ onMounted(async () => {
 
 async function selectRole(role) {
   const userId = userStore.currentUser?.id
-  const epoch = companionStore.ownerEpoch
+  const epoch = companionStore.ownerEpoch, currentNavigation = captureMainContext()
   if (!userId) return
   if (role.id !== companionStore.activeRoleId) await companionStore.setActiveRole(userId, role.id)
-  if (stillCurrent(userId, epoch) && role.id === companionStore.activeRoleId) openRoleConversation()
+  if (stillCurrent(userId, epoch) && currentNavigation() && role.id === companionStore.activeRoleId) openRoleConversation(currentNavigation)
 }
 
 // The shared helper is also exercised by deferred-response regression tests.

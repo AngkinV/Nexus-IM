@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { sameAccountSession } from '../../router/navigation.js'
 
 // Isolated regression source: no Vue mount, service import, database or model request.
 // Deliberately not executed in the implementation-only stage.
@@ -103,6 +104,7 @@ function mainFixture(overrides = {}) {
   const calls = [], watchers = []
   const ref = value => ({ value })
   const route = { name: 'Main', fullPath: '/main', query: {} }, activeView = ref('chats'), isAiChat = ref(false)
+  const displayTarget = ref(null), contentPending = ref(false), navigationGeneration = ref(0)
   const chatStore = { activeChat: null }
   const fixtureToken = Symbol('isolated session identity')
   const account = { revision: 1, owner: 7, token: fixtureToken, storedToken: fixtureToken, storedUser: '{"id":7}' }
@@ -135,10 +137,18 @@ function mainFixture(overrides = {}) {
     chatStore.activeChat = { id: 'ai-assistant', type: 'AI' }; isAiChat.value = true
     flush()
   }
+  async function openMainTarget(target) {
+    ++navigationGeneration.value
+    await setActiveView()
+    if (activeView.value !== 'ai') return false
+    displayTarget.value = target; activateAssistantChat()
+    return true
+  }
+  const context = block(main, 'function captureMainContext() {', '\nfunction canonicalCurrent')
   const code = block(main, "const welcomeDraft = ref('')", '\nconst agentHistoryFocusSignal')
-  const state = new Function('ref', 'watch', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
-    `let mainAlive = true;\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false } };`)(
-    ref, watch, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, () => workspace,
+  const state = new Function('ref', 'watch', 'displayTarget', 'contentPending', 'navigationGeneration', 'sameAccountSession', 'openMainTarget', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
+    `let mainAlive = true;\n${context}\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false } };`)(
+    ref, watch, displayTarget, contentPending, navigationGeneration, sameAccountSession, openMainTarget, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, () => workspace,
     { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), ref(null), ref(null), setActiveView, activateAssistantChat,
     { error: value => calls.push(['error', value]) }, value => value)
   state.welcomeDraft.value = '  hello  '

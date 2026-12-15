@@ -1,7 +1,7 @@
 <template>
-  <footer class="composer-foot" :class="{ 'wb-composer': props.workbench, 'stars-on': starsVisible }" :data-purpose="props.workbench ? 'bottom-input-dock' : undefined">
+  <footer class="composer-foot" :class="{ 'wb-composer': isWorkbench, 'stars-on': starsVisible }" :data-purpose="isWorkbench ? 'bottom-input-dock' : undefined">
     <div v-if="starsVisible" class="wb-dock-stars" aria-hidden="true"></div>
-    <div v-if="props.workbench && (settings.resolvedTheme === 'dark' || starNotice)" class="wb-dock-heading">
+    <div v-if="isWorkbench && (settings.resolvedTheme === 'dark' || starNotice)" class="wb-dock-heading">
       <span v-if="starNotice" class="wb-stars-feedback" role="status">{{ starNotice }}</span>
       <button v-if="settings.resolvedTheme === 'dark'" type="button" class="wb-stars-toggle" :disabled="!starOwner || !starsReady" :aria-pressed="starsEnabled" :title="t('starsHint')" @click="toggleStars">
         <span>{{ t(starsEnabled ? 'hideStars' : 'showStars') }}</span>
@@ -9,15 +9,15 @@
       </button>
     </div>
     <!-- One input card: horizon glow edge, textarea above, strictly 2 left + 2 right controls below. -->
-    <div class="prompt-box" :class="{ 'wb-prompt-card': props.workbench }">
-      <div v-if="props.workbench" class="horizon-glow-arc" aria-hidden="true"></div>
+    <div class="prompt-box" :class="{ 'wb-prompt-card': isWorkbench }">
+      <div v-if="isWorkbench" class="horizon-glow-arc" aria-hidden="true"></div>
       <!-- Always-mounted zero-footprint scope anchor so openScope() measures valid coordinates from any entry -->
-      <div v-if="props.workbench" class="wb-scope-host">
+      <div v-if="isWorkbench" class="wb-scope-host">
         <AgentScopePanel ref="scopePanel" :submitting="submitting" workbench />
       </div>
-      <div v-if="selected.length || (props.workbench && hasActiveContextChips)" class="selected-files">
+      <div v-if="selected.length || (isWorkbench && hasActiveContextChips)" class="selected-files">
         <button v-for="file in selected" :key="file.id" type="button" :title="t('removeContext')" @click="toggle(file)"><span aria-hidden="true" class="material-symbols-outlined">draft</span>{{ file.fileName }} <span aria-hidden="true">×</span></button>
-        <template v-if="props.workbench">
+        <template v-if="isWorkbench">
           <button v-if="workspace.scopeSelection.targets.length" type="button" class="wb-ctx-chip" :class="{ pending: scopePending }" :title="g('agentScope.about')" @click="openScope"><span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>{{ scopeChipText }}</button>
           <button v-if="knowledge.activeKb" type="button" class="wb-ctx-chip" :title="t('clearKb')" @click="knowledge.setActiveKb(null)"><span class="material-symbols-outlined" aria-hidden="true">menu_book</span>{{ knowledge.activeKb.name }} <span aria-hidden="true">×</span></button>
           <button v-if="web" type="button" class="wb-ctx-chip" :title="t('webHint')" @click="web = false"><span class="material-symbols-outlined" aria-hidden="true">language</span>{{ t('web') }} <span aria-hidden="true">×</span></button>
@@ -27,10 +27,10 @@
       <label class="sr-only" for="agent-workbench-prompt">{{ t('prompt') }}</label>
       <div class="prompt-row">
         <textarea id="agent-workbench-prompt" ref="input" rows="1" :value="draft" :placeholder="g('agent.placeholder')" @input="inputChanged" @keydown="keyDown" @compositionstart="composing = true" @compositionend="endComposition"></textarea>
-        <span v-if="props.workbench && count > 0" class="wb-inline-count">{{ count }}/4000</span>
+        <span v-if="isWorkbench && count > 0" class="wb-inline-count">{{ count }}/4000</span>
       </div>
       <div class="control-line">
-        <template v-if="props.workbench">
+        <template v-if="isWorkbench">
           <!-- Strictly 2 left controls matching code.html: '+' attach/tools button + model pill -->
           <div class="tools wb-dock-left">
             <div ref="attachMenuHost" class="wb-attach-host">
@@ -93,32 +93,13 @@
             </button>
           </div>
         </template>
-        <template v-else>
-          <div class="tools">
-            <button type="button" class="tool attach" :aria-label="t('attach')" :title="t('attach')" :disabled="uploading || busy" @click="picker.click()"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
-            <input ref="picker" type="file" multiple hidden @change="uploadFiles" />
-            <div class="scope-context-tools">
-              <AgentScopePanel ref="scopePanel" :submitting="submitting" />
-              <KnowledgeBaseSelector @manage="emit('manage-kb')" />
-            </div>
-            <button type="button" class="tool" :class="{ on: web }" :aria-label="t('web')" :aria-pressed="web" :title="t('webHint')" @click="web = !web"><span class="material-symbols-outlined" aria-hidden="true">language</span></button>
-            <button type="button" class="tool" :class="{ on: collaboration }" :aria-label="t('collaboration')" :aria-pressed="collaboration" :title="t('collaborationHint')" @click="collaboration = !collaboration"><span class="material-symbols-outlined" aria-hidden="true">hub</span></button>
-            <button type="button" class="tool" :aria-label="t('workspace')" :aria-expanded="workspaceOpen" :title="t('workspace')" :disabled="agent.switching" @click="openWorkspace"><span class="material-symbols-outlined" aria-hidden="true">folder_open</span></button>
-            <ElButton text class="tool mcp-entry" :aria-label="t('mcp')" :aria-expanded="mcpOpen" :title="t('mcp')" :disabled="agent.switching" @click="openMcp"><span class="material-symbols-outlined" aria-hidden="true">extension</span></ElButton>
-          </div>
-          <div class="send-tools">
-            <span class="count">{{ count }}/4000</span>
-            <button v-if="!agent.streaming" type="button" class="send" :aria-label="g('agent.send')" :title="g('agent.send')" :disabled="!draft.trim() || busy || uploading || scopePending" @click="send"><span class="material-symbols-outlined" aria-hidden="true">arrow_upward</span></button>
-            <button v-else type="button" class="send" :aria-label="g(agent.messages.at(-1)?.status === 'stop_requested' ? 'agent.stopping' : 'agent.stop')" :title="g(agent.messages.at(-1)?.status === 'stop_requested' ? 'agent.stopping' : 'agent.stop')" :disabled="agent.messages.at(-1)?.status === 'stop_requested'" @click="agent.cancelStream()?.catch?.(() => {})"><span class="material-symbols-outlined" aria-hidden="true">stop</span></button>
-          </div>
-        </template>
       </div>
     </div>
-    <p v-if="scopePending && draft.trim() && !busy" class="feedback" role="status">{{ g('agentScope.confirmFirst') }} <button type="button" @click="scopePanel.open()">{{ g('agentScope.openPanel') }}</button></p>
+    <p v-if="scopePending && draft.trim() && !busy" class="feedback" role="status">{{ g('agentScope.confirmFirst') }} <button type="button" @click="openScope">{{ g('agentScope.openPanel') }}</button></p>
     <p v-if="uploading" role="status" class="feedback">{{ t('uploading') }}</p>
     <p v-if="errorText" class="feedback" role="alert">{{ errorText }} <button v-if="retryFile" type="button" @click="upload([retryFile])">{{ t('retry') }}</button></p>
     <div v-if="web || collaboration" class="disclosure" role="status"><span v-if="web">{{ t('webHint') }}</span><span v-if="collaboration">{{ t('collaborationHint') }}</span></div>
-    <el-dialog v-model="workspaceOpen" :title="t('workspace')" width="min(92vw, 520px)" append-to-body :class="props.workbench ? 'wb-overlay wb-workspace-dialog' : undefined">
+    <el-dialog v-model="workspaceOpen" :title="t('workspace')" width="min(92vw, 520px)" append-to-body :class="isWorkbench ? 'wb-overlay wb-workspace-dialog' : undefined">
       <section class="workspace"><h4>{{ t('files') }}</h4><p v-if="!workspace.attachments.length">{{ t('noFiles') }}</p>
         <div v-for="file in workspace.attachments" :key="file.id" class="file-row"><label><input type="checkbox" :checked="selection.includes(file.id)" :disabled="!selection.includes(file.id) && selection.length >= 4" @change="toggle(file)" /> {{ file.fileName }}</label><button type="button" :title="g('common.delete')" @click="removeFile(file)">{{ g('common.delete') }}</button></div>
         <h4>{{ t('tasks') }}</h4><p v-if="!workspace.tasks.length">{{ t('noTasks') }}</p>
@@ -126,7 +107,7 @@
         <p v-if="errorText" role="alert">{{ errorText }}</p>
       </section>
     </el-dialog>
-    <AgentMcpManager v-model="mcpOpen" :run-authorization="mcpRunAuthorization" :class="props.workbench ? 'wb-overlay wb-mcp-drawer' : undefined" />
+    <AgentMcpManager v-model="mcpOpen" :run-authorization="mcpRunAuthorization" :class="isWorkbench ? 'wb-overlay wb-mcp-drawer' : undefined" />
   </footer>
 </template>
 
@@ -139,6 +120,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useUserStore } from '@/stores/user'
 import { useSettingsStore } from '@/stores/settings'
+import { sameAccountSession } from '@/router/navigation'
 import ModelChannelSwitcher from './ModelChannelSwitcher.vue'
 import KnowledgeBaseSelector from './KnowledgeBaseSelector.vue'
 import AgentScopePanel from './AgentScopePanel.vue'
@@ -157,9 +139,21 @@ const { t } = useI18n({ useScope: 'local', messages: {
 } })
 const agent = useAgentStore(), knowledge = useKnowledgeStore(), workspace = useAgentWorkspaceStore(), user = useUserStore(), settings = useSettingsStore()
 const activeView = inject('activeView', ref('ai'))
+// Keep the public workbench prop for callers, but never select a retired input shell.
+const isWorkbench = true
+const navigationGeneration = inject('navigationGeneration', ref(0)), displayTarget = inject('displayTarget', null)
+let epoch = 0, actionEpoch = 0, alive = true, confirmationPending = null
+const uiVisible = () => alive && activeView.value === 'ai' && (displayTarget == null || displayTarget.value?.kind === 'agent' &&
+  displayTarget.value.generation === navigationGeneration.value && String(displayTarget.value.owner) === String(user.currentUser?.id) &&
+  displayTarget.value.sessionId === (agent.sessionId || null))
+function composerContext() {
+  const start = epoch, navigation = navigationGeneration.value, account = user.captureSession(), initialSid = agent.sessionId
+  return sid => uiVisible() && start === epoch && navigation === navigationGeneration.value && sameAccountSession(account, user.captureSession()) &&
+    (sid === undefined ? !initialSid || initialSid === agent.sessionId : sid === agent.sessionId)
+}
 const starsEnabled = ref(false), starsReady = ref(false), starNotice = ref(''), reducedMotion = ref(true)
 const starOwner = computed(() => user.isLoggedIn && user.currentUser?.id != null ? String(user.currentUser.id) : null)
-const starsVisible = computed(() => props.workbench && settings.resolvedTheme === 'dark' && starOwner.value != null && starsEnabled.value && !reducedMotion.value)
+const starsVisible = computed(() => uiVisible() && isWorkbench && settings.resolvedTheme === 'dark' && starOwner.value != null && starsEnabled.value && !reducedMotion.value)
 // Follow nexus.settings.<owner>'s account-bucket convention, but never rewrite that settings bucket.
 const starKey = owner => `nexus.workbench.stars.${encodeURIComponent(owner)}`
 watch(starOwner, owner => {
@@ -171,7 +165,7 @@ watch(starOwner, owner => {
 }, { immediate: true, flush: 'sync' })
 function toggleStars() {
   const owner = starOwner.value
-  if (!alive || activeView.value !== 'ai' || !props.workbench || owner == null || !starsReady.value) return
+  if (!alive || activeView.value !== 'ai' || !isWorkbench || owner == null || !starsReady.value) return
   starsEnabled.value = !starsEnabled.value; starNotice.value = ''
   try { localStorage.setItem(starKey(owner), starsEnabled.value ? '1' : '0') }
   catch { starNotice.value = t('starsWriteFailed') }
@@ -183,15 +177,15 @@ function syncMotion(enabled) {
   if (!enabled || typeof window === 'undefined' || !window.matchMedia) return
   motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)'); motionChanged(); motionQuery.addEventListener?.('change', motionChanged)
 }
-onMounted(() => syncMotion(props.workbench))
-watch(() => props.workbench, syncMotion, { flush: 'sync' })
+onMounted(() => syncMotion(isWorkbench))
+watch(() => isWorkbench, syncMotion, { flush: 'sync' })
 onBeforeUnmount(() => syncMotion(false))
 const draft = ref(''), input = ref(null), picker = ref(null), composing = ref(false)
 const selection = ref([]), web = ref(false), collaboration = ref(false), workspaceOpen = ref(false)
 const mcpOpen = ref(false), scopePanel = ref(null), modelPicker = ref(null), toolsMenuOpen = ref(false), attachMenuHost = ref(null)
-const submitting = ref(false), uploading = ref(false), errorText = ref(''), retryFile = ref(null)
+const submitting = ref(false), uploading = ref(false), errorText = ref(''), retryFile = ref(null), pendingSend = ref(null)
 const count = computed(() => Array.from(draft.value).length)
-const busy = computed(() => agent.switching || submitting.value || agent.streaming)
+const busy = computed(() => agent.switching || submitting.value || agent.streaming || Boolean(pendingSend.value))
 const selected = computed(() => workspace.attachments.filter(f => selection.value.includes(f.id)))
 // Selecting chats to read is not consent to read them: with targets chosen, each
 // request waits for its own confirmation in the scope panel.
@@ -220,29 +214,73 @@ function openScopeFromMenu() { toolsMenuOpen.value = false; openScope() }
 function openWorkspaceFromMenu() { toolsMenuOpen.value = false; openWorkspace() }
 function openMcpFromMenu() { toolsMenuOpen.value = false; openMcp() }
 function openKbManagerFromMenu() { toolsMenuOpen.value = false; emit('manage-kb') }
-let epoch = 0, actionEpoch = 0, alive = true
+// An instance never adopts a later account revision; only a new mount may bind it.
+const composerAccount = user.captureSession()
+let composerSid = agent.sessionId, restoringComposer = false, composerOptions = { ...props.options }
+function composerSnapshot() {
+  return { draft: draft.value, selection: [...selection.value], web: web.value, collaboration: collaboration.value,
+    options: { ...composerOptions }, retryFile: retryFile.value, errorText: errorText.value, pendingSend: pendingSend.value }
+}
+function persistComposer(sid = composerSid) {
+  if (!alive || restoringComposer || sid !== composerSid || !sameAccountSession(composerAccount, user.captureSession())) return
+  agent.saveComposerState?.(sid, composerSnapshot(), composerAccount)
+}
+function restoreComposer(sid) {
+  const state = alive && sameAccountSession(composerAccount, user.captureSession()) ? agent.getComposerState?.(sid) : null
+  restoringComposer = true
+  try {
+    composerOptions = { ...props.options, ...(state?.options || {}) }
+    draft.value = state?.draft || ''; selection.value = [...(state?.selection || [])]
+    web.value = Boolean(state?.web); collaboration.value = Boolean(state?.collaboration)
+    retryFile.value = state?.retryFile || null; errorText.value = state?.errorText || ''; pendingSend.value = state?.pendingSend || null
+  } finally { restoringComposer = false }
+}
+restoreComposer(composerSid)
+watch(() => [draft.value, [...selection.value], web.value, collaboration.value, retryFile.value, errorText.value, pendingSend.value], () => {
+  if (alive && !restoringComposer && composerSid === agent.sessionId) persistComposer()
+}, { flush: 'sync' })
+watch(() => ({ ...props.options }), options => {
+  // Parent sid restoration must not write new parameters into the old input bucket.
+  if (alive && !restoringComposer && composerSid === agent.sessionId && sameAccountSession(composerAccount, user.captureSession())) {
+    composerOptions = options; persistComposer()
+  }
+}, { flush: 'sync' })
+watch(() => [user.currentUser?.id, agent.sessionId, agent.getComposerState?.(agent.sessionId)?.pendingSend?.token], ([owner, sid, now], [previousOwner, previousSid, was]) => {
+  // A genuine send settles in the Store even while the canvas is absent. Only a
+  // currently visible instance reads that owned result; old continuations never repaint it.
+  if (owner === previousOwner && sid === previousSid && composerSid === sid && was && !now && uiVisible() && sameAccountSession(composerAccount, user.captureSession())) restoreComposer(sid)
+}, { flush: 'sync' })
+watch(() => [user.currentUser?.id, agent.sessionId, agent.getComposerState?.(agent.sessionId)?.version], ([owner, sid, now], [previousOwner, previousSid, was]) => {
+  // Only a real clear/delete of this same bucket may blank its live input.
+  if (owner === previousOwner && sid === previousSid && composerSid === sid && was != null && now == null && alive && sameAccountSession(composerAccount, user.captureSession())) restoreComposer(sid)
+}, { flush: 'sync' })
 // The plain Map keeps lock identity; the reactive Set drives only row-level pending UI.
 const taskLocks = new Map(), pendingTaskKeys = ref(new Set())
 const taskKey = (task, owner = user.currentUser?.id, sid = agent.sessionId) => JSON.stringify([String(owner ?? ''), String(sid ?? ''), String(task.id)])
-const taskPending = task => pendingTaskKeys.value.has(taskKey(task))
+const taskPending = task => pendingTaskKeys.value.has(taskKey(task)) || Boolean(workspace.isTaskUpdatePending?.(agent.sessionId, task.id))
 function clearTaskLocks() { taskLocks.clear(); pendingTaskKeys.value = new Set() }
 const messageOf = err => err?.response?.data?.message || err?.message || g('common.failed')
 watch(() => agent.sessionId, (sid, previous) => {
+  if (!alive || !sameAccountSession(composerAccount, user.captureSession())) return
+  // Save the complete old input (including its own parameters) before any new restore.
+  // createSession already migrates the empty-sid bucket, including an in-flight input.
+  if (previous) persistComposer(previous)
+  if (previous && previous !== sid) ++epoch
+  composerSid = sid
+  if (previous || agent.getComposerState?.(sid)) restoreComposer(sid)
   workspace.select(sid)
-  if (!previous || previous === sid) return
-  epoch++; draft.value = ''; selection.value = []; retryFile.value = null; errorText.value = ''; workspaceOpen.value = false; uploading.value = false; submitting.value = false
-})
-watch(() => [user.currentUser?.id, user.token], () => {
-  epoch++; draft.value = ''; selection.value = []; retryFile.value = null; errorText.value = ''
-  uploading.value = submitting.value = false; web.value = collaboration.value = false; closePanels()
+  if (previous) { closePanels(); uploading.value = submitting.value = false }
 }, { flush: 'sync' })
-watch(() => [activeView.value, agent.sessionId, user.currentUser?.id, user.token, props.workbench], () => {
+watch(() => [user.currentUser?.id, user.currentUser, user.token], () => {
+  ++epoch; alive = false; restoreComposer(composerSid)
+  uploading.value = submitting.value = false; closePanels()
+}, { flush: 'sync' })
+watch(() => [navigationGeneration.value, activeView.value, agent.sessionId, user.currentUser?.id, user.currentUser, user.token], () => {
   ++actionEpoch; clearTaskLocks()
 }, { flush: 'sync' })
-function leaveUiContext() { ++epoch; uploading.value = submitting.value = false; closePanels() }
-watch(activeView, leaveUiContext, { flush: 'sync' })
-watch(() => props.workbench, (now, was) => { if (was && !now) leaveUiContext() }, { flush: 'sync' })
-onBeforeUnmount(() => { alive = false; ++epoch; ++actionEpoch; clearTaskLocks() })
+function leaveUiContext() { persistComposer(); ++epoch; uploading.value = submitting.value = false; closePanels(); syncMotion(false) }
+watch(() => [navigationGeneration.value, activeView.value], leaveUiContext, { flush: 'sync' })
+onBeforeUnmount(() => { persistComposer(); closePanels(); alive = false; ++epoch; ++actionEpoch; clearTaskLocks() })
 function updateDraft(value) { draft.value = Array.from(value).slice(0, 4000).join('') }
 function inputChanged(event) {
   if (composing.value || event.isComposing) draft.value = event.target.value
@@ -250,12 +288,20 @@ function inputChanged(event) {
 }
 function endComposition(e) { composing.value = false; inputChanged(e) }
 function keyDown(e) { if (e.key !== 'Enter' || e.shiftKey || e.isComposing || composing.value || e.keyCode === 229) return; e.preventDefault(); send() }
-function prefill(value) { updateDraft(value); input.value?.focus() }
-function openScope() { if (!scopePanel.value) return false; scopePanel.value.open(); return true }
-function openMcp() { if (agent.switching) return false; mcpOpen.value = true; return true }
-function closePanels() { toolsMenuOpen.value = workspaceOpen.value = mcpOpen.value = false; scopePanel.value?.close?.(); modelPicker.value?.close?.() }
+function prefill(value) { if (!uiVisible()) return false; updateDraft(value); input.value?.focus(); return true }
+function openScope(focusTarget = null) { if (!uiVisible() || !scopePanel.value) return false; return scopePanel.value.open(focusTarget?.focus ? focusTarget : input.value) !== false }
+function openMcp() { if (!uiVisible() || agent.switching) return false; mcpOpen.value = true; return true }
+function closePanels() {
+  if (confirmationPending) { confirmationPending = null; ElMessageBox.close?.() }
+  toolsMenuOpen.value = workspaceOpen.value = mcpOpen.value = false; scopePanel.value?.close?.(); modelPicker.value?.close?.()
+}
 defineExpose({ prefill, openScope, openWorkspace, openMcp, closePanels })
-watch(draft, async () => { await nextTick(); if (input.value) { input.value.style.height = 'auto'; input.value.style.height = `${Math.min(132, input.value.scrollHeight)}px` } })
+async function resizeInput() {
+  const current = composerContext(); await nextTick()
+  if (current() && input.value) { input.value.style.height = 'auto'; input.value.style.height = `${Math.min(132, input.value.scrollHeight)}px` }
+}
+watch(draft, resizeInput)
+onMounted(resizeInput) // restored multi-line drafts use the same original height calculation
 function toggle(file) {
   if (selection.value.includes(file.id)) selection.value = selection.value.filter(id => id !== file.id)
   else if (selection.value.length < 4) selection.value = [...selection.value, file.id]
@@ -263,48 +309,59 @@ function toggle(file) {
 }
 async function uploadFiles(e) { const files = [...(e.target.files || [])]; e.target.value = ''; await upload(files) }
 async function upload(files) {
-  if (uploading.value || !files.length) return
+  if (!uiVisible() || uploading.value || !files.length || busy.value) return
   errorText.value = ''; retryFile.value = null
   if (files.length + selection.value.length > 4) { errorText.value = t('maxFiles'); return }
   if (files.some(f => f.size > 5 * 1024 * 1024)) { errorText.value = t('fileSize'); return }
-  const start = epoch; uploading.value = true
-  let processing
+  const current = composerContext(); uploading.value = true
+  let processing, sid
   try {
-    const sid = await agent.ensureSession()
-    if (start !== epoch) return
+    sid = await agent.ensureSession()
+    if (!current(sid)) return
     for (const file of files) {
       processing = file; const stored = await workspace.upload(sid, file)
-      if (start !== epoch || agent.sessionId !== sid) return
-      if (!selection.value.includes(stored.id)) selection.value.push(stored.id)
+      if (!current(sid)) return
+      if (stored?.id && !selection.value.includes(stored.id)) selection.value.push(stored.id)
     }
-  } catch (e) { if (start === epoch) { errorText.value = messageOf(e); retryFile.value = processing } }
-  finally { if (start === epoch) uploading.value = false }
+  } catch (e) { if (current(sid)) { errorText.value = messageOf(e); retryFile.value = processing } }
+  finally { if (current()) uploading.value = false }
 }
 async function send() {
   const text = draft.value.trim()
-  if (!text || busy.value || uploading.value || composing.value || scopePending.value) return
-  const start = epoch, original = draft.value
-  submitting.value = true; errorText.value = ''; draft.value = ''
-  try { await agent.sendMessage(text, { attachmentIds: [...selection.value], linkedKbId: knowledge.activeKbId, webSearchEnabled: web.value, collaborationEnabled: collaboration.value, ...props.options }); if (start === epoch) selection.value = [] }
-  catch (e) { if (start === epoch) { errorText.value = messageOf(e); if (!draft.value) draft.value = original } }
-  finally { if (start === epoch) submitting.value = false }
+  if (!uiVisible() || !text || busy.value || uploading.value || composing.value || scopePending.value) return
+  const current = composerContext(), original = draft.value, account = user.captureSession(), token = globalThis.crypto.randomUUID()
+  const attachmentIds = [...selection.value]
+  submitting.value = true; errorText.value = ''; pendingSend.value = { token, text: original, attachmentIds }; draft.value = ''
+  try {
+    await agent.sendMessage(text, { attachmentIds, linkedKbId: knowledge.activeKbId, webSearchEnabled: web.value, collaborationEnabled: collaboration.value, ...props.options })
+    agent.settleComposerSend?.(token, null, account)
+    if (current()) { selection.value = selection.value.filter(id => !attachmentIds.includes(id)); pendingSend.value = null }
+  } catch (e) {
+    const error = messageOf(e)
+    agent.settleComposerSend?.(token, error, account)
+    if (current()) { errorText.value = error; if (!draft.value) draft.value = original; pendingSend.value = null }
+  } finally { if (current()) submitting.value = false }
 }
 async function openWorkspace() {
-  if (agent.switching) return
-  const start = epoch, sid = agent.sessionId
+  if (!uiVisible() || agent.switching) return false
+  const current = composerContext(), sid = agent.sessionId
   workspaceOpen.value = true
-  if (!sid) return
-  try { await workspace.load(sid) } catch (e) { if (start === epoch && sid === agent.sessionId) errorText.value = messageOf(e) }
+  if (!sid) return true
+  try { await workspace.load(sid); if (!current(sid)) return false } catch (e) { if (current(sid)) errorText.value = messageOf(e) }
+  return current(sid)
 }
 async function removeFile(file) {
-  const start = epoch, ticket = actionEpoch, sid = agent.sessionId, view = activeView.value, workbench = props.workbench, account = user.captureSession()
+  const start = epoch, ticket = actionEpoch, sid = agent.sessionId, view = activeView.value, workbench = isWorkbench, account = user.captureSession()
   const current = () => {
     const now = user.captureSession()
-    return alive && start === epoch && ticket === actionEpoch && sid === agent.sessionId && view === activeView.value && workbench === props.workbench &&
+    return uiVisible() && start === epoch && ticket === actionEpoch && sid === agent.sessionId && view === activeView.value && workbench === isWorkbench &&
       now.revision === account.revision && now.owner === account.owner && now.token === account.token &&
       now.storedToken === account.storedToken && now.storedUser === account.storedUser
   }
-  try { await ElMessageBox.confirm(t('deleteFile'), g('common.delete'), { customClass: workbench ? 'wb-overlay wb-confirm-dialog' : '' }) } catch { return }
+  if (!current() || confirmationPending) return
+  const confirmation = {}; confirmationPending = confirmation
+  try { await ElMessageBox.confirm(t('deleteFile'), g('common.delete'), { customClass: 'wb-overlay wb-confirm-dialog' }) } catch { return }
+  finally { if (confirmationPending === confirmation) confirmationPending = null }
   if (!current()) return
   try { await workspace.removeAttachment(sid, file.id); if (current()) selection.value = selection.value.filter(id => id !== file.id) }
   catch(e) { if (current()) errorText.value = messageOf(e) }
@@ -317,19 +374,20 @@ async function changeTask(task, event) {
   const known = workspace.tasks.find(row => String(row.id) === String(id))
   const originalChecked = (known?.status ?? task.status) === 'done'
   checkbox.checked = originalChecked
-  const account = user.captureSession(), sid = agent.sessionId, view = activeView.value, workbench = props.workbench
+  const account = user.captureSession(), sid = agent.sessionId, view = activeView.value, workbench = isWorkbench
   const ticket = actionEpoch, start = epoch, key = taskKey(task, account.owner, sid)
-  if (!alive || !user.isLoggedIn || !sid || workspace.sessionId !== sid || agent.switching || id == null) return
-  if (taskLocks.has(key)) return
+  if (!uiVisible() || !user.isLoggedIn || !sid || workspace.sessionId !== sid || agent.switching || id == null) return
+  if (taskLocks.has(key) || workspace.isTaskUpdatePending?.(sid, id)) return
   if (targetStatus === (known?.status ?? task.status)) return
   const lock = {}
   const current = () => {
     const now = user.captureSession()
-    return alive && ticket === actionEpoch && start === epoch && sid === agent.sessionId && workspace.sessionId === sid &&
-      view === activeView.value && workbench === props.workbench && now.revision === account.revision && now.owner === account.owner &&
+    return uiVisible() && ticket === actionEpoch && start === epoch && sid === agent.sessionId && workspace.sessionId === sid &&
+      view === activeView.value && workbench === isWorkbench && now.revision === account.revision && now.owner === account.owner &&
       now.token === account.token && now.storedToken === account.storedToken && now.storedUser === account.storedUser
   }
   const ownsLock = () => taskLocks.get(key) === lock
+  if (workspace.claimTaskUpdate && !workspace.claimTaskUpdate(sid, id, lock, account.owner)) return
   taskLocks.set(key, lock); pendingTaskKeys.value.add(key)
   try {
     const saved = await workspace.updateTask(sid, id, targetStatus)
@@ -340,6 +398,7 @@ async function changeTask(task, event) {
     if (current() && ownsLock()) errorText.value = `${t('taskSaveUnconfirmed')} ${messageOf(error)}`
   } finally {
     // A→B→A may reuse this key. An old response cannot unlock or repaint a newer task operation.
+    workspace.releaseTaskUpdate?.(sid, id, lock, account.owner)
     if (ownsLock()) {
       const canReflect = current(), authoritative = canReflect ? workspace.tasks.find(row => String(row.id) === String(id)) : null
       taskLocks.delete(key); pendingTaskKeys.value.delete(key)

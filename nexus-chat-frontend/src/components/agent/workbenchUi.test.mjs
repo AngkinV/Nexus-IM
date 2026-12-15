@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
+import postcss from 'postcss'
 import { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY } from 'element-plus'
 import { buildRunPresentation } from './runPresentation.js'
 import { processMessages } from './processMessages.js'
@@ -18,6 +19,27 @@ before(async () => {
   server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR, configFile: false, root, plugins: [vue()], resolve: { alias: { '@': `${root}src` } }, server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error' })
 })
 after(() => server?.close())
+
+// Source guards compare CSS rules/values, not whether the maintained stylesheet
+// happens to be pretty-printed. Parse CSS so descendant combinators and pseudo
+// selectors are preserved; never rewrite the production stylesheet.
+async function sourceWithCanonicalCss(name) {
+  const source = await readFile(new URL(`./${name}.vue`, import.meta.url), 'utf8')
+  return source.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g, (_, opening, css, closing) => {
+    const stringify = node => {
+      const children = () => (node.nodes || []).filter(child => child.type !== 'comment').map(stringify)
+      if (node.type === 'root') return children().join('')
+      if (node.type === 'decl') return `${node.prop}:${node.value.replace(/,\s+/g, ',')}${node.important ? '!important' : ''}`
+      if (node.type === 'rule') return `${node.selector.trim().replace(/,\s+/g, ',')}{${children().join(';')}}`
+      if (node.type === 'atrule') {
+        const params = node.params.trim().replace(/:\s+/g, ':').replace(/,\s+/g, ',')
+        return `@${node.name}${params ? (params.startsWith('(') ? '' : ' ') + params : ''}${node.nodes ? `{${children().join('')}}` : ';'}`
+      }
+      assert.fail(`unexpected CSS fixture node: ${node.type}`)
+    }
+    return opening + stringify(postcss.parse(css)) + closing
+  })
+}
 
 async function render(name, props) {
   const component = (await server.ssrLoadModule(`/src/components/agent/${name}.vue`)).default
@@ -108,14 +130,14 @@ test('a finished turn keeps a still room, and a turn with no events has no figur
 })
 
 test('the pixel map moves only for a step that is under way and on screen, and never keeps its own clock', async () => {
-  const stage = await readFile(new URL('./AgentPixelStage.vue', import.meta.url), 'utf8')
+  const stage = await sourceWithCanonicalCss('AgentPixelStage')
   const scene = await readFile(new URL('./pixelScene.js', import.meta.url), 'utf8')
   for (const source of [stage, scene]) assert.doesNotMatch(source, /setInterval|setTimeout|requestAnimationFrame|performance\.now\(\)|Date\.now\(\)|Math\.random\(\)/)
   const rules = stage.slice(stage.indexOf('<style')).replace(/\/\*[^]*?\*\//g, '').split('}').map(rule => rule.trim()).filter(rule => /animation:(?!none)/.test(rule) && !rule.startsWith('@'))
   const moving = rules.filter(rule => /animation:[^;}]*infinite/.test(rule))
   assert.ok(moving.length >= 12)
   // Continuous movement needs the map to be playing, and belongs to a figure, a place or a road whose step is under way.
-  for (const rule of moving) assert.match(rule, /^\.pixel-stage\.playing (?:\.walker)?\.is-(working|waiting|away)[ .]|^\.pixel-stage\.playing \.road\.live /)
+  for (const rule of moving) assert.match(rule, /^\.pixel-stage\.playing (?:\.walker)?\.is-(working|waiting|away)[ .:]|^\.pixel-stage\.playing \.road\.live /)
   // Walking a round is one of them: only a working figure that the report gave somewhere to go.
   assert.ok(moving.some(rule => rule.startsWith('.pixel-stage.playing .walker.is-working.loop{animation:px-go')))
   // jump-none needs at least two steps; a rule written with one is dropped by the browser and nothing moves.
@@ -138,7 +160,16 @@ test('the pixel map moves only for a step that is under way and on screen, and n
   assert.match(stage, /\.map\.settled \.cell\{transition:left \.3s steps\(6,end\),top \.3s steps\(6,end\)\}/)
   assert.match(stage, /\.map\.settled \.walker:not\(\.go\):not\(\.loop\)\{transition:offset-path \.3s steps\(6,end\)\}/)
   assert.match(stage, /if \(old && old\.mode === 'home' && plan\.mode === 'home'\) \{ next\[key\] = walk\(plan, null, old\.n\); continue \}/)
-  assert.doesNotMatch(stage.replace(/\.map\.settled \.(?:cell|walker:not\(\.go\):not\(\.loop\))\{transition:[^}]*\}/g, ''), /transition:(?!none)/)
+  // The maintained skin adds finite hover/color and reported-reaction easing.
+  // Keep the original motion boundary: no clock, unscoped infinite motion or
+  // extra geometric drift; every non-map transition is an explicit short UI value.
+  const decorative = stage.replace(/\.map\.settled \.(?:cell|walker:not\(\.go\):not\(\.loop\))\{transition:[^}]*\}/g, '')
+  const decorativeCss = decorative.match(/<style[^>]*>([\s\S]*?)<\/style>/)[1]
+  postcss.parse(decorativeCss).walkDecls('transition', declaration => {
+    for (const part of declaration.value.split(/,(?![^(]*\))/)) {
+      assert.match(part.trim(), /^(?:none|(?:background-color|border-color|stroke|opacity|box-shadow|transform|filter) (?:120|140|160|180)ms (?:ease|steps\(2,end\)))$/)
+    }
+  })
   // The row of seats on the board shrinks its name tags before it has to scroll.
   assert.match(stage, /\.lane \.cell\{flex:0 1 auto;min-width:44px\}/)
   assert.match(stage, /playing = computed\(\(\) => scene\.value\.working && inView\.value && pageVisible\.value\)/)
@@ -164,7 +195,8 @@ const places = html => [...html.matchAll(/<li class="[^"]*cell" style="[^"]*left
 
 test('figures are small whole figures on a map of places joined by roads, and one waiting on a tool stands beside that tool', async () => {
   const sprite = await readFile(new URL('./AgentPixelSprite.vue', import.meta.url), 'utf8')
-  assert.match(sprite, /viewBox="0 0 12 16" width="24" height="32"/)
+  // The current 15×20 art grid retains the original 3:4, 24×32 rendered figure.
+  assert.match(sprite, /viewBox="0 0 15 20"\s+width="24"\s+height="32"/)
   for (const part of ['leg-l', 'leg-r', 'arm-l', 'arm-r', 'head']) assert.match(sprite, new RegExp(`class="${part}"`))
   const html = await render('AgentTrace', { trace: pendingTool, live: true })
   assert.match(html, /class="pixel-stage map"/)
@@ -252,11 +284,11 @@ test('the board is one slim bar with every reported role seated in a row, and it
 
 test('the board stays above the conversation instead of scrolling with it, and is small', async () => {
   const board = await readFile(new URL('./AgentExecutionBoard.vue', import.meta.url), 'utf8')
-  const stage = await readFile(new URL('./AgentPixelStage.vue', import.meta.url), 'utf8')
+  const stage = await sourceWithCanonicalCss('AgentPixelStage')
   const view = await readFile(new URL('./AgentChatView.vue', import.meta.url), 'utf8')
   // It is mounted once, before the scrolling feed and outside it, in a dock that never shrinks or scrolls.
   assert.equal((view.match(/<AgentExecutionBoard /g) || []).length, 1)
-  assert.match(view, /<div class="board-dock"><AgentExecutionBoard [^>]*\/><\/div>\s*<div ref="feed" class="feed"/)
+  assert.match(view, /<div class="board-dock"(?: :class="[^"]*")?><AgentExecutionBoard [^>]*\/><\/div>\s*<div ref="feed" class="feed"/)
   assert.match(view, /\.board-dock\{position:relative;z-index:3;flex:none;/)
   assert.doesNotMatch(view.slice(view.indexOf('class="reading-column"'), view.indexOf('<AgentComposer')), /AgentExecutionBoard/)
   // One row, 40px, and the figures in it are the 32px sprites.
@@ -264,7 +296,9 @@ test('the board stays above the conversation instead of scrolling with it, and i
   assert.match(stage, /\.lane \.art\{flex:none;width:44px;height:32px\}/)
   // Its details open over the conversation and do not push it down; they scroll inside themselves.
   assert.match(board, /\.board-panel\{position:absolute;z-index:5;[^}]*max-height:min\(56vh,340px\);[^}]*overflow:auto/)
-  assert.match(board, /function pressedOutside\(event\) \{ if \(expanded\.value && root\.value && !root\.value\.contains\(event\.target\)\) expanded\.value = false \}/)
+  // The real opener and its owned workbench menu are inside the interaction,
+  // not outside presses; all unrelated presses still close the existing panel.
+  assert.match(board, /function pressedOutside\(event\) \{ if \(expanded\.value && root\.value && !root\.value\.contains\(event\.target\) && !trigger\(\)\?\.contains\(event\.target\) && !event\.target\?\.closest\?\.\('\.wb-chat-menu'\)\) expanded\.value = false \}/)
   assert.match(board, /const expanded = ref\(false\)/)
   // The 3D scene is not loaded with the bar, only when the panel is first opened.
   assert.doesNotMatch(board, /^import [^\n]*abyssStage/m)

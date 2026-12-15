@@ -340,6 +340,11 @@ const companionStore = useCompanionStore()
 
 const activeView = inject('activeView', ref('chats'))
 const setActiveView = inject('setActiveView', () => {})
+const navigationGeneration = inject('navigationGeneration', ref(0))
+const openMainTarget = inject('openMainTarget', async () => false)
+const openAiAssistant = inject('openAiAssistant', async () => false)
+const openContactConversation = inject('openContactConversation', async () => false)
+const captureMainContext = inject('captureMainContext', () => () => false)
 const openPalette = inject('openPalette', () => {})
 const createGroupSignal = inject('createGroupSignal', ref(0))
 
@@ -354,7 +359,7 @@ const isFolded = computed(() => listCollapsed.value && !isMobile.value)
 const dispatchWorkbench = inject('openWorkbenchAction', async () => false)
 const collapsedFeedback = ref('')
 let workbenchGeneration = 0, panelAlive = true
-watch(() => [activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => { ++workbenchGeneration; collapsedFeedback.value = '' }, { flush: 'sync' })
+watch(() => [navigationGeneration.value, activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => { ++workbenchGeneration; collapsedFeedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { panelAlive = false; ++workbenchGeneration })
 const collapsedWorkbenchTools = computed(() => [
   {action:'scope',icon:'mark_chat_read',label:t('agentScope.title')}, {action:'providers',icon:'memory',label:t('agent.providers.manage')},
@@ -385,15 +390,15 @@ const markAllRead = () => {
   chatStore.markAllChatsRead()
 }
 
-const openFromRibbon = (chat) => {
-  if (chat.isAi) {
-    setActiveView('ai')
-    chatStore.setActiveChat(chat)
-  } else {
-    setActiveView('chats')
-    chatStore.setActiveChat(chat)
-  }
-  toggleList()
+const openFromRibbon = async (chat) => {
+  const account = userStore.captureSession()
+  const pending = chat.isAi || chat.type === 'AI' || chat.id === 'ai-assistant' ? openAiAssistant()
+    : openMainTarget({ kind: 'chat', id: chat.id, chat })
+  const generation = navigationGeneration.value
+  const opened = await pending
+  const now = userStore.captureSession()
+  if (opened && panelAlive && generation === navigationGeneration.value && now.revision === account.revision && now.owner === account.owner &&
+    now.token === account.token && now.storedToken === account.storedToken && now.storedUser === account.storedUser) toggleList()
 }
 
 // Both group search fields filter the same loaded rows across tab switches.
@@ -408,6 +413,9 @@ const searchQuery = computed({
 })
 const showCreateGroup = ref(false)
 const showAddContact = ref(false)
+let groupCreationCurrent = () => false
+watch(showCreateGroup, shown => { if (shown) groupCreationCurrent = captureMainContext() }, { flush: 'sync' })
+watch(navigationGeneration, () => { showCreateGroup.value = showAddContact.value = false }, { flush: 'sync' })
 
 // Same counter pattern for the title bar and command palette.
 const addContactSignal = inject('addContactSignal', ref(0))
@@ -426,9 +434,10 @@ const handleMoreCommand = (command) => {
 // ⌘F focuses the directory search while the contacts pane is open.
 const searchInput = ref(null)
 const focusSearch = async () => {
+  const current = captureMainContext()
   if (!isMobile.value && listCollapsed.value) toggleList()
   await nextTick()
-  if (!panelAlive || activeView.value !== 'contacts' || isFolded.value) return
+  if (!panelAlive || !current() || activeView.value !== 'contacts' || isFolded.value) return
   searchInput.value?.focus()
 }
 const onDirectoryKeydown = (event) => {
@@ -486,8 +495,7 @@ const cycleFilter = () => {
 }
 
 const handleGroupCreated = (group) => {
-  chatStore.setActiveChat(group)
-  setActiveView('chats')
+  if (panelAlive && groupCreationCurrent()) return openMainTarget({ kind: 'chat', id: group.id, chat: group })
 }
 
 const handleContactAdded = () => {}
@@ -496,10 +504,7 @@ const selectedContactId = inject('selectedContactId', ref(null))
 const selectedGroupId = inject('selectedGroupId', ref(null))
 
 // Create or open the direct chat with a contact.
-const openContactChat = async (contact) => {
-  await chatStore.createDirectChat(userStore.currentUser?.id, contact)
-  setActiveView('chats')
-}
+const openContactChat = contact => openContactConversation(contact)
 
 // Desktop: a row click selects the record and the middle pane shows its
 // detail card. Phones have no room for that pane, so they keep the direct jump.
@@ -510,9 +515,7 @@ const handleContactSelect = (contact) => {
 
 const handleGroupSelect = (group) => {
   if (isMobile.value) {
-    chatStore.setActiveChat(group)
-    setActiveView('chats')
-    return
+    return openMainTarget({ kind: 'chat', id: group.id, chat: group })
   }
   selectedGroupId.value = group.id
 }
