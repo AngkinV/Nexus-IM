@@ -605,6 +605,9 @@ test('C3 directory→IM→owned AI handoff preserves hydration, complete attachm
       assert.equal(selected(h).kind, 'chat')
       h.overrides.set('get /agent/sessions/new/attachments', async () => response([{ id: 'att-sync', fileName: 'full-summary.md', sourceKey: 'synthetic-source' }]))
       h.overrides.set('get /agent/sessions/new/tasks', async () => response([{ id: 'synced-task', title: 'Review', status: 'pending', owner: 'Synthetic peer', dueAt: '2026-12-20T09:00:00Z', scheduleConfirmed: false, sourceKey: 'synthetic-source' }]))
+      // Opening IM legitimately marks it read. Start the handoff-only transport
+      // ledger here; the unchanged no-PUT/no-send assertion covers every handoff step.
+      h.requests.length = 0
       const { pending } = await h.invoke(h.component('MiddlePanel'), 'onHandoffToWorkbench', {
         chat, title: 'Synced extraction', draftText: 'Continue from the complete extraction', attachmentId: 'att-sync', attachmentName: 'full-summary.md', taskCount: 1
       })
@@ -630,6 +633,7 @@ test('C3 handoff late creation is invalidated by same-item, external ABA, accoun
     try {
       await h.open(targetFor.chats)
       h.overrides.set('post /agent/sessions', () => gate.promise)
+      h.requests.length = 0 // Exclude only the completed IM setup/read receipt.
       const { pending } = await h.invoke(h.component('MiddlePanel'), 'onHandoffToWorkbench', { chat: h.direct, draftText: 'Never apply late' })
       if (exit === 'same') await h.navigate('chats')
       if (exit === 'aba') { await h.navigate('groups'); await h.navigate('chats') }
@@ -650,6 +654,7 @@ test('C3 handoff scope hydration and private extraction reject later AI/IM same-
     try {
       await h.open(targetFor.chats)
       h.overrides.set('get /agent/sessions/new/scope', () => gate.promise)
+      h.requests.length = 0 // Exclude only the completed IM setup/read receipt.
       const { pending } = await h.invoke(h.component('MiddlePanel'), 'onHandoffToWorkbench', { chat: h.direct, draftText: 'No stale scope prefill' })
       await settle(); assert.equal(selected(h).sessionId, 'new')
       await h.navigate('ai'); defaultCanvas(h)
