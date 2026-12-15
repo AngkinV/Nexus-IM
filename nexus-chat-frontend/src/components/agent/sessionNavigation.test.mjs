@@ -5,7 +5,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import en from '../../locales/en.json' with { type: 'json' }
 import { createPinia } from 'pinia'
 import { createServer } from 'vite'
-import { createRenderer, nextTick } from 'vue'
+import { createRenderer, nextTick, reactive } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 // Mount the real shell, history and palette without starting WebGL, a browser or a backend.
@@ -16,14 +16,25 @@ let vite, Main, i18n, agentAPI, useAgentStore, useChatStore, useKnowledgeStore, 
 const load = path => vite.ssrLoadModule(path)
 before(async () => {
   globalThis.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }
+  globalThis.navigationFixtureSettings = reactive({ ready: true, resolvedTheme: 'light', petVisible: false, soundEnabled: false, format: value => value || '', switchUser: async () => {} })
   vite = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     root, configFile: false, logLevel: 'error', optimizeDeps: { noDiscovery: true }, ssr: { noExternal: ['element-plus'] },
     server: { ws: false, middlewareMode: true, hmr: false, watch: null }, resolve: { alias: { '@': `${root}src` } },
     plugins: [{
       name: 'session-navigation-test', enforce: 'pre',
-      resolveId(id) { if (id === 'element-plus') return '\0navigation-dialogs' },
+      resolveId(id) {
+        if (id === 'element-plus') return '\0navigation-dialogs'
+        if (/(?:@\/|\/src\/)stores\/settings(?:\.js)?$/.test(id)) return '\0navigation-settings'
+        const service = id.match(/(?:@\/|\/src\/)services\/(websocket|offlineStore|syncService|db)(?:\.js)?$/)?.[1]
+        if (service) return `\0navigation-${service}`
+      },
       load(id) {
-        if (id === '\0navigation-dialogs') return 'export const ElMessage = {success() {}, error() {}}; export const ElMessageBox = {}'
+        if (id === '\0navigation-dialogs') return 'export const ElMessage = {success() {}, error() {}}; export const ElMessageBox = {close() {}}'
+        if (id === '\0navigation-settings') return 'export const useSettingsStore=()=>globalThis.navigationFixtureSettings'
+        if (id === '\0navigation-websocket') return 'export default {connect(){},disconnect(){},subscribeToChat(){},isConnected:()=>false}'
+        if (id === '\0navigation-offlineStore') return 'export default new Proxy({}, {get:(_,key)=>key==="isAvailable"?()=>false:async()=>[]})'
+        if (id === '\0navigation-syncService') return 'export default {performDeltaSync:async()=>{},flushPendingMessages:async()=>{}}'
+        if (id === '\0navigation-db') return 'export const setCacheOwner=()=>{},getCacheOwner=()=>11'
       },
       transform(source, id) {
         if (!id.endsWith('.vue')) return
@@ -48,13 +59,27 @@ afterEach(() => app?.unmount())
 class Host extends EventTarget {
   constructor(tag, text = '') { super(); Object.assign(this, { tag, tagName: tag.toUpperCase(), text, children: [], props: {}, style: {} }) }
   focus() { document.activeElement = this }
+  contains(node) {
+    const seen = new Set()
+    for (let current = node; current; current = current.parent) {
+      assert.ok(!seen.has(current), 'the fixture host ancestry is acyclic'); seen.add(current)
+      if (current === this) return true
+    }
+    return false
+  }
 }
-const remove = el => { if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1) }
+const remove = el => {
+  if (el.parent) { const index = el.parent.children.indexOf(el); assert.ok(index >= 0); el.parent.children.splice(index, 1) }
+  el.parent = null
+}
 const renderer = createRenderer({
   createElement: tag => new Host(tag), createText: text => new Host('#text', text), createComment: () => new Host('#comment'),
-  setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text; el.children = [] },
-  insert(el, parent, before) { remove(el); el.parent = parent; parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, el) },
-  remove, parentNode: el => el.parent, nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1],
+  setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text; for (const child of el.children) child.parent = null; el.children = [] },
+  insert(el, parent, before) { if (el === before) return; remove(el); const index = before ? parent.children.indexOf(before) : parent.children.length; assert.ok(index >= 0); parent.children.splice(index, 0, el); el.parent = parent },
+  remove, parentNode: el => el.parent ?? null, nextSibling: el => {
+    const index = el.parent?.children.indexOf(el) ?? -1
+    return index < 0 ? null : el.parent.children[index + 1] ?? null
+  },
   insertStaticContent(html, parent, anchor) {
     const el = new Host('#static', html.replace(/<[^>]+>/g, ''))
     el.parent = parent; parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, el)
@@ -85,6 +110,7 @@ const reply = data => ({ data: { code: 'OK', data } })
 async function mount(width = 1440) {
   storage.clear()
   storage.set('token', 'workbench-test-token')
+  storage.set('user', JSON.stringify({ id: 11, nickname: 'Synthetic account' }))
   globalThis.window = Object.assign(new EventTarget(), { innerWidth: width })
   body = new Host('body')
   globalThis.document = { activeElement: null, body }
@@ -114,6 +140,7 @@ async function mount(width = 1440) {
     { sessionId: 'b', title: 'Later task', updatedAt: '2026-04-02' }
   ]
   agentAPI.listSessions = async () => reply(sessions)
+  agentAPI.getSession = async sid => reply({ sessionId: sid, title: sessions.find(s => s.sessionId === sid)?.title })
   agentAPI.sessionMessages = async () => reply({ messages: [] })
   agentAPI.listRuns = agentAPI.pendingRuns = async () => reply({ runs: [] })
   agentAPI.createSession = async () => reply({ sessionId: 'new' })
@@ -126,7 +153,7 @@ async function mount(width = 1440) {
 // The AI history box only. The chats pane has its own "messages and conversations"
 // box, and a loose match found that one instead: the assertion then compared the
 // wrong control and the failure surfaced as a hang rather than a diff.
-const search = () => all(body, el => el.tag === 'input' && el.props.placeholder === en.agent.history.search)[0]
+const search = () => all(body, el => el.tag === 'input' && (el.props['aria-label'] === en.agent.history.search || el.props.placeholder === en.agent.history.search))[0]
 const rows = () => all(body, el => el.tag === 'li')
 const rowTitles = () => rows().map(el => text(el).match(/Early task|Later task/)?.[0])
 
@@ -136,14 +163,16 @@ test('a cached transcript preview is searchable; clearing and selecting retain h
   input.value = ' cHeCkLiSt '; input.dispatchEvent(new Event('input')); await nextTick()
   assert.deepEqual(rowTitles(), ['Later task'])
   input.value = ''; input.dispatchEvent(new Event('input')); await nextTick()
-  assert.deepEqual(rowTitles(), ['Later task', 'Early task'])
-  for (const [index, id] of [[1, 'a'], [0, 'b']]) {
+  // The new sidebar separates its current-session card from ordered recent rows.
+  // Keep both same-sid and different-sid clicks, without requiring the retired list.
+  assert.deepEqual(rowTitles(), ['Later task'])
+  for (const [title, id, recent] of [['Early task', 'a', ['Later task']], ['Later task', 'b', ['Early task']]]) {
     chat.clearActiveChat()
-    const button = all(rows()[index], el => el.tag === 'button' && text(el).includes('task'))[0]
-    await click(button) // native buttons support Enter and Space without duplicate key handlers
+    const button = all(body, el => el.tag === 'button' && text(el).includes(title) && el.props.onClick)[0]
+    await click(button)
     assert.equal(chat.activeChat?.id, 'ai-assistant')
     assert.equal(agent.sessionId, id)
-    assert.deepEqual(rowTitles(), ['Later task', 'Early task'])
+    assert.deepEqual(rowTitles(), recent)
     assert.equal(all(button, el => el !== button && el.tag === 'button').length, 0)
   }
 })
@@ -162,7 +191,7 @@ test('AI search reveals folded history and the mobile list; palette and claimed 
   assert.ok(all(body, el => el.props.role === 'dialog').length, 'contacts retains its command palette')
 })
 
-test('returning to Chats keeps its palette even if the previous virtual chat is still selected', async () => {
+test('bare returning to Chats clears virtual selection and keeps its own palette', async () => {
   await mount()
   await key('1'); await key('k')
   assert.ok(all(body, el => el.props.role === 'dialog').length)
@@ -222,7 +251,8 @@ test('reported truncation, partial input usage and a restored KB belong to this 
   agent.messages = [{ role: 'assistant', runId: 'last', status: 'truncated', finishReason: 'max_output_tokens',
     linkedKbId: 'build-kb', usage: { inputTokens: 57, usageReported: true }, trace: [] }]
   await nextTick()
-  const summary = all(body, el => el.tag === 'section' && el.props['aria-label'] === 'Active task')[0]
+  // The same current-run verdict/model data now belongs to the real telemetry group.
+  const summary = all(body, el => String(el.props.class || '').split(' ').includes('wb-run-group'))[0]
   assert.match(text(summary), /limit reached/i)
   assert.doesNotMatch(text(summary), /next-model/)
   assert.match(text(body), /Build handbook/); assert.match(text(body), /57/)

@@ -153,7 +153,7 @@
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { goBack as returnToSource, mainLocation } from '@/router/navigation'
+import { goBack as returnToSource, mainLocation, readMainState, sameAccountSession } from '@/router/navigation'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
 import { useContactStore } from '@/stores/contact'
@@ -315,15 +315,22 @@ const unblockUser = async () => {
 }
 
 // Start chat
+let chatRequest = 0
+watch(() => [route.fullPath, userStore.currentUser, userStore.token], () => { ++chatRequest }, { flush: 'sync' })
 const startChat = async () => {
-  const version = profileVersion, path = route.path, viewerId = userStore.currentUser?.id, targetId = userId.value
-  const current = () => profileAlive && profileVersion === version && route.path === path &&
-    userStore.currentUser?.id === viewerId && userId.value === targetId
+  const request = ++chatRequest, version = profileVersion, path = route.fullPath, account = userStore.captureSession(), targetId = userId.value
+  const current = () => profileAlive && request === chatRequest && profileVersion === version && route.fullPath === path &&
+    sameAccountSession(account, userStore.captureSession()) && userId.value === targetId
+  if (!current() || !userStore.isLoggedIn || !targetId) return
   try {
-    const response = await chatAPI.createDirectChat(viewerId, targetId)
+    const response = await chatAPI.createDirectChat(account.owner, targetId)
     if (!current()) return
-    chatStore.setActiveChat(response.data)
-    await router.push(mainLocation('chats'))
+    const location = mainLocation('chats', {}, {}, { kind: 'chat', id: response.data?.id })
+    if (!readMainState(location.query).target) return
+    // The remounted Main validates the existing owned chat GET. No stale Store
+    // selection is used as an implicit cross-page navigation instruction.
+    await router.push(location)
+    if (!sameAccountSession(account, userStore.captureSession())) return
   } catch (error) {
     if (!current()) return
     console.error('Failed to start chat:', error)

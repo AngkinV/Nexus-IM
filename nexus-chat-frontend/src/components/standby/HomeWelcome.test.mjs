@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolveHandoffTargets, shouldCancelHandoffOnNavigation } from '../chat/chatAi.mjs'
+import { sameAccountSession } from '../../router/navigation.js'
 
 // Isolated regression source: no Vue mount, service import, database or model request.
 // Deliberately not executed in the implementation-only stage.
@@ -39,7 +40,7 @@ test('unselected chats, directory views and AI transient state unify on HomeWelc
   assert.ok(middle.indexOf('v-if="isAiAssistant"') < middle.indexOf('class="welcome-empty-stage"'))
   assert.ok(middle.indexOf('v-else-if="detailContact"') < middle.indexOf('class="welcome-empty-stage"'))
   assert.ok(middle.indexOf('v-else-if="detailGroup"') < middle.indexOf('class="welcome-empty-stage"'))
-  assert.ok(middle.indexOf('v-else-if="chatStore.activeChat"') < middle.indexOf('class="welcome-empty-stage"'))
+  assert.ok(middle.indexOf('v-else-if="isImConversation"') < middle.indexOf('class="welcome-empty-stage"'))
   assert.ok(readFileSync(new URL('./ComputerEye.vue', import.meta.url), 'utf8').length > 0, 'Shared ComputerEye file is preserved')
   assert.match(main, /v-model:welcome-draft="welcomeDraft"/)
   assert.match(main, /@submit-ai-prompt="sendWelcomePrompt"/)
@@ -116,6 +117,7 @@ function mainFixture(overrides = {}) {
   const selectedGroupId = ref(overrides.groupId ?? null)
   const ENTRANCE_PHASE = { IDLE: 'idle', ENTERING: 'entering' }
   const tavernEntrance = { state: { phase: overrides.tavernPhase || ENTRANCE_PHASE.IDLE } }
+  const displayTarget = ref(null), contentPending = ref(false), navigationGeneration = ref(0)
   const chatStore = { activeChat: null }
   const fixtureToken = Symbol('isolated session identity')
   const account = { revision: 1, owner: 7, token: fixtureToken, storedToken: fixtureToken, storedUser: '{"id":7}' }
@@ -151,15 +153,24 @@ function mainFixture(overrides = {}) {
     chatStore.activeChat = { id: 'ai-assistant', type: 'AI' }; isAiChat.value = true
     flush()
   }
-  const handoffState = block(main, 'const middlePanelRef = ref(null)', '\nonUnmounted(() => {')
+  async function openMainTarget(target) {
+    ++navigationGeneration.value
+    await setActiveView()
+    if (activeView.value !== 'ai') return false
+    displayTarget.value = { ...target, generation: navigationGeneration.value, owner: account.owner, account: userStore.captureSession() }
+    activateAssistantChat()
+    return true
+  }
+  const handoffState = block(main, 'const middlePanelRef = ref(null)', '\nonBeforeUnmount(() => {')
+  const context = block(main, 'function captureMainContext() {', '\nfunction canonicalCurrent')
   const code = block(main, "const welcomeDraft = ref('')", '\nconst agentHistoryFocusSignal')
-  const state = new Function('ref', 'watch', 'nextTick', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'selectedContactId', 'selectedGroupId', 'tavernEntrance', 'ENTRANCE_PHASE', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'resolveHandoffTargets', 'shouldCancelHandoffOnNavigation', 'viewBeforeTavern', 'chatBeforeTavern', 'setActiveView', 'activateAssistantChat', 'ElMessage', 't',
-    `let mainAlive = true;\n${handoffState}\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false; resetHandoffState() } };`)(
-    ref, watch, async () => {}, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, selectedContactId, selectedGroupId, tavernEntrance, ENTRANCE_PHASE, () => workspace,
-    { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), resolveHandoffTargets, shouldCancelHandoffOnNavigation, ref(null), ref(null), setActiveView, activateAssistantChat,
+  const state = new Function('ref', 'watch', 'nextTick', 'displayTarget', 'contentPending', 'navigationGeneration', 'sameAccountSession', 'openMainTarget', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'selectedContactId', 'selectedGroupId', 'tavernEntrance', 'ENTRANCE_PHASE', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'resolveHandoffTargets', 'shouldCancelHandoffOnNavigation', 'viewBeforeTavern', 'chatBeforeTavern', 'ElMessage', 't',
+    `let mainAlive = true;\n${handoffState}\n${context}\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false; resetHandoffState() } };`)(
+    ref, watch, async () => {}, displayTarget, contentPending, navigationGeneration, sameAccountSession, openMainTarget, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, selectedContactId, selectedGroupId, tavernEntrance, ENTRANCE_PHASE, () => workspace,
+    { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), resolveHandoffTargets, shouldCancelHandoffOnNavigation, ref(null), ref(null),
     { error: value => calls.push(['error', value]) }, value => value)
   state.welcomeDraft.value = '  hello  '
-  return { ...state, calls, account, userStore, agentStore, route, activeView, chatStore, selectedContactId, selectedGroupId, tavernEntrance, flush }
+  return { ...state, calls, account, userStore, agentStore, route, activeView, chatStore, selectedContactId, selectedGroupId, tavernEntrance, displayTarget, navigationGeneration, flush }
 }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 

@@ -75,6 +75,9 @@ export const agentAPI = {
     /** List the current user's sessions (history dropdown). */
     listSessions: () => apiClient.get('/agent/sessions'),
 
+    /** Read and validate an owned explicit session target (existing Java GET). */
+    getSession: sid => apiClient.get(sessionPath(sid)),
+
     /** Rename a session. */
     renameSession: (sessionId, title) =>
         apiClient.patch(`${sessionPath(sessionId)}`, { title }),

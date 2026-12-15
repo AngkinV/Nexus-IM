@@ -22,7 +22,7 @@
       @close="selectedGroupId = null"
     />
 
-    <div v-else-if="chatStore.activeChat" class="chat-stage nx-chat-reference">
+    <div v-else-if="isImConversation" class="chat-stage nx-chat-reference">
       <!-- Conversation header — Prism 56px bar -->
       <header class="chat-header">
         <div class="header-info" @click="toggleRightPanel">
@@ -185,6 +185,7 @@
       <div class="input-area">
         <MessageInput
           ref="messageInputRef"
+          :chat-id="chatStore.activeChat.id"
           :reply-to="replyToMessage"
           @send="handleSendMessage"
           @cancel-reply="replyToMessage = null"
@@ -252,6 +253,8 @@ import { inject, watch, computed, ref, h, nextTick, onBeforeUnmount } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { useMessageStore } from '@/stores/message'
 import { useUserStore } from '@/stores/user'
+import { AI_ASSISTANT_CHAT_ID, useAgentStore } from '@/stores/agent'
+import { sameAccountSession } from '@/router/navigation'
 import { useCallStore } from '@/stores/call'
 import { messageAPI, resolveFileUrl } from '@/services/api'
 import websocket from '@/services/websocket'
@@ -280,7 +283,26 @@ const props = defineProps({
 const chatStore = useChatStore()
 const messageStore = useMessageStore()
 const userStore = useUserStore()
-const callStore = useCallStore()
+const callStore = useCallStore(), agentStore = useAgentStore()
+const activeView = inject('activeView', ref('chats'))
+const displayTarget = inject('displayTarget', ref(null)), navigationGeneration = inject('navigationGeneration', ref(0))
+const openMainTarget = inject('openMainTarget', async () => false)
+const openContactConversation = inject('openContactConversation', async () => false)
+const captureMainContext = inject('captureMainContext', () => () => false)
+let panelAlive = true, ownedMessageBox = null
+function closeOwnedMessageBox() { if (ownedMessageBox) { ownedMessageBox = null; ElMessageBox.close?.() } }
+function messageContext(msg) {
+  const current = captureMainContext(), chatId = chatStore.activeChat?.id
+  return () => panelAlive && current() && isImConversation.value && String(chatId) === String(chatStore.activeChat?.id) &&
+    (msg?.chatId == null || String(msg.chatId) === String(chatId))
+}
+watch(() => [navigationGeneration.value, activeView.value, userStore.currentUser, userStore.token], closeOwnedMessageBox, { flush: 'sync' })
+const ownsTarget = kind => panelAlive && displayTarget.value?.kind === kind && displayTarget.value.generation === navigationGeneration.value &&
+  String(displayTarget.value.owner) === String(userStore.currentUser?.id) && sameAccountSession(displayTarget.value.account, userStore.captureSession())
+const isAiAssistant = computed(() => activeView.value === 'ai' && ownsTarget('agent') &&
+  displayTarget.value.sessionId === (agentStore.sessionId || null) && chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID)
+const isImConversation = computed(() => activeView.value === 'chats' && ownsTarget('chat') &&
+  String(displayTarget.value.id) === String(chatStore.activeChat?.id) && chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID && chatStore.activeChat?.type !== 'AI')
 const { t } = useI18n()
 const messageListRef = ref(null)
 const messageInputRef = ref(null)
@@ -289,7 +311,7 @@ const chatAiRef = ref(null)
 const aiActionBusy = ref(false)
 const messageLocation = inject('messageLocation', ref(null))
 watch(messageLocation, async target => {
-  if (!target || String(target.chatId) !== String(chatStore.activeChat?.id)) return
+  if (!target || !isImConversation.value || String(target.chatId) !== String(chatStore.activeChat?.id)) return
   const current = beginHistoryRequest(chatStore.activeChat)
   isLoadingMessages.value = true
   loadingOlder.value = false
@@ -320,15 +342,11 @@ const toggleList = inject('toggleList', () => {})
 const returnToMobileList = inject('returnToMobileList', () => {})
 const replyToMessage = ref(null)
 
-// Detect virtual AI assistant chat — its messages flow through HTTP/SSE, not WebSocket.
-const isAiAssistant = computed(() => chatStore.activeChat?.id === 'ai-assistant' || chatStore.activeChat?.type === 'AI')
-
 // ── Directory detail panes (Prism c2 / c3) ───────────────────────────────────
 // The left pane owns the selection; records are re-read from the stores so
 // presence and member counts stay live while a card is open.
 const contactStore = useContactStore()
 const router = useRouter()
-const activeView = inject('activeView', ref('chats'))
 const setActiveView = inject('setActiveView', () => {})
 const selectedContactId = inject('selectedContactId', ref(null))
 const selectedGroupId = inject('selectedGroupId', ref(null))
@@ -339,22 +357,19 @@ function openWorkbenchAction(action) {
 }
 
 const detailContact = computed(() => {
-  if (activeView.value !== 'contacts' || selectedContactId.value == null) return null
+  if (activeView.value !== 'contacts' || !ownsTarget('contact') || selectedContactId.value == null || String(displayTarget.value.id) !== String(selectedContactId.value)) return null
   return contactStore.contacts.find((c) => c.id === selectedContactId.value) || null
 })
 const detailGroup = computed(() => {
-  if (activeView.value !== 'groups' || selectedGroupId.value == null) return null
+  if (activeView.value !== 'groups' || !ownsTarget('group') || selectedGroupId.value == null || String(displayTarget.value.id) !== String(selectedGroupId.value)) return null
   return chatStore.groupChats.find((g) => g.id === selectedGroupId.value) || null
 })
 
-const openContactChat = async (contact) => {
-  await chatStore.createDirectChat(userStore.currentUser?.id, contact)
-  selectedContactId.value = null
-  selectedGroupId.value = null
-  await setActiveView('chats', { clearDirectorySelection: true })
-}
+const openContactChat = contact => openContactConversation(contact)
 
 const callContact = async (contact, type) => {
+  const current = captureMainContext()
+  if (!panelAlive || !current()) return
   try {
     await callStore.initiateCall(
       {
@@ -367,27 +382,34 @@ const callContact = async (contact, type) => {
       type
     )
   } catch (error) {
+    if (!panelAlive || !current()) return
     console.error('Failed to start call:', error)
     ElMessage.error(error.message || 'Failed to start call')
   }
 }
 
 const removeContact = async (contact) => {
+  const current = captureMainContext(), account = userStore.captureSession(), box = {}
+  if (!panelAlive || !current() || ownedMessageBox) return
+  ownedMessageBox = box
   try {
     await ElMessageBox.confirm(
       t('contact.confirmRemove', { name: contact.nickname }),
       t('contact.removeContact'),
       { confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel'), type: 'warning' }
     )
-    await contactStore.removeContactRequest(userStore.currentUser?.id, contact.id)
+    if (ownedMessageBox === box) ownedMessageBox = null
+    if (!panelAlive || !current()) return
+    await contactStore.removeContactRequest(account.owner, contact.id)
+    if (!panelAlive || !current()) return
     selectedContactId.value = null
     ElMessage.success(t('contact.removeSuccess'))
   } catch (error) {
-    if (error !== 'cancel') {
+    if (panelAlive && current() && error !== 'cancel' && error !== 'close') {
       console.error('Failed to remove contact:', error)
       ElMessage.error(t('contact.removeFailed'))
     }
-  }
+  } finally { if (ownedMessageBox === box) ownedMessageBox = null }
 }
 
 // A mutual contact opens in place when it is one of ours, else its profile page.
@@ -396,12 +418,7 @@ const selectMutual = (user) => {
   else router.push(`/user/${user.id}`)
 }
 
-const enterGroup = (group) => {
-  chatStore.setActiveChat(group)
-  selectedContactId.value = null
-  selectedGroupId.value = null
-  return setActiveView('chats', { clearDirectorySelection: true })
-}
+const enterGroup = group => openMainTarget({ kind: 'chat', id: group.id, chat: group })
 
 // Handle mobile back - clear active chat to return to chat list
 const handleMobileBack = () => {
@@ -410,7 +427,7 @@ const handleMobileBack = () => {
 
 // Can only call in direct chats (not groups)
 const canCall = computed(() => {
-  return chatStore.activeChat && chatStore.activeChat.type !== 'GROUP'
+  return isImConversation.value && chatStore.activeChat.type !== 'GROUP'
 })
 
 // Get remote user info for calling
@@ -451,7 +468,8 @@ async function startVideoCall() {
 const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi', 'handoffToWorkbench'])
 defineExpose({
   openWorkbenchAction,
-  prepareAgentHandoff: payload => agentChatRef.value?.prepareHandoff(payload) ?? Promise.resolve(false)
+  prepareAgentHandoff: payload => isAiAssistant.value && panelAlive
+    ? agentChatRef.value?.prepareHandoff(payload) ?? Promise.resolve(false) : Promise.resolve(false)
 })
 const openNewChat = () => {
   emit('openNewChat')
@@ -477,10 +495,11 @@ const openNewGroup = () => {
   }
   setActiveView('groups')
 }
+const wakeAi = () => emit('openAi')
 
 // Get messages for current chat from messageStore
 const currentMessages = computed(() => {
-  if (!chatStore.activeChat) return []
+  if (!isImConversation.value) return []
   return messageStore.getMessages(chatStore.activeChat.id)
 })
 
@@ -489,7 +508,8 @@ const suggestTargetMessageId = computed(() =>
 )
 
 const handlePrefillInput = (text) => {
-  messageInputRef.value?.prefill(text)
+  if (!panelAlive || !isImConversation.value) return false
+  return messageInputRef.value?.prefill(text) ?? false
 }
 
 const handleSuggestReply = (msg) => {
@@ -507,9 +527,9 @@ let historyRequest = 0
 const beginHistoryRequest = chat => {
   const request = ++historyRequest
   const session = userStore.captureSession()
-  const generation = messageStore.getChatGeneration(chat.id)
-  return () => request === historyRequest && session.revision === userStore.captureSession().revision &&
-    generation === messageStore.getChatGeneration(chat.id) && String(chat.id) === String(chatStore.activeChat?.id)
+  const generation = messageStore.getChatGeneration(chat.id), navigation = navigationGeneration.value, target = displayTarget.value
+  return () => panelAlive && isImConversation.value && request === historyRequest && navigation === navigationGeneration.value && target === displayTarget.value &&
+    sameAccountSession(session, userStore.captureSession()) && generation === messageStore.getChatGeneration(chat.id) && String(chat.id) === String(chatStore.activeChat?.id)
 }
 const normalizeRows = rows => (rows || []).map(dto => ({
   ...messageStore.normalizeServerMessage(dto),
@@ -528,7 +548,7 @@ const persistHistory = async (rows, current) => {
   return true
 }
 const loadMessages = async chat => {
-  if (!chat || chat.id === 'ai-assistant' || chat.type === 'AI') return
+  if (!isImConversation.value || !chat || chat.id === AI_ASSISTANT_CHAT_ID || chat.type === 'AI') return
   const current = beginHistoryRequest(chat)
   isLoadingMessages.value = true
   loadingOlder.value = false
@@ -555,7 +575,7 @@ const loadMessages = async chat => {
 }
 const loadMoreMessages = async () => {
   const chat = chatStore.activeChat
-  if (!chat || !hasOlder.value || loadingOlder.value || isLoadingMessages.value) return
+  if (!isImConversation.value || !chat || !hasOlder.value || loadingOlder.value || isLoadingMessages.value) return
   const current = beginHistoryRequest(chat)
   const page = nextHistoryPage
   loadingOlder.value = true
@@ -574,7 +594,7 @@ const loadMoreMessages = async () => {
   }
 }
 const retryLoadMessages = () => loadMessages(chatStore.activeChat)
-watch([() => chatStore.activeChat?.id, () => userStore.currentUser?.id, () => userStore.token], () => {
+watch([() => activeView.value, navigationGeneration, () => displayTarget.value, () => chatStore.activeChat?.id, () => userStore.currentUser?.id, () => userStore.token], () => {
   ++historyRequest
   isLoadingMessages.value = false
   loadingOlder.value = false
@@ -582,10 +602,10 @@ watch([() => chatStore.activeChat?.id, () => userStore.currentUser?.id, () => us
   replyToMessage.value = null
   loadMessages(chatStore.activeChat)
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { ++historyRequest })
+onBeforeUnmount(() => { panelAlive = false; ++historyRequest; closeOwnedMessageBox() })
 
 const handleSendMessage = (data, type = 'TEXT') => {
-  if (!chatStore.activeChat || !userStore.currentUser) return
+  if (!isImConversation.value || !chatStore.activeChat || !userStore.currentUser) return
 
   const chatId = chatStore.activeChat.id
   const user = userStore.currentUser
@@ -634,16 +654,17 @@ const handleSendMessage = (data, type = 'TEXT') => {
 
   // Add message to store immediately
   messageStore.addMessage(chatId, optimisticMessage)
-  const sendSession = userStore.captureSession()
+  const sendSession = userStore.captureSession(), generation = messageStore.getChatGeneration(chatId), current = messageContext()
   nextTick(() => {
-    if (sendSession.revision === userStore.captureSession().revision && String(chatId) === String(chatStore.activeChat?.id)) messageListRef.value?.scrollToBottom()
+    if (current() && sameAccountSession(sendSession, userStore.captureSession())) messageListRef.value?.scrollToBottom()
   })
 
   // Consume the send promise so failures (not connected / ACK timeout) flip the
   // bubble to a retryable "failed" state right away instead of hanging.
   if (sendResult?.promise) {
     sendResult.promise.catch(() => {
-      messageStore.markMessageFailed(chatId, sendResult.clientMsgId)
+      // Delivery state remains on its owned message generation while the canvas is absent.
+      if (sameAccountSession(sendSession, userStore.captureSession()) && generation === messageStore.getChatGeneration(chatId)) messageStore.markMessageFailed(chatId, sendResult.clientMsgId)
     })
   }
 
@@ -651,44 +672,50 @@ const handleSendMessage = (data, type = 'TEXT') => {
 }
 
 const handleResend = (msg) => {
-  if (!msg) return
+  if (!msg || !messageContext(msg)()) return
   const chatId = msg.chatId || chatStore.activeChat?.id
   if (!chatId) return
   if (!msg.clientMsgId || !userStore.currentUser || String(msg.senderId) !== String(userStore.currentUser.id)) return
   const result = websocket.sendMessage(chatId, msg.senderId, msg.content,
     msg.type.toLowerCase(), msg.fileUrl, msg.replyToMessageId, msg.clientMsgId)
   messageStore.updateMessageByClientMsgId(chatId, msg.clientMsgId, { status: 'sending', failed: false })
-  result.promise.catch(() => messageStore.markMessageFailed(chatId, msg.clientMsgId))
+  const account = userStore.captureSession(), generation = messageStore.getChatGeneration(chatId)
+  result.promise.catch(() => { if (sameAccountSession(account, userStore.captureSession()) && generation === messageStore.getChatGeneration(chatId)) messageStore.markMessageFailed(chatId, msg.clientMsgId) })
 }
 
 const handleReply = (msg) => {
-  if (!msg || msg.isRecalled) return
+  if (!msg || msg.isRecalled || !messageContext(msg)()) return
   replyToMessage.value = msg
 }
 
 const handleEditMessage = async (msg) => {
-  if (!msg || msg.isRecalled) return
+  const current = messageContext(msg), box = {}
+  if (!msg || msg.isRecalled || !current() || ownedMessageBox) return
   try {
     if (msg.canEdit === false) {
       ElMessage.warning(t('chat.editExpired'))
       return
     }
+    ownedMessageBox = box
     const { value } = await ElMessageBox.prompt(t('chat.editMessage'), t('chat.edit'), {
       inputValue: msg.content,
       inputType: 'textarea',
       confirmButtonText: t('chat.save'),
       cancelButtonText: t('chat.cancel')
     })
+    if (ownedMessageBox === box) ownedMessageBox = null
+    if (!current()) return
     const next = (value || '').trim()
     if (!next || next === msg.content) return
     const response = await messageAPI.editMessage(msg.id, next)
+    if (!current()) return
     messageStore.applyServerMessage(msg.chatId, {
       ...response.data,
       senderNickname: msg.senderName,
       senderAvatar: msg.senderAvatar
     })
   } catch (error) {
-    if (error === 'cancel' || error === 'close') return
+    if (!current() || error === 'cancel' || error === 'close') return
     const key = error?.response?.data?.messageKey
     if (key === 'error.message.edit.too_many') {
       ElMessage.warning(t('chat.editTooMany'))
@@ -698,29 +725,34 @@ const handleEditMessage = async (msg) => {
       console.error('Failed to edit message:', error)
       ElMessage.error(t('chat.editFailed'))
     }
-  }
+  } finally { if (ownedMessageBox === box) ownedMessageBox = null }
 }
 
 const handleRecallMessage = async (msg) => {
-  if (!msg || msg.isRecalled) return
+  const current = messageContext(msg), box = {}
+  if (!msg || msg.isRecalled || !current() || ownedMessageBox) return
   try {
     if (msg.canRecall === false) {
       ElMessage.warning(t('chat.recallExpired'))
       return
     }
+    ownedMessageBox = box
     await ElMessageBox.confirm(t('chat.confirmRecallMessage'), t('chat.recallMessage'), {
       confirmButtonText: t('chat.recall'),
       cancelButtonText: t('chat.cancel'),
       type: 'warning'
     })
+    if (ownedMessageBox === box) ownedMessageBox = null
+    if (!current()) return
     const response = await messageAPI.recallMessage(msg.id)
+    if (!current()) return
     messageStore.applyServerMessage(msg.chatId, {
       ...response.data,
       senderNickname: msg.senderName,
       senderAvatar: msg.senderAvatar
     })
   } catch (error) {
-    if (error === 'cancel' || error === 'close') return
+    if (!current() || error === 'cancel' || error === 'close') return
     const key = error?.response?.data?.messageKey
     if (key === 'error.message.recall.expired') {
       ElMessage.warning(t('chat.recallExpired'))
@@ -728,7 +760,7 @@ const handleRecallMessage = async (msg) => {
       console.error('Failed to recall message:', error)
       ElMessage.error(t('chat.recallFailed'))
     }
-  }
+  } finally { if (ownedMessageBox === box) ownedMessageBox = null }
 }
 
 const formatHistoryTime = (iso) => {
@@ -738,9 +770,11 @@ const formatHistoryTime = (iso) => {
 }
 
 const handleViewEditHistory = async (msg) => {
-  if (!msg || !msg.id) return
+  const current = messageContext(msg), box = {}
+  if (!msg || !msg.id || !current() || ownedMessageBox) return
   try {
     const response = await messageAPI.getEditHistory(msg.id)
+    if (!current()) return
     const history = response.data || []
     if (!history.length) {
       ElMessage.info(t('chat.editHistoryEmpty'))
@@ -763,25 +797,31 @@ const handleViewEditHistory = async (msg) => {
         style: { fontSize: '13px', color: '#ffffff', wordBreak: 'break-word' }
       }, `+ ${item.newContent || ''}`)
     ]))
-    ElMessageBox.alert(
+    ownedMessageBox = box
+    await ElMessageBox.alert(
       h('div', { style: { maxHeight: '320px', overflowY: 'auto' } }, items),
       t('chat.editHistory'),
       {
         confirmButtonText: t('common.ok')
       }
     )
+    if (!current()) return
   } catch (error) {
+    if (!current() || error === 'cancel' || error === 'close') return
     console.error('Failed to load edit history:', error)
     ElMessage.error(t('chat.editHistoryFailed'))
-  }
+  } finally { if (ownedMessageBox === box) ownedMessageBox = null }
 }
 
 const handleReactMessage = async (msg, emoji) => {
-  if (!msg || !emoji) return
+  const current = messageContext(msg)
+  if (!msg || !emoji || !current()) return
   try {
     const response = await messageAPI.toggleReaction(msg.id, emoji)
+    if (!current()) return
     messageStore.updateReactions(msg.chatId, msg.id, response.data || [])
   } catch (error) {
+    if (!current()) return
     console.error('Failed to update reaction:', error)
     ElMessage.error(t('chat.reactionFailed'))
   }

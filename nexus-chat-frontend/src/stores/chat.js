@@ -7,6 +7,7 @@ import i18n from '@/locales/i18n'
 import { useUserStore } from '@/stores/user'
 import { useContactStore } from '@/stores/contact'
 import { normalizeChat, normalizeUser, sameId, createRevisionLedger } from '@/utils/socialData.mjs'
+import { sameAccountSession } from '@/router/navigation'
 
 // Resolve the chat-list preview text from a backend lastMessage. Guards against
 // recalled messages whose content the backend serializes as a JSON blob — those
@@ -31,6 +32,7 @@ const resolveServerLastMessage = (lm) => {
 
 export const useChatStore = defineStore('chat', () => {
     const activeChat = ref(null)
+    const inputDrafts = ref({}) // unsent IM text: memory only, never the unencrypted chat cache
     const chats = ref([])
     const isLoading = ref(false)
     const loadError = ref(false)
@@ -137,6 +139,14 @@ export const useChatStore = defineStore('chat', () => {
     const readSyncedChats = new Set()
 
     const userStore = useUserStore()
+    const draftKey = id => JSON.stringify([userStore.currentUser?.id, id])
+    const getInputDraft = id => inputDrafts.value[draftKey(id)] || ''
+    function saveInputDraft(id, text, account = userStore.captureSession()) {
+        if (id == null || !userStore.isLoggedIn || !sameAccountSession(account, userStore.captureSession())) return
+        if (text) inputDrafts.value[draftKey(id)] = text
+        else delete inputDrafts.value[draftKey(id)]
+    }
+    watch(() => [userStore.currentUser?.id, userStore.currentUser, userStore.token], () => { inputDrafts.value = {} }, { flush: 'sync' })
     watch(() => userStore.currentUser?.id, owner => {
         if (ledger.setOwner(owner)) {
             isLoading.value = false; loadError.value = false; membership.clear(); chats.value = []; activeChat.value = null; messages.value = []
@@ -438,16 +448,16 @@ export const useChatStore = defineStore('chat', () => {
         mergeChats([response.data], userId, token, identityToken)
         return chats.value.find(c => sameId(c.id, response.data.id))
     }
-    const createDirectChat = async (userId, contact) => {
+    const createDirectChat = async (userId, contact, { select = true } = {}) => {
         const token = captureChatRevision(), identityToken = useContactStore().captureIdentityRevision()
         if (!sameId(token.owner, userId)) throw new Error('Account changed')
         const existing = chats.value.find(c => c.type === 'DIRECT' && sameId(c.contactId, contact.userId ?? contact.id))
-        if (existing) { setActiveChat(existing); return existing }
+        if (existing) { if (select) setActiveChat(existing); return existing }
         const response = await chatAPI.createDirectChat(userId, contact.userId ?? contact.id)
         if (!ledger.valid(token)) throw new Error('Account changed')
         mergeChats([response.data], userId, token, identityToken)
         const chat = chats.value.find(c => sameId(c.id, response.data.id))
-        setActiveChat(chat)
+        if (select) setActiveChat(chat)
         return chat
     }
 
@@ -664,6 +674,7 @@ export const useChatStore = defineStore('chat', () => {
 
     // Reset store - clear all data (used on logout)
     const resetStore = () => {
+        inputDrafts.value = {}
         ledger.setOwner(null)
         activeChat.value = null
         chats.value = []
@@ -683,7 +694,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     return {
-        captureChatRevision, applyUserIdentity, invalidatePresence,
+        captureChatRevision, applyUserIdentity, invalidatePresence, inputDrafts, getInputDraft, saveInputDraft,
         activeChat,
         chats,
         messages,

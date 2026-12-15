@@ -82,16 +82,83 @@ async function move(router, delta) {
   await changed
 }
 
+const contentFields = ['chatId', 'sessionId', 'contactId', 'groupId', 'roleId']
+const explicitTargets = { chats: { kind: 'chat', id: 41 }, contacts: { kind: 'contact', id: 33 },
+  groups: { kind: 'group', id: 77 }, ai: { kind: 'agent', sessionId: 'owned-a' }, companion: { kind: 'role', id: 7 } }
+const staleSelections = { chatId: '41', sessionId: 'old-ai', contactId: '33', groupId: '77', roleId: '7',
+  returnView: 'ai', returnChat: 'ai-assistant', returnSessionId: 'old-return', keep: 'unrelated' }
+
+for (const [view, valid] of Object.entries(explicitTargets)) {
+  test(`${view} null, undefined and malformed targets are bare and never reuse stale selections`, () => {
+    const invalid = [null, undefined, {}, [], false, 0, 'agent', { kind: undefined, id: 41 }, { kind: 'unknown', id: 41 },
+      // Session ids are opaque strings: '0' is valid there, unlike a positive IM id.
+      ...[0, -1, NaN, Infinity, '', view === 'ai' ? 'invalid/sid' : '0', '-1', 'bad id', [], {}, Number.MAX_SAFE_INTEGER + 1].map(id =>
+        view === 'ai' ? { kind: 'agent', sessionId: id } : { kind: valid.kind, id })]
+    for (const target of invalid) {
+      let location
+      assert.doesNotThrow(() => { location = mainLocation(view, staleSelections, {}, target) })
+      assert.equal(location.query.view, view)
+      assert.equal(location.query.keep, 'unrelated')
+      for (const key of contentFields) assert.equal(location.query[key], undefined, `${view} clears ${key}`)
+      assert.equal(readMainState(location.query).target, null)
+      if (view === 'companion') {
+        assert.equal(location.query.returnView, 'ai')
+        assert.equal(location.query.returnSessionId, 'old-return')
+      } else for (const key of ['returnView', 'returnChat', 'returnSessionId']) assert.equal(location.query[key], undefined)
+    }
+  })
+
+  test(`${view} accepts only its known explicit target and keeps the compatible legal id`, () => {
+    const location = mainLocation(view, staleSelections, {}, valid)
+    assert.deepEqual(readMainState(location.query).target, valid)
+    const ownField = { chats: 'chatId', contacts: 'contactId', groups: 'groupId', ai: 'sessionId', companion: 'roleId' }[view]
+    assert.equal(location.query[ownField], String(valid.id ?? valid.sessionId))
+    for (const key of contentFields.filter(key => key !== ownField)) assert.equal(location.query[key], undefined)
+    if (view === 'ai') {
+      const opaque = mainLocation(view, staleSelections, {}, { kind: 'agent', sessionId: '0' })
+      assert.deepEqual(readMainState(opaque.query).target, { kind: 'agent', sessionId: '0' })
+    }
+    for (const [other, target] of Object.entries(explicitTargets)) if (other !== view) {
+      const rejected = mainLocation(view, staleSelections, {}, target)
+      assert.equal(readMainState(rejected.query).target, null, `${other} cannot select ${view}`)
+      for (const key of contentFields) assert.equal(rejected.query[key], undefined)
+    }
+  })
+}
+
+test('explicit new AI and owned AI remain distinct; a role keeps its explicit return context only', () => {
+  for (const sessionId of [null, undefined]) {
+    const location = mainLocation('ai', staleSelections, {}, { kind: 'agent', sessionId })
+    assert.deepEqual(readMainState(location.query).target, { kind: 'agent', sessionId: null })
+    assert.equal(location.query.chatId, 'ai-assistant')
+    assert.equal(location.query.sessionId, undefined)
+  }
+  const role = mainLocation('companion', { sessionId: 'owned-a', keep: 'unrelated' },
+    { view: 'ai', chatId: 'ai-assistant', sessionId: 'owned-a' }, explicitTargets.companion)
+  assert.deepEqual(readMainState(role.query).target, explicitTargets.companion)
+  assert.equal(role.query.sessionId, undefined)
+  assert.equal(role.query.returnView, 'ai')
+  assert.equal(role.query.returnChat, 'ai-assistant')
+  assert.equal(role.query.returnSessionId, 'owned-a')
+  const bare = mainLocation('ai', role.query)
+  for (const key of [...contentFields, 'returnView', 'returnChat', 'returnSessionId']) assert.equal(bare.query[key], undefined)
+  assert.equal(bare.query.keep, 'unrelated')
+})
+
 for (const view of ['chats', 'contacts', 'groups', 'ai', 'companion']) {
   test(`${view} survives settings and a remount snapshot`, async t => {
     const { router, navigation } = fixture(t)
-    await router.push(mainLocation(view, { contactId: '3', groupId: '4' }, { view: 'ai', chatId: 12 }))
+    const target = { contacts: { kind: 'contact', id: 3 }, groups: { kind: 'group', id: 4 }, chats: { kind: 'chat', id: 12 },
+      ai: { kind: 'agent', sessionId: 'owned-test' }, companion: { kind: 'role', id: 7 } }[view]
+    await router.push(mainLocation(view, { contactId: '3', groupId: '4' }, { view: 'ai', sessionId: 'owned-test' }, target))
     const original = router.currentRoute.value.fullPath
     await router.push('/settings')
     assert.equal(await navigation.back(), true)
     assert.equal(router.currentRoute.value.fullPath, original)
     assert.equal(readMainState(router.currentRoute.value.query).view, view)
-    assert.equal(readMainState(router.currentRoute.value.query).contactId, 3)
+    assert.equal(readMainState(router.currentRoute.value.query).contactId, view === 'contacts' ? 3 : null)
+    assert.equal(readMainState(router.currentRoute.value.query).groupId, view === 'groups' ? 4 : null)
+    assert.equal(readMainState(router.currentRoute.value.query).target.kind, target.kind)
   })
 }
 
@@ -110,7 +177,7 @@ for (const path of ['/settings', '/profile', '/user/30']) {
 
 test('nested user profile returns to the original profile tab then source module', async t => {
   const { router, navigation } = fixture(t)
-  await router.push(mainLocation('contacts', { contactId: '8' }))
+  await router.push(mainLocation('contacts', {}, {}, { kind: 'contact', id: 8 }))
   await router.push('/profile?tab=social')
   await router.push('/user/30')
   await navigation.back()
@@ -316,11 +383,15 @@ test('a delayed tavern commit cannot override a newer main-module destination', 
   assert.equal(readMainState(router.currentRoute.value.query).view, 'groups')
 })
 
-test('mainLocation clears contactId/groupId only when clearDirectorySelection is requested and preserves unrelated query', () => {
-  const kept = mainLocation('chats', { contactId: '3', groupId: '4', tab: 'keep' })
+test('mainLocation clears stale directory selection on bare or clearDirectorySelection navigation and preserves unrelated query plus explicit owned targets', () => {
+  const kept = mainLocation('contacts', { contactId: '3', groupId: '4', tab: 'keep' }, {}, { kind: 'contact', id: 3 })
   assert.equal(kept.query.contactId, '3')
-  assert.equal(kept.query.groupId, '4')
+  assert.equal(kept.query.groupId, undefined)
   assert.equal(kept.query.tab, 'keep')
+  const bare = mainLocation('chats', { contactId: '3', groupId: '4', tab: 'keep' })
+  assert.equal(bare.query.contactId, undefined)
+  assert.equal(bare.query.groupId, undefined)
+  assert.equal(bare.query.tab, 'keep')
 
   const cleared = mainLocation('chats', { contactId: '3', groupId: '4', tab: 'keep' }, { clearDirectorySelection: true })
   assert.equal(cleared.query.view, 'chats')

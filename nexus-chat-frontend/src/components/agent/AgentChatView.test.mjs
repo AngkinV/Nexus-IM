@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { inspect } from 'node:util'
 import { build } from 'esbuild'
 import { compileScript, parse } from '@vue/compiler-sfc'
-import { createRenderer, h, nextTick, reactive, ref } from 'vue'
+import { parse as parseStatic } from '@vue/compiler-dom'
+import { createRenderer, createStaticVNode, h, nextTick, reactive, ref, Teleport, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from '../../locales/en.json' with { type: 'json' }
 import zh from '../../locales/zh.json' with { type: 'json' }
@@ -29,7 +31,7 @@ function createMemoryStorage() {
     clear() { data.clear() }
   }
 }
-let View, stores
+let View, stores, hostSteps = 0
 before(async () => {
   globalThis.localStorage = createMemoryStorage()
   axios.defaults.adapter = async config => {
@@ -57,6 +59,7 @@ before(async () => {
         const { descriptor } = parse(await readFile(path, 'utf8'), { filename: path })
         return { contents: compileScript(descriptor, { id: 'view-contract', inlineTemplate: true }).content, resolveDir: here }
       })
+      b.onResolve({ filter: /^@\/router\/navigation$/ }, () => ({ path: resolve(here, '../../router/navigation.js') }))
       b.onResolve({ filter: /(?:@\/stores\/|abyssStage|^element-plus$)/ }, ({ path }) => ({ path, namespace: 'boundary' }))
       b.onResolve({ filter: /^@\// }, args => b.resolve(`./${args.path.slice(2)}`, { resolveDir: srcRoot, kind: args.kind }))
       b.onLoad({ filter: /.*/, namespace: 'boundary' }, ({ path }) => {
@@ -68,7 +71,7 @@ before(async () => {
         const extra = name === 'agentProviders' ? ';export const describeModelError = error => globalThis.workbenchTestStores.describeModelError(error)' : ''
         return { contents: `export function use${name[0].toUpperCase() + name.slice(1)}Store(){return globalThis.workbenchTestStores.${name}}${extra}` }
       })
-      b.onLoad({ filter: /.*/, namespace: 'widget' }, ({ path }) => ({ contents: `export default {name:'${path}', inheritAttrs:false, render:()=>null}` }))
+      b.onLoad({ filter: /.*/, namespace: 'widget' }, ({ path }) => ({ contents: `export default {name:'${path}', inheritAttrs:false, setup(_, {expose}) {expose({close(){}}); return()=>null}}` }))
     } }]
   })
   const mod = { exports: {} }
@@ -76,17 +79,166 @@ before(async () => {
   View = mod.exports.default
 })
 const apps = []
+// DOM-like live links are also read directly by Vue's Teleport implementation.
+// Fail loudly on a corrupt graph or unexpected loop; never truncate one into a pass.
+function hostStep(operation, node) {
+  if (++hostSteps > 50_000) throw new Error(`Host protocol operation budget exceeded: ${operation} ${node?.tagName || node?.nodeType}`)
+}
+function parentOf(node) {
+  const parent = node.parent
+  if (parent && (parent.children.indexOf(node) < 0 || parent.children.indexOf(node) !== parent.children.lastIndexOf(node))) {
+    throw new Error(`Host protocol: inconsistent parent for ${node.tagName || node.nodeType}`)
+  }
+  return parent
+}
+function siblingOf(node, offset) {
+  hostStep('sibling', node)
+  const parent = parentOf(node)
+  return parent ? parent.children[parent.children.indexOf(node) + offset] ?? null : null
+}
 class Host extends EventTarget {
-  constructor(tag = '') { super(); Object.assign(this, { tagName: tag.toUpperCase(), style: {}, children: [], scrollHeight: 100, clientHeight: 100, scrollTop: 0 }) }
+  constructor(tag = '', nodeType = 1, text = '') {
+    super()
+    Object.assign(this, { tagName: tag.toUpperCase(), nodeType, text, parent: null, attributes: {}, style: {}, children: [], scrollHeight: 100, clientHeight: 100, scrollTop: 0 })
+  }
+  // A failed strict node-identity assertion must not inspect Vue's entire cyclic
+  // owner/vnode graph (which can otherwise swamp the reporter before it prints FAIL).
+  [inspect.custom]() { return `Host<${this.tagName || this.nodeType}${this.class ? ` class="${this.class}"` : ''}>` }
   focus() { document.activeElement = this }
   // The layout the scope panel measures: its button, and the column that clips the panel.
   static button = { left: 200, top: 600 }
   static column = { left: 0, top: 0, right: 1280, width: 1280 }
-  get parentElement() { return this.parent }
-  getBoundingClientRect() { return this.class === 'scope-anchor' ? Host.button : Host.column }
-  contains(node) { return this === node || this.children.some(c => c.contains(node)) }
+  get parentNode() { hostStep('parentNode', this); return parentOf(this) }
+  get parentElement() { const parent = this.parentNode; return parent?.nodeType === 1 ? parent : null }
+  get nextSibling() { return siblingOf(this, 1) }
+  get previousSibling() { return siblingOf(this, -1) }
+  get firstChild() { return this.children[0] ?? null }
+  get lastChild() { return this.children.at(-1) ?? null }
+  get childNodes() { return this.children }
+  getBoundingClientRect() { return String(this.class || '').includes('scope-anchor') ? Host.button : Host.column }
+  contains(node) {
+    const seen = new Set()
+    for (let current = node; current; current = current.parentNode) {
+      hostStep('contains', current)
+      if (seen.has(current)) throw new Error('Host protocol: cyclic ancestry in contains')
+      seen.add(current)
+      if (current === this) return true
+    }
+    return false
+  }
+  setAttribute(key, value) { this.attributes[key] = String(value); if (key !== 'style') this[key] = String(value) }
+  cloneNode(deep = false) {
+    hostStep('cloneNode', this)
+    const copy = new Host(this.tagName, this.nodeType, this.text)
+    copy.namespace = this.namespace
+    for (const [key, value] of Object.entries(this.attributes)) copy.setAttribute(key, value)
+    copy.style = { ...this.style }
+    if (deep) for (const child of this.children) insert(child.cloneNode(true), copy)
+    return copy
+  }
   scrollTo({ top }) { this.scrollTop = top }
 }
+function remove(node) {
+  hostStep('remove', node)
+  const parent = parentOf(node)
+  if (parent) parent.children.splice(parent.children.indexOf(node), 1)
+  node.parent = null
+}
+function insert(node, parent, anchor = null) {
+  hostStep('insert', node)
+  assert.ok(node instanceof Host && parent instanceof Host, 'host insertion needs real host nodes')
+  assert.ok(anchor == null || parentOf(anchor) === parent, 'anchor belongs to the insertion container')
+  if (node === anchor) return
+  assert.ok(!node.contains(parent), 'a node cannot be inserted into its own descendant')
+  // Resolve the anchor only after detach: same-parent forward moves change its index.
+  remove(node)
+  const index = anchor == null ? parent.children.length : parent.children.indexOf(anchor)
+  assert.ok(index >= 0, 'the live insertion anchor still exists')
+  parent.children.splice(index, 0, node)
+  node.parent = parent
+}
+function setElementText(node, text) {
+  hostStep('setElementText', node)
+  for (const child of [...node.children]) remove(child)
+  node.text = text
+  if (text !== '') insert(new Host('', 3, text), node)
+}
+function staticNodes(content) {
+  const convert = node => {
+    if (node.type === 2 || node.type === 3) return new Host('', node.type === 2 ? 3 : 8, node.content)
+    assert.equal(node.type, 1, 'compiled static content contains only elements, text and comments')
+    const element = new Host(node.tag)
+    element.namespace = node.ns
+    for (const attribute of node.props) {
+      assert.equal(attribute.type, 6, 'static content contains literal attributes, not directives')
+      element.setAttribute(attribute.name, attribute.value?.content ?? '')
+    }
+    for (const child of node.children) insert(convert(child), element)
+    return element
+  }
+  return parseStatic(content, { comments: true }).children.map(convert)
+}
+const hostOperations = {
+  querySelector: selector => selector === 'body' ? document.body : null,
+  createElement: (tag, namespace) => Object.assign(new Host(tag), { namespace }),
+  createComment: text => new Host('', 8, text), createText: text => new Host('', 3, text),
+  setText: (node, text) => { hostStep('setText', node); node.text = text }, setElementText,
+  patchProp: (node, key, _, value) => { if (!key.startsWith('on')) node[key] = value },
+  setScopeId: (node, id) => node.setAttribute(id, ''),
+  insert, remove, parentNode: node => node.parentNode, nextSibling: node => node.nextSibling,
+  insertStaticContent(content, parent, anchor, namespace, start, end) {
+    const nodes = []
+    if (start && (start === end || start.nextSibling)) {
+      const seen = new Set()
+      for (let node = start; ; node = node.nextSibling) {
+        assert.ok(node && !seen.has(node), 'cached static range reaches its inclusive end without a cycle')
+        seen.add(node); nodes.push(node.cloneNode(true))
+        if (node === end) break
+      }
+    } else nodes.push(...staticNodes(content))
+    assert.ok(nodes.length, 'a compiled static range is nonempty')
+    for (const node of nodes) insert(node, parent, anchor)
+    return [nodes[0], nodes.at(-1)]
+  }
+}
+const renderer = createRenderer(hostOperations)
+// Ultra-light protocol check before any source-component test: forward/backward and
+// cross-parent moves, self-anchor, detached links, replacement, static cloning and
+// real Vue Teleport/static-range moves (both directions and a changed target).
+function verifyHostProtocol() {
+  const root = new Host('root'), other = new Host('other'), a = new Host('a'), b = new Host('b'), c = new Host('c')
+  for (const node of [a, b, c]) insert(node, root)
+  insert(a, root, c); assert.deepEqual(root.children, [b, a, c])
+  insert(c, root, b); assert.deepEqual(root.children, [c, b, a])
+  insert(b, root, b); assert.deepEqual(root.children, [c, b, a])
+  insert(b, other); assert.deepEqual(root.children, [c, a]); assert.equal(b.parentNode, other)
+  remove(b); assert.equal(b.parentNode, null); assert.equal(b.nextSibling, null)
+  assert.throws(() => insert(root, a), /own descendant/)
+  setElementText(root, 'replacement'); assert.equal(a.parentNode, null); assert.equal(c.nextSibling, null)
+  setElementText(root, ''); assert.equal(root.children.length, 0)
+  const [start, end] = hostOperations.insertStaticContent('<i>A</i><b>B</b>', root, null)
+  assert.notEqual(start, end); assert.equal(start.nextSibling, end)
+  const [copyStart, copyEnd] = hostOperations.insertStaticContent('', other, null, undefined, start, end)
+  assert.notEqual(copyStart, start); assert.equal(copyStart.nextSibling, copyEnd); assert.equal(copyStart.firstChild.text, 'A')
+  setElementText(root, ''); setElementText(other, '')
+  const target = new Host('body'), secondTarget = new Host('body')
+  const probe = createRenderer({ ...hostOperations, querySelector: selector => selector === 'body' ? target : secondTarget })
+  const tree = (disabled, to = 'body') => h(Teleport, { to, disabled }, [createStaticVNode('<i>A</i><b>B</b>', 2)])
+  probe.render(tree(true), root)
+  const originals = root.children.filter(node => node.nodeType === 1)
+  assert.equal(originals.length, 2)
+  for (const disabled of [false, true, false]) {
+    probe.render(tree(disabled), root)
+    assert.deepEqual((disabled ? root : target).children.filter(node => node.nodeType === 1), originals)
+    assert.equal(originals[0].nextSibling, originals[1])
+  }
+  probe.render(tree(false, '#other'), root)
+  assert.deepEqual(secondTarget.children.filter(node => node.nodeType === 1), originals)
+  probe.render(null, root)
+  assert.deepEqual([root.children.length, target.children.length, secondTarget.children.length], [0, 0, 0])
+  hostSteps = 0
+}
+verifyHostProtocol()
 // The browser's size observer, reduced to what a test needs: which boxes are watched,
 // and a way to report that one of them changed.
 class Sizes {
@@ -99,21 +251,15 @@ class Sizes {
 before(() => {
   globalThis.ResizeObserver = Sizes
   globalThis.window = Object.assign(new Host(), { performance: globalThis.performance, innerWidth: 1280, matchMedia: () => ({ matches: false }) })
-  globalThis.getComputedStyle = el => ({ overflowY: el.class === 'scope-context-tools' ? 'visible' : 'hidden' }); globalThis.document = new Host(); document.body = new Host('body'); document.documentElement = new Host('html'); document.documentElement.children.push(document.body)
+  globalThis.getComputedStyle = el => ({ overflowY: el.class === 'scope-context-tools' ? 'visible' : 'hidden' })
+  globalThis.document = new Host('#document', 9); document.body = new Host('body'); document.documentElement = new Host('html')
+  insert(document.documentElement, document); insert(document.body, document.documentElement)
 })
 after(() => { apps.forEach(app => app.unmount()); axios.defaults.adapter = prevAxiosAdapter; Object.assign(globalThis, windows); delete globalThis.workbenchTestStores })
-const remove = el => { if (el.parent) el.parent.children = el.parent.children.filter(c => c !== el) }
-const renderer = createRenderer({
-  querySelector: selector => selector === 'body' ? document.body : null,
-  createElement: tag => new Host(tag), createComment: () => new Host(), createText: text => Object.assign(new Host(), { text }),
-  setText: (n, text) => { n.text = text }, setElementText: (n, text) => { n.text = text }, patchProp: (n, k, _, v) => { if (!k.startsWith('on')) n[k] = v },
-  insert(el, parent, anchor) { remove(el); const pos = parent.children.indexOf(anchor); parent.children.splice(pos === -1 ? parent.children.length : pos, 0, el); el.parent = parent },
-  remove, parentNode: el => el.parent, nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1],
-  insertStaticContent(text, parent, anchor) { const el = Object.assign(new Host(), { text }); parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, el); el.parent = parent; return [el, el] }
-})
 
 const undescribed = error => ({ key: null, fallback: error.message || error.code || '', detail: error.code || '', settings: false })
 async function mount(messages = [], sessionId = 'session-one', describeModelError = undescribed, locale = 'en') {
+  hostSteps = 0
   apps.splice(0).forEach(app => app.unmount())
   const calls = [], widgets = {}, selected = { id: 5, purpose: 'chat', displayName: 'Personal', defaultModel: 'next-model', hasApiKey: true }
   stores = globalThis.workbenchTestStores = {
@@ -150,8 +296,9 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
     agentProviders: reactive({ providers: [selected, { id: 9, purpose: 'embedding', defaultModel: 'vector-only' }],
       chatProviders: [selected], defaultProvider: selected, async fetchAll() {} }),
     knowledge: reactive({ activeKbId: 'kb-42' }),
-    user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one', sessionRevision: 1,
+    user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one', isLoggedIn: true, sessionRevision: 1,
       captureSession() { return { revision: this.sessionRevision, token: this.token, owner: this.currentUser?.id } } }),
+    settings: reactive({ resolvedTheme: 'light', format: value => value || '' }),
     // The workspace can open a group conversation it already lists; only the
     // groups the chat store holds are openable, so the stub starts empty.
     chat: reactive({ groupChats: [], clearActiveChat() { calls.push(['back']) }, setActiveChat(chat) { calls.push(['open', chat.id]) },
@@ -160,9 +307,18 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
   globalThis.localStorage.clear()
   globalThis.localStorage.setItem('token', stores.user.token)
   globalThis.localStorage.setItem('user', JSON.stringify(stores.user.currentUser))
-  const root = h(View), app = renderer.createApp({ render: () => root }), activeView = ref('ai')
+  let accountRevision = 1
+  watch(() => [stores.user.currentUser?.id, stores.user.currentUser, stores.user.token], () => { ++accountRevision }, { flush: 'sync' })
+  stores.user.captureSession = () => ({ revision: accountRevision + stores.user.sessionRevision - 1, owner: stores.user.currentUser?.id, token: stores.user.token,
+    storedToken: stores.user.token, storedUser: JSON.stringify(stores.user.currentUser) })
+  const activeView = ref('ai'), hostEpoch = ref(0)
+  let mountedRevision = accountRevision, root
+  const app = renderer.createApp({ render: () => (root = h(View, { key: hostEpoch.value })) })
   app.provide('isMobile', ref(false)).provide('activeView', activeView).provide('toggleList', () => calls.push(['list']))
   app.provide('setActiveView', view => calls.push(['view', view]))
+  // This unit host still isolates the ancestor boundary; workbenchNavigation.test
+  // mounts the real Main/Middle and validates the ordered route/target commit itself.
+  app.provide('openMainTarget', async target => { calls.push(['open', target.id], ['view', 'chats']); return true })
   const i18n = createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false })
   app.use(i18n)
   app.component('ElFormItem', { inheritAttrs: false, setup: (_, { slots }) => () => h('label', slots.default?.()) })
@@ -182,13 +338,32 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
     return result
   }
   async function paint() { await nextTick(); await new Promise(resolve => setImmediate(resolve)); await nextTick() }
+  async function remountForAccount() {
+    if (mountedRevision !== accountRevision) { mountedRevision = accountRevision; ++hostEpoch.value }
+    await paint()
+  }
   function nodes(type) { return walk(root).filter(n => n.type === type) }
   function text(n) { return typeof n?.children === 'string' ? n.children : (Array.isArray(n?.children) ? n.children.map(text).join(' ') : '') }
   function button(label) {
     const button = nodes('button').find(n => [n.props?.['aria-label'], n.props?.title, text(n).trim()].some(s => s && label.test(s)))
     assert.ok(button, `expected a button for ${label}`); return button
   }
-  async function click(label) { const b = button(label); assert.ok(!b.props?.disabled); await b.props.onClick({ currentTarget: { focus() {} }, stopPropagation() {}, preventDefault() {} }); await paint() }
+  async function click(label) {
+    // Retired standalone toolbar/header buttons now live in the one new '+' or
+    // right-panel menu. Exercise their actual handlers instead of recreating them.
+    let b = nodes('button').find(n => [n.props?.['aria-label'], n.props?.title, text(n).trim()].some(s => s && label.test(s)))
+    if (!b && /web|collaboration|workspace|MCP/i.test(label.source)) {
+      const tools = button(/attachments & tools/i); await tools.props.onClick({}); await paint()
+      b = button(label)
+    }
+    if (b) { assert.ok(!b.props?.disabled); await b.props.onClick({ currentTarget: b.el, stopPropagation() {}, preventDefault() {} }) }
+    else {
+      const item = walk(root).find(n => n.type?.name === 'ElDropdownItem' && label.test(text(n.component?.subTree)))
+      assert.ok(item, `expected an existing action for ${label}`); assert.ok(!item.props.disabled)
+      await menu('more').props.onCommand(item.props.command)
+    }
+    await paint()
+  }
   async function type(value) {
     const n = nodes('textarea')[0]
     if (n.props?.onInput) n.props.onInput({ target: { value, style: {} } })
@@ -201,7 +376,7 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
   }
   // The header has one dropdown menu, "more". The model picker is its own component.
   const menu = which => { assert.equal(which, 'more'); return walk(root).filter(n => n.type?.name === 'ElDropdown')[0] }
-  return { i18n, calls, paint, nodes, button, click, type, enter, widgets, menu, activeView, prepareHandoff: (...args) => root.component.exposed.prepareHandoff(...args), textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
+  return { i18n, calls, paint, remountForAccount, nodes, button, click, type, enter, widgets, menu, activeView, prepareHandoff: (...args) => root.component.exposed.prepareHandoff(...args), textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
 }
 
 test('IME candidate confirmation (including keyCode 229) and Shift+Enter do not submit', async () => {
@@ -260,12 +435,12 @@ test('board selection binds the drawer to the originating run, not the newest ru
   assert.equal(board?.props?.run?.id, 'msg-two')
   // It is docked above the conversation: not inside the feed, which is the only part that scrolls.
   const inside = (node, found = []) => { if (node && typeof node === 'object') { found.push(node); if (node.component) inside(node.component.subTree, found); else if (Array.isArray(node.children)) node.children.flat(Infinity).forEach(child => inside(child, found)) } return found }
-  const feed = v.nodes('div').find(n => n.props?.class === 'feed'), dock = v.nodes('div').find(n => n.props?.class === 'board-dock')
-  const surface = v.nodes('div').find(n => /workbench-chat-surface/.test(n.props?.class || ''))
-  assert.ok(feed && dock && surface)
-  assert.ok(inside(dock).includes(board) && !inside(feed).includes(board) && !inside(surface).includes(board) && inside(surface).includes(feed))
+  const feed = v.nodes('div').find(n => n.props?.class === 'feed'), dock = v.nodes('div').find(n => String(n.props?.class || '').split(' ').includes('board-dock'))
+  // The PR56/P0 workbench has one direct feed, not the retired intermediate chat surface.
+  assert.ok(feed && dock)
+  assert.ok(inside(dock).includes(board) && !inside(feed).includes(board))
   const shell = v.nodes('section').find(n => /agent-chat-view/.test(n.props?.class || '')).children.flat(Infinity)
-  assert.ok(shell.indexOf(dock) > -1 && shell.indexOf(dock) < shell.indexOf(surface))
+  assert.ok(shell.indexOf(dock) > -1 && shell.indexOf(dock) < shell.indexOf(feed))
   board.props.onPreview(stores.agent.messages[0].artifacts[0]); await v.paint(); v.nodes('section')
   assert.equal(v.widgets.AgentArtifactDrawer.props.run.runId, 'run-one')
   assert.equal(v.widgets.AgentArtifactDrawer.props.artifact.name, 'one.md')
@@ -376,9 +551,13 @@ function scope(v) {
   return {
     panel, all, labelled, text: () => v.textOf(panel()),
     alerts: () => all('p').filter(n => n.props?.role === 'alert').map(n => v.textOf(n).trim()),
-    trigger: () => v.nodes('button').find(n => n.props?.['aria-controls'] === 'agent-scope-panel'),
-    anchor: () => v.nodes('div').find(n => n.props?.class === 'scope-anchor'),
-    open: () => v.click(/^chat reading scope ·/i),
+    // The unified mobile sheet is invoked by the visible #/@ header, not the
+    // zero-footprint legacy capsule. Keep the focus-restoration assertion on that
+    // actual invoker; desktop state assertions still read the capsule's full state.
+    trigger: () => v.nodes('button').find(n => String(n.props?.class || '').split(' ').includes(window.innerWidth <= 480 ? 'wb-hdr-scope' : 'scope-trigger')),
+    header: () => v.nodes('button').find(n => String(n.props?.class || '').split(' ').includes('wb-hdr-scope')),
+    anchor: () => v.nodes('div').find(n => String(n.props?.class || '').split(' ').includes('scope-anchor')),
+    async open() { const b = v.nodes('button').find(n => String(n.props?.class || '').split(' ').includes('wb-hdr-scope')); await b.props.onClick({}); await v.paint() },
     async press(label) { const b = labelled(label); assert.ok(b, `expected a panel button for ${label}`); assert.ok(!b.props.disabled, `${label} is enabled`); await b.props.onClick({}); await v.paint() },
     boxes: () => all('input').filter(n => n.props.type === 'checkbox'),
     walls: () => all('input').filter(n => n.props.type === 'datetime-local'),
@@ -393,13 +572,16 @@ const people = { contacts: [{ type: 'contact', id: 5, chatId: 9, label: 'Ada' },
 const chosen = (targets, timeRange = { fromInclusive: null, toExclusive: null, timeZone: 'UTC' }) => ({ targets, timeRange })
 const scopeCalls = v => v.calls.filter(c => ['setScope', 'confirm', 'saveScope', 'loadScope'].includes(c[0])).map(c => c[0])
 
-test('the scope button sits immediately left of the knowledge base selector and reports the selection, never a grant', async () => {
+test('the single scope anchor and header keep scope distinct from KB and report selection, never a grant', async () => {
   const v = await mount(), s = scope(v)
-  const tools = v.nodes('div').find(n => n.props?.class === 'tools').children.flat(Infinity).filter(n => n && typeof n === 'object')
-  const context = tools.find(n => n.props?.class === 'scope-context-tools')
-  assert.ok(context, 'the pair shares a non-wrapping toolbar group on narrow screens')
-  const names = context.children.flat(Infinity).filter(n => n && typeof n === 'object').map(n => n.type?.__name || n.type?.name || n.type)
-  assert.deepEqual(names, ['AgentScopePanel', 'KnowledgeBaseSelector'], 'the scope remains immediately left of the knowledge base')
+  // PR56's two-left/two-right input replaces the old inline Scope/KB toolbar pair.
+  // Both capabilities remain in the same Composer; scope has one zero-footprint
+  // anchor and its visible #/@ header control, KB lives in the '+' menu.
+  assert.equal(v.nodes('div').filter(n => String(n.props?.class || '').split(' ').includes('scope-anchor')).length, 1)
+  assert.ok(s.header(), 'the existing workbench scope header is visible')
+  await v.click(/attachments & tools/i); v.nodes('section')
+  assert.ok(v.widgets.KnowledgeBaseSelector, 'the original KB selector remains in the tools menu')
+  await v.click(/attachments & tools/i)
   assert.equal(v.nodes('div').some(n => /scope-controls/.test(n.props?.class || '')), false, 'the block above the input is gone')
   const trigger = () => s.trigger().props
   assert.equal(trigger()['aria-haspopup'], 'dialog'); assert.equal(trigger()['aria-expanded'], false)
@@ -438,9 +620,9 @@ test('the panel opens above the button inside the column that clips it; close, E
   assert.equal(panel.props['aria-modal'], undefined, 'a popover on a desktop, not a modal')
 
   await s.press(/^close$/i)
-  assert.equal(s.panel(), undefined); assert.equal(document.activeElement, s.trigger().el, 'focus returns to the button')
+  assert.equal(s.panel(), undefined); assert.equal(document.activeElement, s.header().el, 'focus returns to the visible workbench header')
   await s.open(); s.anchor().props.onKeydown({ key: 'Escape', stopPropagation() {} }); await v.paint()
-  assert.equal(s.panel(), undefined); assert.equal(document.activeElement, s.trigger().el)
+  assert.equal(s.panel(), undefined); assert.equal(document.activeElement, s.header().el)
 
   await s.open()
   const press = target => { const event = new Event('pointerdown'); Object.defineProperty(event, 'target', { value: target }); document.dispatchEvent(event) }
@@ -470,7 +652,7 @@ test('the panel stays inside the column that clips it; a narrow screen gets a mo
   await s.open()
   assert.equal(s.panel().props['aria-modal'], 'true')
   assert.ok(s.all('input').filter(n => /nx-field/.test(n.props.class)).every(n => /nx-field-lg/.test(n.props.class)), '44px fields on a narrow screen')
-  assert.ok(v.nodes('div').some(n => n.props?.class === 'scope-backdrop'))
+  assert.ok(v.nodes('div').some(n => /(?:^|\s)scope-backdrop(?:\s|$)/.test(n.props?.class || '')))
   assert.ok(document.body.contains(s.panel().el), 'the modal sheet is mounted at the viewport root, outside clipping ancestors')
   assert.equal(s.anchor().el.contains(s.panel().el), false, 'it is not trapped inside the toolbar')
   const inside = new Event('pointerdown')
@@ -581,7 +763,7 @@ test('saving the default is its own action: it needs a confirmed scope and a loa
   await s.press(/confirm for the next request/i); assert.equal(save().props.disabled, false)
   stores.agentWorkspace.bindingVersion = null; await v.paint()
   assert.equal(save().props.disabled, true); assert.match(s.text(), /binding needs to be reloaded/i)
-  stores.agentWorkspace.bindingVersion = 1; stores.agent.sessionId = null; await v.paint()
+  stores.agentWorkspace.bindingVersion = 1; stores.agent.sessionId = null; await v.paint(); await s.open()
   assert.equal(save().props.disabled, true, 'a binding is saved to a session')
   stores.agent.sessionId = 'session-one'; await v.paint()
   stores.agentWorkspace.scopeConfirmed = true; await v.paint()
@@ -664,7 +846,7 @@ test('network failures are localized and follow the language without another req
   for (const locale of ['en', 'zh']) {
     const v = await mount([], 'session-one', undescribed, locale), s = scope(v)
     stores.agentWorkspace.loadScope = async () => { throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }) }
-    await v.click(locale === 'zh' ? /^聊天读取范围 ·/ : /^chat reading scope ·/i)
+    await s.open()
     await s.press(locale === 'zh' ? /重新加载/ : /\bReload$/i)
     const messages = { en, zh }
     assert.deepEqual(s.alerts(), [messages[locale].agentScope.serviceUnavailable])
@@ -701,7 +883,7 @@ test('the open panel is measured again when the input area or the column changes
   assert.ok(sizes, 'the panel watches its own button')
   // Every box from the button up to the one that clips the panel: here the toolbar is that box.
   const watched = () => sizes.boxes.map(box => box.class)
-  assert.deepEqual(watched(), ['scope-anchor', 'scope-context-tools', 'tools']); assert.ok(sizes.boxes[1] === button.parent)
+  assert.deepEqual(watched(), ['scope-anchor wb-scope-anchor', 'wb-scope-host']); assert.ok(sizes.boxes[1] === button.parent)
   assert.deepEqual(s.panel().props.style, { '--scope-width': '420px', '--scope-shift': '0px', '--scope-max': '584px' })
 
   // A hint appeared under the toolbar and the input grew: the button moved up. No window resize was raised.
@@ -715,7 +897,7 @@ test('the open panel is measured again when the input area or the column changes
   assert.deepEqual(watched(), [], 'nothing is watched while the panel is closed')
   assert.equal(listeners.add.length, 1); assert.deepEqual(listeners.remove, listeners.add, 'the resize listener it added is the one it removed')
   await s.open()
-  assert.deepEqual(watched(), ['scope-anchor', 'scope-context-tools', 'tools'], 'the same observer, watching again')
+  assert.deepEqual(watched(), ['scope-anchor wb-scope-anchor', 'wb-scope-host'], 'the same observer watches the new zero-footprint host again')
   assert.equal(Sizes.all.filter(observer => observer.changed === sizes.changed).length, 1, 'one observer for the life of the panel')
   apps.pop().unmount()
   assert.deepEqual(watched(), [], 'unmounting with the panel open leaves nothing watched')
@@ -759,7 +941,12 @@ test('an answer that arrives after the session or the account changed is not rep
   stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }])
   await s.open()
   const idle = async why => {
-    await v.paint()
+    // A changed account invalidates the old Composer. An explicit new host mount,
+    // as Main supplies, may bind the new account before these same UI assertions.
+    await v.remountForAccount()
+    // Session/account changes close owned popovers in the unified shell. Reopening
+    // explicitly must still expose editable state, never a late old receipt/error.
+    if (!s.panel()) await s.open()
     assert.equal(s.boxes()[0].props.disabled, false, `${why}: the scope can be edited`)
     assert.match(v.textOf(save()), /Save default scope/, `${why}: nothing is being saved here`)
     assert.doesNotMatch(v.textOf(s.trigger()), /Loading/, `${why}: nothing is being loaded here`)
@@ -797,7 +984,7 @@ test('an answer that arrives after the session or the account changed is not rep
   stores.user.token = 'token-two'; await v.paint()
   answer.resolve(); await pending; await idle('a late chat list')
   assert.deepEqual(v.calls.filter(c => ['open', 'view'].includes(c[0])), [], 'no navigation on behalf of the earlier sign-in')
-  assert.ok(s.panel(), 'and the panel is left as it was')
+  assert.ok(s.panel(), 'an explicit reopen, not the stale request, shows the preserved selection')
 
   // The same requests, answered while nothing changed, still report.
   stores.agentWorkspace.loadScope = async () => { throw new Error('Scope service offline') }

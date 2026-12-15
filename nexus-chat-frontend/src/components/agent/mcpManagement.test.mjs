@@ -169,7 +169,8 @@ test('the existing Composer has a real Element Plus MCP drawer entrance and no d
   const composer = await readFile(new URL('./AgentComposer.vue', import.meta.url), 'utf8')
   const manager = await readFile(new URL('./AgentMcpManager.vue', import.meta.url), 'utf8')
   assert.match(composer, /<AgentMcpManager v-model="mcpOpen"/)
-  assert.match(composer, /class="tool mcp-entry"/)
+  // The existing drawer entrance moved into the real '+' tools menu.
+  assert.match(composer, /<button\b[^>]*class="wb-menu-item"[^>]*role="menuitem"[^>]*@click="openMcpFromMenu">/)
   assert.match(manager, /<ElDrawer/)
   assert.match(manager, /restoreFocus/)
   assert.match(manager, /prefers-reduced-motion/)

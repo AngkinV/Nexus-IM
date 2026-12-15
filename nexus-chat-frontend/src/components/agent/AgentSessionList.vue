@@ -184,104 +184,6 @@
         </button>
       </footer>
     </template>
-    <template v-else>
-    <header class="flex h-14 shrink-0 items-center gap-2 border-b border-outline-variant/20 px-3">
-      <span class="material-symbols-outlined text-primary" aria-hidden="true">auto_awesome</span>
-      <h2 class="min-w-0 truncate text-sm font-medium text-primary">{{ t('workbench') }}</h2>
-      <span class="shrink-0 rounded bg-surface-container-high px-1.5 py-0.5 font-code text-[10px] text-on-surface-variant">
-        {{ $t('agent.history.count', { n: agentStore.sessions.length }) }}
-      </span>
-      <button v-if="!isMobile" class="icon-button ml-auto" type="button" :title="$t('leftPanel.collapseList')"
-        :aria-label="$t('leftPanel.collapseList')" @click="toggleList">
-        <span class="material-symbols-outlined" aria-hidden="true">keyboard_double_arrow_left</span>
-      </button>
-    </header>
-
-    <div class="flex shrink-0 flex-col gap-2 border-b border-outline-variant/20 p-3">
-      <button class="flex w-full items-center gap-2 rounded-md bg-surface-container px-3 py-2 text-sm font-medium text-primary hover:bg-surface-container-high"
-        type="button" :disabled="newDisabled" aria-keyshortcuts="Meta+N Control+N" @click="newAgentSession">
-        <span class="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>
-        {{ $t('agent.history.newConversation') }}
-        <kbd class="ml-auto font-code text-[11px] text-on-surface-variant" aria-hidden="true">{{ modifier }}N</kbd>
-      </button>
-      <div class="relative flex items-center">
-        <span class="material-symbols-outlined pointer-events-none absolute left-3 text-[16px] text-on-surface-variant" aria-hidden="true">search</span>
-        <input ref="searchInput" v-model="searchQuery" type="search" autocomplete="off" aria-keyshortcuts="Meta+K Control+K"
-          class="nx-field pl-9 pr-14"
-          :placeholder="$t('agent.history.search')" :aria-label="$t('agent.history.search')" />
-        <kbd v-if="!searchQuery" class="pointer-events-none absolute right-3 font-code text-[11px] text-on-surface-variant" aria-hidden="true">{{ modifier }}K</kbd>
-        <button v-else type="button" class="icon-button absolute right-1" :aria-label="$t('palette.clear')" :title="$t('palette.clear')"
-          @click="searchQuery = ''; focusSearch()">
-          <span class="material-symbols-outlined" aria-hidden="true">close</span>
-        </button>
-      </div>
-    </div>
-
-    <div class="session-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3">
-      <section v-if="agentStore.sessionId" :aria-label="t('activeTask')">
-        <h3 class="section-label">{{ t('activeTask') }}</h3>
-        <button type="button" class="block w-full rounded-lg border border-outline-variant/40 bg-surface-container p-2.5 text-left text-sm text-primary"
-          :disabled="creating || agentStore.switching" @click="onSelect(agentStore.sessionId)">
-          <span class="flex items-center gap-2">
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-current" aria-hidden="true"></span>
-            <span class="min-w-0 flex-1 truncate font-medium">{{ titleOf(agentStore.activeSession) }}</span>
-            <time v-if="agentStore.activeSession?.updatedAt" class="stamp" :datetime="agentStore.activeSession.updatedAt">{{ formatTime(agentStore.activeSession.updatedAt) }}</time>
-          </span>
-          <span v-if="activePreview" class="mt-1 block truncate pl-3.5 text-xs text-on-surface-variant">{{ activePreview }}</span>
-          <span class="mt-2 flex flex-wrap items-center gap-1.5 pl-3.5 font-code text-[11px]">
-            <span v-if="modelLabel" class="max-w-full truncate rounded bg-surface-container-high px-1.5 text-on-surface-variant" :title="modelLabel">{{ modelLabel }}</span>
-            <span role="status" class="inline-flex items-center gap-1">
-              <span v-if="run.summary.status === 'running'" aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-current motion-safe:animate-pulse"></span>
-              {{ t(`state.${run.summary.status}`) }}
-            </span>
-          </span>
-        </button>
-      </section>
-
-      <section :aria-label="t('recent')">
-        <h3 class="section-label flex items-center justify-between">
-          {{ t('recent') }} <span v-if="searchQuery.trim()">{{ $t('agent.history.count', { n: matchedSessions.length }) }}</span>
-        </h3>
-        <ul v-if="matchedSessions.length" class="space-y-1">
-          <li v-for="s in matchedSessions" :key="s.sessionId" class="flex items-center rounded-md pr-0.5 hover:bg-surface-container"
-            :class="{ 'bg-surface-container': s.sessionId === agentStore.sessionId }">
-            <button type="button" class="min-w-0 flex-1 rounded-md px-2 py-2 text-left" :disabled="creating || agentStore.switching"
-              :aria-current="s.sessionId === agentStore.sessionId ? 'true' : undefined" @click="onSelect(s.sessionId)">
-              <span class="flex items-baseline gap-1.5">
-                <span class="min-w-0 flex-1 truncate text-sm font-medium text-primary">{{ titleOf(s) }}</span>
-                <time v-if="s.updatedAt" class="stamp" :datetime="s.updatedAt">{{ formatTime(s.updatedAt) }}</time>
-              </span>
-              <span class="block truncate text-xs text-on-surface-variant">{{ previewOf(s) || createdLabel(s) }}</span>
-            </button>
-            <button type="button" class="icon-button" :title="$t('agent.history.rename')" :aria-label="`${$t('agent.history.rename')}: ${titleOf(s)}`" @click="onRename(s)">
-              <span class="material-symbols-outlined" aria-hidden="true">edit</span>
-            </button>
-            <button type="button" class="icon-button hover:text-error" :title="$t('common.delete')" :aria-label="`${$t('common.delete')}: ${titleOf(s)}`" @click="onDelete(s)">
-              <span class="material-symbols-outlined" aria-hidden="true">delete</span>
-            </button>
-          </li>
-        </ul>
-        <p v-else class="px-2 py-5 text-center text-sm text-on-surface-variant">
-          {{ agentStore.sessionsLoading ? $t('common.loading') : searchQuery.trim() ? $t('agent.history.noMatch') : $t('agent.history.empty') }}
-        </p>
-      </section>
-    </div>
-
-    <footer class="shrink-0 space-y-1.5 border-t border-outline-variant/25 bg-surface-container-low/70 p-3 font-code text-[11px] text-on-surface-variant">
-      <div class="flex items-center justify-between gap-2">
-        <span class="flex min-w-0 items-center gap-1.5 text-primary" :title="modelLabel">
-          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">memory</span>
-          <span class="truncate">{{ modelLabel || t('modelUnknown') }}</span>
-        </span>
-        <span v-if="latency != null" class="shrink-0">{{ t('modelLatency', { ms: latency }) }}</span>
-      </div>
-      <div class="flex flex-wrap items-baseline justify-between gap-x-2">
-        <span class="min-w-0 truncate">{{ kbLabel || $t('agent.knowledge.selectorNone') }}</span>
-        <span v-if="inputTokens != null">{{ $t('agent.contextTokens', { n: inputTokens }) }}</span>
-      </div>
-      <div v-if="kbSources.length" class="truncate" :title="kbSources.map(s => s.title).filter(Boolean).join(', ')">{{ t('kbSources', kbSources.length) }}</div>
-    </footer>
-    </template>
   </aside>
 </template>
 
@@ -323,7 +225,9 @@ const chatStore = useChatStore()
 const knowledgeStore = useKnowledgeStore()
 const workspace = useAgentWorkspaceStore(), user = useUserStore()
 const activeView = inject('activeView', ref('ai'))
-const isWorkbench = computed(() => activeView.value === 'ai')
+const navigationGeneration = inject('navigationGeneration', ref(0))
+const openMainTarget = inject('openMainTarget', async () => false)
+const isWorkbench = computed(() => true)
 const dispatchWorkbench = inject('openWorkbenchAction', async () => false)
 const toggleList = inject('toggleList')
 const isMobile = inject('isMobile', ref(false))
@@ -334,9 +238,10 @@ const modifier = /Mac|iPad|iPhone/.test(globalThis.navigator?.platform || '') ? 
 
 const searchQuery = ref(''), sectionView = ref('all'), workspaceView = ref('list'), taskFilter = ref('all')
 const feedback = ref('')
-let actionGeneration = 0, listAlive = true
-watch(() => [activeView.value, agentStore.sessionId, user.currentUser?.id, user.token], () => { ++actionGeneration; feedback.value = '' }, { flush: 'sync' })
-onBeforeUnmount(() => { listAlive = false; ++actionGeneration })
+let actionGeneration = 0, listAlive = true, ownedConfirmation = null
+function closeOwnedConfirmation() { if (ownedConfirmation) { ownedConfirmation = null; ElMessageBox.close?.() } }
+watch(() => [navigationGeneration.value, activeView.value, agentStore.sessionId, user.currentUser?.id, user.currentUser, user.token], () => { ++actionGeneration; feedback.value = ''; closeOwnedConfirmation() }, { flush: 'sync' })
+onBeforeUnmount(() => { listAlive = false; ++actionGeneration; closeOwnedConfirmation() })
 function actionTicket() { return { generation: actionGeneration, account: user.captureSession(), sid: agentStore.sessionId, view: activeView.value } }
 function actionCurrent(ticket) {
   const now = user.captureSession(), account = ticket.account
@@ -345,7 +250,7 @@ function actionCurrent(ticket) {
 }
 async function openAction(action) {
   const ticket = actionTicket()
-  if (!isWorkbench.value || !user.isLoggedIn) return
+  if (!listAlive || activeView.value !== 'ai' || !user.isLoggedIn) return
   try {
     const opened = await dispatchWorkbench(action, { ownerId: ticket.account.owner, sessionId: ticket.sid })
     if (actionCurrent(ticket) && !opened) feedback.value = t('actionUnavailable')
@@ -446,25 +351,31 @@ const telemetrySub = computed(() => {
   return kbLabel.value || globalT('agent.knowledge.selectorNone')
 })
 
+let selectionRequest = 0
 async function onSelect(sid) {
-  if (creating.value || agentStore.switching) return
-  // The canvas opens with the tap. Waiting for the history read would leave a phone
-  // on the list until the request returns, and keep it there if the request fails.
-  chatStore.setActiveChat(chatStore.sortedChats.find(c => c.id === AI_ASSISTANT_CHAT_ID))
-  let ticket = actionTicket()
+  if (!listAlive || activeView.value !== 'ai' || !user.isLoggedIn || creating.value || agentStore.switching || !sid) return
+  const request = ++selectionRequest, account = user.captureSession(), previous = agentStore.sessionId
+  // The owned list is an explicit target even when the sid is unchanged. Main commits
+  // the AI route first, then mounts the sole new canvas and preserves cache-first history.
+  const pending = openMainTarget({ kind: 'agent', sessionId: sid })
+  const generation = navigationGeneration.value
   try {
-    if (sid !== agentStore.sessionId) {
-      const pending = agentStore.switchSession(sid)
-      // switchSession selects synchronously; capture that intended session, not the old one.
-      ticket = actionTicket()
-      await pending
-      if (actionCurrent(ticket)) ElMessage.success(globalT('agent.history.switched', { name: titleOf(agentStore.activeSession) }))
+    const opened = await pending, now = user.captureSession()
+    if (opened && listAlive && request === selectionRequest && generation === navigationGeneration.value && agentStore.sessionId === sid &&
+      now.revision === account.revision && now.owner === account.owner && now.token === account.token && now.storedToken === account.storedToken && now.storedUser === account.storedUser && previous !== sid) {
+      ElMessage.success(globalT('agent.history.switched', { name: titleOf(agentStore.activeSession) }))
     }
-  } catch (err) { if (actionCurrent(ticket)) ElMessage.error(err.message || globalT('common.failed')) }
+  } catch (err) {
+    const now = user.captureSession()
+    if (listAlive && request === selectionRequest && generation === navigationGeneration.value && now.revision === account.revision && now.owner === account.owner &&
+      now.token === account.token && now.storedToken === account.storedToken && now.storedUser === account.storedUser) ElMessage.error(err?.message || globalT('common.failed'))
+  }
 }
 
 async function onRename(s) {
-  const ticket = actionTicket()
+  const ticket = actionTicket(), confirmation = {}
+  if (!actionCurrent(ticket) || activeView.value !== 'ai' || ownedConfirmation) return
+  ownedConfirmation = confirmation
   let next
   try {
     const result = await ElMessageBox.prompt(
@@ -475,6 +386,7 @@ async function onRename(s) {
     )
     next = result.value.trim()
   } catch { return }
+  finally { if (ownedConfirmation === confirmation) ownedConfirmation = null }
   if (!actionCurrent(ticket)) return
   try {
     await agentStore.renameSession(s.sessionId, next)
@@ -483,12 +395,15 @@ async function onRename(s) {
 }
 
 async function onDelete(s) {
-  const ticket = actionTicket()
+  const ticket = actionTicket(), confirmation = {}
+  if (!actionCurrent(ticket) || activeView.value !== 'ai' || ownedConfirmation) return
+  ownedConfirmation = confirmation
   try {
     await ElMessageBox.confirm(globalT('agent.history.deleteConfirm', { name: titleOf(s) }), globalT('common.delete'), {
       confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning', customClass: isWorkbench.value ? 'wb-overlay wb-session-confirm' : ''
     })
   } catch { return }
+  finally { if (ownedConfirmation === confirmation) ownedConfirmation = null }
   if (!actionCurrent(ticket)) return
   try {
     await agentStore.deleteSession(s.sessionId)

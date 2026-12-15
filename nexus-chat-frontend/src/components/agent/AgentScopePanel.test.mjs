@@ -49,41 +49,39 @@ test('every scope message exists in both languages, is used, and every key the c
   assert.equal(zh.agentScope.unconfirmed, '尚未确认')
 })
 
-test('the button is one toolbar entry directly before the knowledge base selector; the old block is gone', () => {
-  assert.match(composer, /<AgentScopePanel ref="scopePanel" :submitting="submitting" \/>\s*<KnowledgeBaseSelector /)
-  assert.match(composer, /<div class="scope-context-tools">\s*<AgentScopePanel[^>]*\/?>\s*<KnowledgeBaseSelector/)
-  assert.match(composer, /\.scope-context-tools\{display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:100%\}/)
+test('the one scope anchor and KB selector remain in the new two-control composer; the old inline block is gone', () => {
+  // The retired inline pair was a second presentation of the same capabilities.
+  // The frozen new geometry uses a zero-footprint Scope host and the '+' KB menu.
+  assert.match(composer, /<div v-if="isWorkbench" class="wb-scope-host">\s*<AgentScopePanel ref="scopePanel" :submitting="submitting" workbench \/>/)
+  assert.match(composer, /<KnowledgeBaseSelector[^>]*@manage="openKbManagerFromMenu"/)
+  assert.match(composer, /\.scope-context-tools\{display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:100%\}/, 'frozen CSS remains unchanged')
   assert.equal((composer.match(/<AgentScopePanel /g) || []).length, 1)
-  assert.ok(composer.indexOf('<div class="control-line"><div class="tools">') < composer.indexOf('<AgentScopePanel '))
+  assert.ok(composer.indexOf('<AgentScopePanel ') < composer.indexOf('<textarea '), 'the existing anchor is mounted before the prompt')
   assert.doesNotMatch(composer, /el-collapse|scope-controls|scope-groups/)
-  // Sending still waits for the per-request confirmation, and says where to give it.
   assert.match(composer, /const scopePending = computed\(\(\) => workspace\.scopeSelection\.targets\.length > 0 && !workspace\.scopeConfirmed\)/)
-  assert.match(composer, /class="send"[^>]*:disabled="!draft\.trim\(\) \|\| busy \|\| uploading \|\| scopePending"/)
+  assert.match(composer, /class="send wb-send-btn"[^>]*:disabled="!draft\.trim\(\) \|\| busy \|\| uploading \|\| scopePending"/)
   assert.match(composer, /composing\.value \|\| scopePending\.value\) return/)
-  assert.match(composer, /agentScope\.confirmFirst[\s\S]{0,120}@click="scopePanel\.open\(\)"/)
+  assert.match(composer, /agentScope\.confirmFirst[\s\S]{0,120}@click="openScope"/)
 })
 
-test('the panel keeps the store semantics: confirm, save and load are the store calls, nothing is confirmed or saved on the side', () => {
+test('confirm/save/load still use the same stores, now behind full owned navigation and unmount tickets', () => {
   assert.equal((panel.match(/workspace\.confirmScope\(\)/g) || []).length, 1)
   assert.match(panel, /class="scope-primary"[^>]*@click="workspace\.confirmScope\(\)"/)
   assert.equal((panel.match(/workspace\.saveScope\(/g) || []).length, 1)
-  assert.match(panel, /await workspace\.saveScope\(agent\.sessionId\)/)
-  assert.match(panel, /const sid = await agent\.ensureSession\(\)/)
-  assert.match(panel, /if \(mine !== epoch \|\| sid !== agent\.sessionId\) return\s+await workspace\.loadScope\(sid\)/)
-  // Closing only closes.
-  assert.match(panel, /function close\(refocus = false\) \{ open\.value = false; if \(refocus\) trigger\.value\.focus\(\) \}/)
-  // A load, a save and opening a group each report only into the epoch they started in.
-  assert.equal((panel.match(/const mine = epoch\n/g) || []).length, 3)
-  assert.equal((panel.match(/mine === epoch/g) || []).length, 6)
-  assert.match(panel, /if \(mine !== epoch\) return/)
-  // One observer for the life of the panel, released with the other listeners on close and on unmount.
+  assert.match(panel, /await workspace\.saveScope\(sid\)/)
+  assert.match(panel, /sid = await agent\.ensureSession\(\)/)
+  assert.match(panel, /if \(!current\(\) \|\| sid !== agent\.sessionId\) return\s+await workspace\.loadScope\(sid, current\)/)
+  assert.match(panel, /function close\(refocus = false\) \{ open\.value = false; if \(refocus && alive\) returnFocus\?\.focus\(\) \}/)
+  assert.equal((panel.match(/= scopeContext\(\)/g) || []).length, 3, 'load/save/group entry use the same context boundary')
+  assert.match(panel, /alive && mine === epoch && generation === navigationGeneration\.value/)
+  assert.match(panel, /sameAccountSession\(account, user\.captureSession\(\)\)/)
+  assert.match(panel, /openMainTarget\(\{ kind: 'chat', id: group\.id, chat: group \}\)/)
   assert.equal((panel.match(/new ResizeObserver\(measure\)/g) || []).length, 1)
   assert.match(panel, /function release\(\) \{[^}]*sizes\.disconnect\(\) \}/)
-  assert.match(panel, /if \(!shown\) \{ release\(\); return \}/); assert.match(panel, /onBeforeUnmount\(release\)/)
+  assert.match(panel, /if \(!shown\) \{ release\(\); return \}/)
+  assert.match(panel, /onBeforeUnmount\(\(\) => \{ alive = false; \+\+epoch; open\.value = false; release\(\) \}\)/)
   assert.doesNotMatch(panel, /takeScope|invalidateScope|bindingVersion\s*=[^=]|scopeConfirmed\s*=\s*true/)
-  // Targets are sent as type and ID only.
   assert.match(panel, /\{ type: item\.type, id: item\.id \}/)
-  // No request of its own: everything goes through the existing stores.
   assert.doesNotMatch(panel, /axios|fetch\(|agentAPI|defineStore|useRouter/)
 })
 

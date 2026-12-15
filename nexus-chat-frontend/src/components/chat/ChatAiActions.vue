@@ -225,7 +225,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -266,6 +266,7 @@ const { t } = useI18n()
 const route = useRoute()
 const userStore = useUserStore()
 const workspace = useAgentWorkspaceStore()
+const navigationGeneration = inject('navigationGeneration', ref(0))
 
 const open = ref(false)
 const mode = ref(null)
@@ -331,7 +332,7 @@ const syncErrorKey = computed(() => {
   return 'chat.ai.syncFailed'
 })
 
-const isTaskBusy = (taskId) => taskBusyIds.value.has(taskId)
+const isTaskBusy = (taskId) => taskBusyIds.value.has(taskId) || Boolean(workspace.isTaskUpdatePending?.(syncState.value?.sid, taskId))
 
 const markTaskBusy = (taskId, active) => {
   const next = new Set(taskBusyIds.value)
@@ -383,7 +384,8 @@ watch(
     () => props.chat?.id,
     () => userStore.currentUser?.id,
     () => userStore.token,
-    () => route.fullPath
+    () => route.fullPath,
+    () => navigationGeneration.value
   ],
   () => {
     resetPanel()
@@ -400,7 +402,7 @@ const captureGuard = (seq) => {
   const owner = agentOwnerId()
   const chatId = props.chat?.id
   const sessionRev = userStore.captureSession().revision
-  const startPath = route.fullPath
+  const startPath = route.fullPath, navigation = navigationGeneration.value
   return {
     owner,
     chatId,
@@ -408,6 +410,7 @@ const captureGuard = (seq) => {
       alive &&
       owner != null &&
       seq === requestSeq &&
+      navigation === navigationGeneration.value &&
       agentOwnerId() === owner &&
       userStore.captureSession().revision === sessionRev &&
       String(props.chat?.id) === String(chatId) &&
@@ -611,6 +614,8 @@ const patchSyncedTask = async (task, patch, { optimisticStatus = null } = {}) =>
   if (!sid || !sourceKey || !task?.id || isTaskBusy(task.id)) return false
   const seq = requestSeq
   const guard = captureGuard(seq)
+  const lock = {}
+  if (!guard.isCurrent() || workspace.claimTaskUpdate && !workspace.claimTaskUpdate(sid, task.id, lock, guard.owner)) return false
   const previous = syncedTasks.value.map(item => ({ ...item }))
 
   markTaskBusy(task.id, true)
@@ -639,6 +644,7 @@ const patchSyncedTask = async (task, patch, { optimisticStatus = null } = {}) =>
     }
     return false
   } finally {
+    workspace.releaseTaskUpdate?.(sid, task.id, lock, guard.owner)
     if (seq === requestSeq) markTaskBusy(task.id, false)
   }
 }

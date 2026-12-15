@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 import { parse as parseJavaScript } from '@babel/parser'
 import { compileScript, compileTemplate, parse as parseSfc } from '@vue/compiler-sfc'
 import { baseParse } from '@vue/compiler-dom'
-import { computed, reactive, ref } from 'vue'
-import { readMainState } from '../router/navigation.js'
+import { computed, reactive, ref, shallowRef } from 'vue'
+import { readMainState, sameAccountSession } from '../router/navigation.js'
 
 const root = new URL('../../', import.meta.url)
 const readSource = path => readFileSync(new URL(path, root), 'utf8')
@@ -36,7 +36,7 @@ const mainNames = [
   'activeView', 'compactWorkbench', 'NAV_COLLAPSE_KEY', 'LIST_COLLAPSE_KEY', 'paneFold',
   'navCollapsed', 'listCollapsed', 'toggleNav', 'toggleList', 'toggleCinematic',
   'showRightPanel', 'mobileRoleChatOpen', 'viewBeforeTavern', 'chatBeforeTavern',
-  'isAiChat', 'mobileMiddleVisible', 'returnToMobileList'
+  'displayTarget', 'navigationGeneration', 'isAiChat', 'isRoleConversation', 'mobileMiddleVisible', 'returnToMobileList'
 ]
 const mainCode = productionCode('src/views/Main.vue', mainNames)
 const assistantCode = productionCode('src/stores/agent.js', ['AI_ASSISTANT_CHAT_ID'])
@@ -52,18 +52,26 @@ function mainFixture({ mobile = true, width = mobile ? 390 : 1440, view = 'chats
     activeChat: null,
     clearActiveChat() { calls.clear++; this.activeChat = null }
   })
-  const companionStore = reactive({ activeRole: null })
+  const companionStore = reactive({ activeRole: null, rolesOwnerId: 11 })
+  const account = { revision: 1, owner: 11, token: 'synthetic', storedToken: 'synthetic', storedUser: '{"id":11}' }
+  const userStore = { currentUser: { id: 11 }, captureSession: () => ({ ...account }) }
+  const agentStore = reactive({ sessionId: 'fixture-session' })
+  let state
+  const setActiveView = () => { chatStore.clearActiveChat(); state.displayTarget.value = null; state.mobileRoleChatOpen.value = false }
   const localStorage = { getItem: key => values.get(key), setItem: (key, value) => { writes.push([key, value]); values.set(key, value) } }
-  const state = new Function('ref', 'computed', 'readMainState', 'route', 'width', 'isMobile', 'localStorage', 'chatStore', 'companionStore',
+  state = new Function('ref', 'shallowRef', 'computed', 'readMainState', 'sameAccountSession', 'route', 'width', 'isMobile', 'localStorage', 'chatStore', 'companionStore', 'agentStore', 'userStore', 'setActiveView',
     `${assistantCode}\n${mainCode}\nreturn { ${mainNames.filter(name => name !== 'paneFold').join(', ')}, AI_ASSISTANT_CHAT_ID };`)(
-    ref, computed, readMainState, route, viewportWidth, isMobile, localStorage, chatStore, companionStore)
-  return { ...state, route, width: viewportWidth, isMobile, values, writes, calls, chatStore, companionStore }
+    ref, shallowRef, computed, readMainState, sameAccountSession, route, viewportWidth, isMobile, localStorage, chatStore, companionStore, agentStore, userStore, setActiveView)
+  const select = (kind, id) => { state.displayTarget.value = { kind, id, sessionId: agentStore.sessionId, owner: 11, account, generation: state.navigationGeneration.value } }
+  return { ...state, route, width: viewportWidth, isMobile, values, writes, calls, chatStore, companionStore, select }
 }
 
 test('ordinary chat becomes visible only in its own mobile module and returns to the list', () => {
   const state = mainFixture()
   assert.equal(state.mobileMiddleVisible.value, false)
   state.chatStore.activeChat = { id: 'fixture-chat', type: 'PRIVATE' }
+  assert.equal(state.mobileMiddleVisible.value, false, 'a cached pointer alone is not an explicit entry')
+  state.select('chat', 'fixture-chat')
   assert.equal(state.mobileMiddleVisible.value, true)
   state.showRightPanel.value = true
   state.returnToMobileList()
@@ -87,6 +95,8 @@ test('mobile AI opens only an assistant conversation and returns without changin
   state.chatStore.activeChat = { id: 'fixture-chat', type: 'PRIVATE' }
   assert.equal(state.mobileMiddleVisible.value, false)
   state.chatStore.activeChat = { id: state.AI_ASSISTANT_CHAT_ID, type: 'AI' }
+  assert.equal(state.mobileMiddleVisible.value, false, 'bare ai does not reopen the cache')
+  state.select('agent', state.AI_ASSISTANT_CHAT_ID)
   assert.equal(state.mobileMiddleVisible.value, true)
   state.toggleList()
   assert.equal(state.mobileMiddleVisible.value, false)
@@ -101,6 +111,7 @@ test('role list return preserves the role and the tavern return conversation', (
   state.viewBeforeTavern.value = 'chats'
   state.chatBeforeTavern.value = { id: 'fixture-chat' }
   assert.equal(state.mobileMiddleVisible.value, false)
+  state.select('role', 'fixture-role')
   state.mobileRoleChatOpen.value = true
   assert.equal(state.mobileMiddleVisible.value, true)
   state.returnToMobileList()
@@ -204,15 +215,16 @@ test('a short touch landscape viewport uses the same mobile shell and dynamic he
   assert.equal(desktop.properties.has('--app-height'), false)
 })
 
-test('switching into the mobile layout keeps an active role conversation visible', () => {
+test('switching into the mobile layout keeps an explicitly opened role conversation visible', () => {
   const state = mainFixture({ mobile: false, view: 'companion' })
   state.companionStore.activeRole = { id: 'fixture-role' }
+  state.select('role', 'fixture-role')
   const script = parseSfc(readSource('src/views/Main.vue')).descriptor.scriptSetup.content
   const watcher = parseJavaScript(script, { sourceType: 'module' }).program.body.find(node =>
     node.expression?.callee?.name === 'watch' && node.expression.arguments[0].name === 'isMobile')
   const callback = watcher.expression.arguments[1]
-  const resize = new Function('activeView', 'companionStore', 'mobileRoleChatOpen',
-    `return (${script.slice(callback.start, callback.end)});`)(state.activeView, state.companionStore, state.mobileRoleChatOpen)
+  const resize = new Function('isRoleConversation', 'mobileRoleChatOpen',
+    `return (${script.slice(callback.start, callback.end)});`)(state.isRoleConversation, state.mobileRoleChatOpen)
   state.isMobile.value = true
   resize(true)
   assert.equal(state.mobileMiddleVisible.value, true)
@@ -259,8 +271,8 @@ function roleFixture() {
     isUserCurrent: id => id === userStore.currentUser.id,
     async setActiveRole(_userId, roleId) { calls.select++; await reply.promise; this.activeRoleId = roleId }
   }
-  const select = new Function('userStore', 'companionStore', 'alive', 'openRoleConversation', `${roleSelectionCode}\nreturn selectRole;`)(
-    userStore, companionStore, true, () => calls.open++)
+  const select = new Function('userStore', 'companionStore', 'alive', 'openRoleConversation', 'captureMainContext', `${roleSelectionCode}\nreturn selectRole;`)(
+    userStore, companionStore, true, () => calls.open++, () => () => true)
   return { select, reply, calls, userStore, companionStore }
 }
 
@@ -327,10 +339,10 @@ function composerFixture(mobile = true, resolvedTheme = 'dark') {
   const calls = { sends: [], uploads: 0, messages: [], focus: 0 }
   const names = ['content', 'mobileToolsVisible', 'mobileEmojiVisible', 'pickerTheme', 'showComingSoon', 'triggerUpload', 'chooseMobileAction', 'closeMobilePopovers', 'onEmoji', 'handleEnter', 'sendMessage']
   const code = productionCode('src/components/chat/MessageInput.vue', names)
-  const state = new Function('ref', 'computed', 'settings', 'isMobile', 'emit', 'fileUploadRef', 'editorRef', 'nextTick', 'ElMessage', 't', `${code}\nreturn { ${names.join(', ')} };`)(
+  const state = new Function('ref', 'computed', 'settings', 'isMobile', 'emit', 'fileUploadRef', 'editorRef', 'nextTick', 'ElMessage', 't', 'alive', 'draftContext', `${code}\nreturn { ${names.join(', ')} };`)(
     ref, computed, settings, isMobile, (event, payload) => calls.sends.push([event, payload]), { value: { trigger() { calls.uploads++ } } },
     { value: { focus() { calls.focus++ } } }, callback => { callback?.(); return Promise.resolve() },
-    { info(message) { calls.messages.push(message) } }, key => key)
+    { info(message) { calls.messages.push(message) } }, key => key, true, () => () => true)
   state.content.value = 'keep draft'
   return { ...state, calls, isMobile, settings }
 }
@@ -416,7 +428,7 @@ test('leaving the phone pane or changing layout closes compact popovers without 
   assert.equal(state.mobileToolsVisible.value, false)
   assert.equal(state.mobileEmojiVisible.value, false)
   assert.equal(state.content.value, 'keep draft')
-  assert.match(readSource('src/components/chat/MessageInput.vue'), /watch\(\[isMobile, paneVisible\], closeMobilePopovers\)/)
+  assert.match(readSource('src/components/chat/MessageInput.vue'), /watch\(\[isMobile, paneVisible, navigationGeneration\], closeMobilePopovers, \{ flush: 'sync' \}\)/)
 })
 
 const editedVueFiles = [

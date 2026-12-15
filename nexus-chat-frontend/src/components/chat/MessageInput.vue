@@ -99,6 +99,9 @@ import { ref, computed, inject, watch, nextTick, onMounted, onBeforeUnmount } fr
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
+import { useChatStore } from '@/stores/chat'
+import { useUserStore } from '@/stores/user'
+import { sameAccountSession } from '@/router/navigation'
 import FileUpload from '@/components/common/FileUpload.vue'
 import EmojiPicker from 'vue3-emoji-picker'
 import 'vue3-emoji-picker/css'
@@ -107,13 +110,27 @@ const { t } = useI18n()
 const showComingSoon = () => ElMessage.info(t('common.comingSoon'))
 
 const emit = defineEmits(['send', 'cancelReply'])
-defineProps({
+const props = defineProps({
+  chatId: { type: [Number, String], default: null },
   replyTo: {
     type: Object,
     default: null
   }
 })
 const content = ref('')
+const chatStore = useChatStore(), userStore = useUserStore(), navigationGeneration = inject('navigationGeneration', ref(0)), displayTarget = inject('displayTarget', null)
+let alive = true, restoringDraft = false, draftAccount = userStore.captureSession()
+const draftContext = () => {
+  const account = userStore.captureSession(), generation = navigationGeneration.value, id = props.chatId
+  return () => alive && generation === navigationGeneration.value && id === props.chatId &&
+    (displayTarget == null || displayTarget.value?.kind === 'chat' && String(displayTarget.value.id) === String(id) &&
+      displayTarget.value.generation === generation && sameAccountSession(displayTarget.value.account, userStore.captureSession())) && sameAccountSession(account, userStore.captureSession())
+}
+watch(() => [props.chatId, userStore.currentUser?.id, userStore.currentUser, userStore.token], () => {
+  draftAccount = userStore.captureSession(); restoringDraft = true
+  try { if (props.chatId != null) content.value = chatStore.getInputDraft(props.chatId) } finally { restoringDraft = false }
+}, { immediate: true, flush: 'sync' })
+watch(content, value => { if (alive && !restoringDraft) chatStore.saveInputDraft(props.chatId, value, draftAccount) }, { flush: 'sync' })
 const fileUploadRef = ref(null)
 const editorRef = ref(null)
 const mobileMoreRef = ref(null)
@@ -126,11 +143,13 @@ const isMobile = inject('isMobile', fallbackMobile)
 const paneVisible = inject('mobileMiddleVisible', ref(true))
 const updatePhoneFallback = () => { fallbackMobile.value = readPhoneViewport() }
 onMounted(() => { if (typeof window !== 'undefined') window.addEventListener?.('resize', updatePhoneFallback) })
-onBeforeUnmount(() => { if (typeof window !== 'undefined') window.removeEventListener?.('resize', updatePhoneFallback) })
+onBeforeUnmount(() => { chatStore.saveInputDraft(props.chatId, content.value, draftAccount); alive = false; if (typeof window !== 'undefined') window.removeEventListener?.('resize', updatePhoneFallback) })
 const closeMobilePopovers = () => { mobileToolsVisible.value = false; mobileEmojiVisible.value = false }
-watch([isMobile, paneVisible], closeMobilePopovers)
+watch([isMobile, paneVisible, navigationGeneration], closeMobilePopovers, { flush: 'sync' })
 watch(mobileEmojiVisible, async shown => {
+  const current = draftContext()
   await nextTick()
+  if (!current()) return
   if (shown) emojiPanelRef.value?.focus()
   else if (isMobile.value && paneVisible.value) mobileMoreRef.value?.$el?.focus()
 })
@@ -144,8 +163,9 @@ const chooseMobileAction = action => {
 const settings = useSettingsStore()
 const pickerTheme = computed(() => settings.resolvedTheme)
 const onEmoji = (e) => {
+  if (!draftContext()()) return
   content.value += e.i
-  if (isMobile.value) { mobileEmojiVisible.value = false; nextTick(() => editorRef.value?.focus()) }
+  if (isMobile.value) { const current = draftContext(); mobileEmojiVisible.value = false; nextTick(() => { if (current()) editorRef.value?.focus() }) }
 }
 
 const handleEnter = (e) => {
@@ -156,14 +176,17 @@ const handleEnter = (e) => {
 }
 
 const sendMessage = () => {
-  if (!content.value.trim()) return
+  if (!alive || !draftContext()() || !content.value.trim()) return
   emit('send', content.value)
   content.value = ''
 }
 
 const prefill = (text) => {
+  const current = draftContext()
+  if (!current()) return false
   content.value = typeof text === 'string' ? text : ''
-  nextTick(() => editorRef.value?.focus())
+  nextTick(() => { if (current()) editorRef.value?.focus() })
+  return true
 }
 
 defineExpose({ prefill })
@@ -173,6 +196,7 @@ const triggerUpload = () => {
 }
 
 const handleUploadComplete = (fileData) => {
+  if (!draftContext()()) return
   // Determine message type based on mime type
   let type = 'FILE'
   if (fileData.type?.startsWith('image/')) {
