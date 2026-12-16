@@ -444,7 +444,8 @@ class AgentWorkbenchGatewayTest {
             var scopeResources = mock(com.nexus.chat.service.agent.scope.AgentScopeResources.class);
             var scopeService = (com.nexus.chat.service.agent.scope.AgentScopeService) ReflectionTestUtils.getField(controller, "scopeService");
             ReflectionTestUtils.setField(controller, "scopeResources", scopeResources);
-            var emptySel = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(List.of(), null);
+            var emptySel = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(List.of(),
+                    com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded());
             when(scopeResources.selectionForChat(7L, null)).thenReturn(emptySel);
             when(scopeService.checkedSelection(7L, emptySel)).thenReturn(emptySel);
             var binding = new com.nexus.chat.service.agent.scope.ScopeDtos.Binding(1L, 1L, emptySel);

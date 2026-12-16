@@ -29,8 +29,8 @@ from app.schemas import Actor, InputPayload, InvokeRequest, Options, Session  # 
 
 
 class _FakeToolExecutor:
-    def __init__(self, *_args, **_kwargs):
-        pass
+    def __init__(self, *_args, scope=None, **_kwargs):
+        self._scope = scope
 
     async def __aenter__(self):
         return self
@@ -39,7 +39,23 @@ class _FakeToolExecutor:
         return False
 
     async def schemas(self):
-        return []
+        chat_ids = list(self._scope.chatIds) if self._scope and self._scope.chatIds else []
+        if not chat_ids:
+            return []
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_recent_messages",
+                    "description": "Fetch recent messages",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"chat_id": {"type": "integer", "enum": chat_ids}},
+                        "required": ["chat_id"],
+                    },
+                },
+            }
+        ]
 
     async def execute(self, tool_name: str, args: dict, *, call_id=None):
         return {
