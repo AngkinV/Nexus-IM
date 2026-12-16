@@ -1,0 +1,59 @@
+/* Scoped light-mode chat reference palette (stitch_(4)).
+   Applied only on chat stage ancestors (.nx-chat-reference) so MessageList,
+   MessageInput, and future AgentChatView inherit without mutating global root tokens or dark mode. */
+[data-theme="light"] .nx-chat-reference {
+  --nx-chat-canvas: #faf8ff;
+  --nx-chat-header-bg: rgba(255, 255, 255, 0.8);
+  --nx-chat-pinned-bg: rgba(255, 255, 255, 0.7);
+  --nx-chat-border: #eeedf6;
+  --nx-chat-hover: #f4f2fc;
+
+  --nx-chat-bubble-out-bg: #EEF0FF;
+  --nx-chat-bubble-out-border: #E0E4FA;
+  --nx-chat-bubble-out-text: #1E2028;
+
+  --nx-chat-bubble-in-bg: #F5F6FA;
+  --nx-chat-bubble-in-border: #E5E7EB;
+  --nx-chat-code-bg: #F7F8FC;
+  --nx-chat-bubble-in-text: #1E2028;
+
+  --nx-chat-pill-bg: #ffffff;
+  --nx-chat-pill-border: #eeedf6;
+
+  --nx-chat-input-bg: #ffffff;
+  --nx-chat-input-border: #eeedf6;
+  --nx-chat-input-shadow: 0 4px 20px rgba(28, 28, 33, 0.06);
+  --nx-chat-input-text: #1c1c21;
+  --nx-chat-send-bg: #1c1c21;
+  --nx-chat-send-hover: #000000;
+  --nx-chat-send-text: #ffffff;
+
+  /* Reference chat action accent only — never promoted globally. */
+  --nx-chat-accent: #434CE6;
+  --nx-chat-accent-soft: #E0E4FA;
+
+  /* Local semantic overrides inherited only inside .nx-chat-reference. */
+  --nx-bg-chat: var(--nx-chat-canvas);
+  --nx-surface: var(--nx-chat-pill-bg);
+  --nx-surface-header: var(--nx-chat-header-bg);
+  --nx-surface-hover: var(--nx-chat-hover);
+  --nx-border: var(--nx-chat-border);
+  --nx-border-subtle: var(--nx-chat-border);
+  --nx-border-hover: var(--nx-chat-bubble-out-border);
+  --nx-text-primary: var(--nx-chat-bubble-in-text);
+  --nx-text-strong: var(--nx-chat-input-text);
+
+  --tg-message-out: var(--nx-chat-bubble-out-bg);
+  --tg-message-out-text: var(--nx-chat-bubble-out-text);
+  --tg-message-in: var(--nx-chat-bubble-in-bg);
+  --tg-message-in-text: var(--nx-chat-bubble-in-text);
+
+  --field-bg: var(--nx-chat-input-bg);
+  --field-ring: var(--nx-chat-input-border);
+  --field-ring-hover: var(--nx-chat-bubble-out-border);
+  --field-ring-focus: var(--nx-chat-accent);
+  --field-text: var(--nx-chat-input-text);
+  --field-caret: var(--nx-chat-input-text);
+  --field-btn-bg: var(--nx-chat-hover);
+  --field-btn-bg-hover: var(--nx-chat-accent-soft);
+}

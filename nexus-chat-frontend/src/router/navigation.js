@@ -13,32 +13,65 @@ export function createNavigationIntent() {
   return { capture: () => ++version, current: request => request === version, invalidate: () => { version += 1 } }
 }
 
+const sessionKey = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value) ? value : null
+const selectionFields = ['chatId', 'sessionId', 'contactId', 'groupId', 'roleId']
+const returnFields = ['returnView', 'returnChat', 'returnSessionId', 'returnContactId', 'returnGroupId']
+
+/** A module is not a content selection. Only a compatible, scalar target may open its canvas. */
 export function readMainState(query = {}) {
-  const view = scalar(query.view)
-  const previous = scalar(query.returnView)
+  const requested = scalar(query.view), previous = scalar(query.returnView)
+  const view = VIEWS.has(requested) ? requested : 'chats'
+  const contactId = view === 'contacts' ? selectionId(query.contactId) : null
+  const groupId = view === 'groups' ? selectionId(query.groupId) : null
+  const chatId = view === 'chats' ? selectionId(query.chatId) : view === 'ai' && query.chatId === 'ai-assistant' ? 'ai-assistant' : null
+  const sessionId = view === 'ai' ? sessionKey(query.sessionId) : null
+  const roleId = view === 'companion' ? selectionId(query.roleId) : null
+  const target = sessionId ? { kind: 'agent', sessionId } : chatId === 'ai-assistant' ? { kind: 'agent', sessionId: null }
+    : chatId ? { kind: 'chat', id: chatId } : contactId ? { kind: 'contact', id: contactId }
+      : groupId ? { kind: 'group', id: groupId } : roleId ? { kind: 'role', id: roleId } : null
   return {
-    view: VIEWS.has(view) ? view : 'chats',
+    view, target, chatId, sessionId, contactId, groupId, roleId,
     returnView: VIEWS.has(previous) && previous !== 'companion' ? previous : null,
-    returnChat: scalar(query.returnChat),
-    contactId: selectionId(query.contactId),
-    groupId: selectionId(query.groupId)
+    returnChat: scalar(query.returnChat), returnSessionId: sessionKey(query.returnSessionId),
+    returnContactId: selectionId(query.returnContactId), returnGroupId: selectionId(query.returnGroupId)
   }
 }
 
-export function mainLocation(view = 'chats', query = {}, origin = {}) {
+/** Bare by default, even on same-item reselection. Explicit callers supply the fourth argument. */
+export function mainLocation(view = 'chats', query = {}, origin = {}, target = null) {
   const next = { ...query, view: VIEWS.has(view) ? view : 'chats' }
+  for (const key of selectionFields) delete next[key]
+  const hasTarget = target != null && typeof target === 'object' && !Array.isArray(target)
+  if (next.view === 'ai' && hasTarget && target.kind === 'agent') {
+    const sid = sessionKey(target.sessionId)
+    if (sid) next.sessionId = sid
+    else if (target.sessionId == null) next.chatId = 'ai-assistant'
+  } else {
+    const key = { chats: 'chatId', contacts: 'contactId', groups: 'groupId', companion: 'roleId' }[next.view]
+    const kind = { chats: 'chat', contacts: 'contact', groups: 'group', companion: 'role' }[next.view]
+    const id = hasTarget && kind && target.kind === kind ? selectionId(target.id) : null
+    if (key && id) next[key] = String(id)
+  }
   if (next.view === 'companion') {
     const previous = origin.view ?? scalar(query.returnView)
     if (VIEWS.has(previous) && previous !== 'companion') next.returnView = previous
     else delete next.returnView
-    const chat = origin.chatId ?? scalar(query.returnChat)
-    if (chat != null && String(chat)) next.returnChat = String(chat)
-    else delete next.returnChat
-  } else {
-    delete next.returnView
-    delete next.returnChat
-  }
+    for (const [key, value] of Object.entries({
+      returnChat: origin.chatId ?? scalar(query.returnChat),
+      returnSessionId: origin.sessionId ?? sessionKey(query.returnSessionId),
+      returnContactId: origin.contactId ?? selectionId(query.returnContactId),
+      returnGroupId: origin.groupId ?? selectionId(query.returnGroupId)
+    })) {
+      if (value != null && String(value)) next[key] = String(value)
+      else delete next[key]
+    }
+  } else for (const key of returnFields) delete next[key]
   return { name: 'Main', query: next }
+}
+
+export function sameAccountSession(left, right) {
+  return Boolean(left && right && left.revision === right.revision && left.owner === right.owner && left.token === right.token &&
+    left.storedToken === right.storedToken && left.storedUser === right.storedUser)
 }
 
 export function safeAppPath(router, value, { allowSetup = false } = {}) {
@@ -107,7 +140,7 @@ export function installNavigation(router, { authenticated = () =>
       }
     }
     if (!target) {
-      const fallback = mainLocation(mainView || 'chats', fallbackQuery)
+      const fallback = mainLocation(mainView || 'chats', fallbackQuery, {}, readMainState(fallbackQuery).target)
       if (router.resolve(fallback).fullPath !== from) await router.replace(fallback)
       return true
     }

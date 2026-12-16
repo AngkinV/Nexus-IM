@@ -7,7 +7,7 @@
           <svg class="wb-hdr-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatHdrGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatHdrGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
           <h2 class="wb-hdr-name" :title="sessionTitle">{{ sessionTitle }}</h2>
           <span class="wb-hdr-slash" aria-hidden="true">/</span>
-          <button type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="`${scopeLabel} · ${g('agentScope.about')}`" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
+          <button ref="scopeTrigger" type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="`${scopeLabel} · ${g('agentScope.about')}`" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
             <span class="wb-scope-tag is-hash" aria-hidden="true">#</span>
             <span class="wb-scope-tag is-at" aria-hidden="true">@</span>
             <span class="wb-scope-text">{{ scopeLabel }}</span>
@@ -38,24 +38,16 @@
           </el-dropdown>
         </div>
       </template>
-      <template v-else>
-        <div class="breadcrumb">
-          <button type="button" class="icon-btn" :aria-label="isMobile ? g('common.back') : t('sessions')" :title="isMobile ? g('common.back') : t('sessions')" @click="toggleList"><span class="material-symbols-outlined" aria-hidden="true">{{ isMobile ? 'arrow_back' : 'side_navigation' }}</span></button>
-          <span class="root-name">{{ g('leftPanel.ai') }} /</span><h2 :title="sessionTitle">{{ sessionTitle }}</h2>
-          <span class="state-pill" role="status"><i :class="{ active: currentState === 'running' }"></i>{{ stateLabel }}</span>
-        </div>
-        <div class="header-actions"><ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
-        <button type="button" class="output-count" :disabled="!files.length" :title="`${t('outputs')} · ⌘E`" :aria-label="t('outputs')" @click="openLatest"><span class="material-symbols-outlined" aria-hidden="true">folder_zip</span>{{ files.length }}</button>
-        <button type="button" class="icon-btn" :disabled="agent.streaming || agent.switching || refreshing || !agent.sessionId" :title="t('reload')" :aria-label="t('reload')" @click="refresh"><span class="material-symbols-outlined" aria-hidden="true">refresh</span></button>
-        <button type="button" class="icon-btn" :title="t('tune')" :aria-label="t('tune')" @click="startTuning"><span class="material-symbols-outlined" aria-hidden="true">tune</span></button>
-        <el-dropdown trigger="click" @command="more"><button type="button" class="icon-btn" :title="t('more')" :aria-label="t('more')"><span class="material-symbols-outlined" aria-hidden="true">more_vert</span></button><template #dropdown><el-dropdown-menu>
-          <el-dropdown-item command="fullscreen" :disabled="!fullscreenSupported">{{ t('fullscreen') }}</el-dropdown-item><el-dropdown-item command="export" :disabled="!agent.hasMessages">{{ g('agent.export') }}</el-dropdown-item><el-dropdown-item command="providers">{{ g('agent.providers.manage') }}</el-dropdown-item><el-dropdown-item command="knowledge">{{ g('agent.knowledge.manage') }}</el-dropdown-item><el-dropdown-item command="memory" :disabled="!agent.sessionId">{{t('memories')}}</el-dropdown-item><el-dropdown-item command="clear" divided :disabled="agent.streaming || !agent.hasMessages">{{ g('agent.clearMemory') }}</el-dropdown-item>
-        </el-dropdown-menu></template></el-dropdown></div>
-      </template>
     </header>
     <div class="board-dock" :class="{ 'wb-board-dock': isWorkbench }"><AgentExecutionBoard ref="executionBoard" :run="lastReply" :model-label="modelLabel" :compact="isWorkbench" :trigger-element="boardTrigger" @preview="openArtifact" /></div>
     <div ref="feed" class="feed" @scroll.passive="checkScroll"><div class="reading-column">
-      <section v-if="!agent.hasMessages" class="welcome"><h3>{{ g('agent.welcomeTitle') }}</h3><p>{{ g('agent.welcomeBody') }}</p><div class="suggestions"><button v-for="item in examples" :key="item" type="button" @click="composer?.prefill(g(`agent.examples.${item}`))">{{ g(`agent.examples.${item}`) }} <span aria-hidden="true">↗</span></button></div></section>
+      <div v-if="(agent.switching || refreshing) && !agent.hasMessages" class="feed-loading">
+        <ParticleSphereLoader size="md" :visible="agent.switching || refreshing" :active="agent.switching || refreshing" :aria-label="g('common.loading')" />
+      </div>
+      <section v-else-if="!agent.hasMessages" class="welcome"><h3>{{ g('agent.welcomeTitle') }}</h3><p>{{ g('agent.welcomeBody') }}</p><div class="suggestions"><button v-for="item in examples" :key="item" type="button" @click="composer?.prefill(g(`agent.examples.${item}`))">{{ g(`agent.examples.${item}`) }} <span aria-hidden="true">↗</span></button></div></section>
+      <div v-if="(agent.switching || refreshing) && agent.hasMessages" class="feed-refreshing">
+        <ParticleSphereLoader size="sm" :visible="agent.switching || refreshing" :active="agent.switching || refreshing" :aria-label="g('common.loading')" />
+      </div>
       <template v-for="msg in agent.messages" :key="msg.id">
       <div v-if="dateMarkers.has(msg.id)" class="date-divider" role="separator" :aria-label="dateMarkers.get(msg.id)"><span aria-hidden="true">{{ dateMarkers.get(msg.id) }}</span></div>
       <article :ref="el => rememberMessage(msg.id, el)" :class="msg.role === 'user' ? 'user-message' : 'assistant-message'">
@@ -63,16 +55,15 @@
           <div class="user-copy">
             <p>{{ msg.content }}</p>
             <small v-if="isWorkbench && msg.createdAt">{{ time(msg.createdAt) }}</small>
-            <small v-else-if="!isWorkbench">{{ time(msg.createdAt) }}<span v-if="msg.createdAt"> · </span>{{ user.currentUser?.nickname || g('agent.you') }}</small>
           </div>
-          <span v-if="!isWorkbench" class="avatar"><img v-if="user.currentUser?.avatar" :src="user.currentUser.avatar" alt="" /><span v-else aria-hidden="true" class="material-symbols-outlined">person</span></span>
         </template>
         <template v-else>
           <svg v-if="isWorkbench" class="wb-msg-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatMsgGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatMsgGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
-          <span v-else class="avatar ai" aria-hidden="true"><span class="material-symbols-outlined">smart_toy</span></span>
           <div class="reply">
+            <div v-if="isLivePendingReply(msg)" class="live-pending-loader">
+              <ParticleSphereLoader size="sm" :visible="isLivePendingReply(msg)" :active="isLivePendingReply(msg)" :aria-label="g('common.loading')" />
+            </div>
             <div class="answer-card">
-              <AgentTrace v-if="!isWorkbench && msg.scopeState !== 'unavailable' && (msg.trace?.length || msg.status === 'streaming')" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
               <p v-if="msg.scopeState !== 'unavailable' && msg.status === 'streaming' && !msg.content" class="reply-waiting" role="status">{{ t('waitingContent') }}</p>
               <AgentMarkdown v-if="msg.content" :content="msg.content" :sources="msg.sources || []" @source="s => openSources(msg, s)" />
               <AgentTrace v-if="isWorkbench && msg.scopeState !== 'unavailable' && hasWorkbenchTrace(msg)" workbench :default-expanded="msg.id === lastReply?.id" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
@@ -91,7 +82,6 @@
     <div v-if="showRunStatus" class="run-status" role="status">
       <button type="button" :title="t('locateRun')" @click="locateRun">
         <svg v-if="isWorkbench" class="wb-run-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatRunGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatRunGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
-        <span v-else class="material-symbols-outlined" aria-hidden="true">smart_toy</span>
         <span class="wb-run-label">{{ stateLabel }}</span>
         <span class="wb-run-arrow" aria-hidden="true">›</span>
       </button>
@@ -107,7 +97,7 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
@@ -117,6 +107,10 @@ import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useSettingsStore } from '@/stores/settings'
+import { agentOwnerId } from '@/services/agentApi'
+import { executeWorkbenchHandoff, isLivePendingAgentReply } from '@/components/chat/chatAi.mjs'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
+import { sameAccountSession, hasBlockingOverlay } from '@/router/navigation'
 import AgentComposer from './AgentComposer.vue'
 import AgentTrace from './AgentTrace.vue'
 import AgentExecutionBoard from './AgentExecutionBoard.vue'
@@ -137,7 +131,20 @@ const { t } = useI18n({ useScope:'local', messages: {
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
-const isWorkbench = computed(() => activeView.value === 'ai')
+// This component has one presentation; navigation eligibility belongs to Main/Middle.
+const isWorkbench = computed(() => true)
+const navigationGeneration = inject('navigationGeneration', ref(0)), displayTarget = inject('displayTarget', null)
+let alive = true, viewEpoch = 0, confirmationPending = null
+function viewContext() {
+  const epoch = viewEpoch, navigation = navigationGeneration.value, sid = agent.sessionId, account = user.captureSession(), target = displayTarget?.value
+  return () => {
+    const shown = displayTarget?.value
+    const sameTarget = displayTarget == null || shown?.kind === 'agent' && shown.generation === navigation &&
+      (target === shown || !sid && target?.sessionId == null && shown.sessionId === (agent.sessionId || null)) && sameAccountSession(shown.account, user.captureSession())
+    return alive && epoch === viewEpoch && navigation === navigationGeneration.value && activeView.value === 'ai' &&
+      (!sid || sid === agent.sessionId) && sameTarget && sameAccountSession(account, user.captureSession())
+  }
+}
 // Show workbench trace card for live runs, non-trivial stages/tools/reasoning,
 // metadata carrying real scope/task/agent/usage/evidence, or non-done outcomes;
 // hide only plain completed turns whose trace holds bare meta/delta/done frames.
@@ -147,7 +154,7 @@ function hasWorkbenchTrace(msg) {
   if (msg.status && msg.status !== 'done' && msg.status !== 'succeeded') return true
   return Boolean(msg.trace?.some(s => (s.kind !== 'meta' && s.kind !== 'delta' && s.kind !== 'done') || (s.kind === 'meta' && (s.scope || s.task || s.agentId))))
 }
-const shell = ref(null), composer = ref(null), headerModel = ref(null), boardTrigger = ref(null), executionBoard = ref(null), feed = ref(null), follow = ref(true)
+const shell = ref(null), composer = ref(null), scopeTrigger = ref(null), headerModel = ref(null), boardTrigger = ref(null), executionBoard = ref(null), feed = ref(null), follow = ref(true)
 const messageElements = new Map()
 function rememberMessage(id, element) { if (element) messageElements.set(id, element); else messageElements.delete(id) }
 function locateRun() { messageElements.get(lastReply.value?.id)?.scrollIntoView({ block: 'end', behavior: 'auto' }) }
@@ -155,7 +162,14 @@ const memoryOpen = ref(false)
 const drawerOpen = ref(false), sourceOpen = ref(false), kbOpen = ref(false), providersOpen = ref(false), tuneOpen = ref(false), refreshing = ref(false)
 const sourceItems = ref([]), selectedFile = ref(null), fileRun = ref(null)
 const examples = ['summarize','weeklyReport','quickReply']
-const options = reactive({ temperature:0.2, maxOutputTokens:null, maxIterations:6 }), tuning = reactive({ ...options })
+const defaultOptions = { temperature:0.2, maxOutputTokens:null, maxIterations:6 }
+const options = reactive({ ...defaultOptions, ...agent.getComposerState?.(agent.sessionId)?.options }), tuning = reactive({ ...options })
+let restoringOptions = false
+watch(() => ({ ...options }), value => {
+  if (restoringOptions || !viewContext()()) return
+  const state = agent.getComposerState?.(agent.sessionId) || {}
+  agent.saveComposerState?.(agent.sessionId, { ...state, options: value }, user.captureSession())
+}, { flush: 'sync' })
 const lastReply = computed(() => agent.messages.findLast(m => m.role === 'assistant') || null)
 const files = computed(() => agent.messages.flatMap(m => m.artifacts || []))
 const activeChannel = computed(() => providers.chatProviders.find(x => x.id === agent.activeProviderId) || providers.defaultProvider || null)
@@ -165,6 +179,11 @@ const scopeLabel = computed(() => { const n = workspace.scopeSelection.targets.l
 const sessionTitle = computed(() => agent.activeSession?.title || g('agent.title'))
 const stateOfRun = run => buildRunPresentation(run.trace || [], { runId: run.runId, status: run.status, live: agent.streaming && run.status === 'streaming' }).summary.state
 const currentState = computed(() => { const run = lastReply.value; return run ? stateOfRun(run) : agent.streaming ? 'unknown' : 'idle' })
+const isLivePendingReply = msg => isLivePendingAgentReply(msg, {
+  lastReplyId: lastReply.value?.id,
+  streaming: agent.streaming,
+  runState: stateOfRun(msg)
+})
 const stateLabel = computed(() => t('state.' + currentState.value))
 const showRunStatus = computed(() => Boolean(lastReply.value && lastReply.value.scopeState !== 'unavailable' && (agent.streaming || ['queued','running','waiting_tool','waiting_approval','stop_requested'].includes(currentState.value))))
 // f387 elapsedMs can include the client's measured fallback; the new status bar
@@ -202,23 +221,39 @@ function saveTuning() { Object.assign(options,tuning); tuneOpen.value = false }
 function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => p.id === id)) agent.setActiveProviderId(id) }
 // Only opening methods are public. Dialog state stays in this view; scope/files/MCP stay in Composer.
 function openWorkbenchAction(action) {
-  if (!isWorkbench.value || !user.isLoggedIn) return false
+  if (!viewContext()() || !user.isLoggedIn) return false
   if (action === 'providers') providersOpen.value = true
   else if (action === 'knowledge') kbOpen.value = true
   else if (action === 'memory') { if (!agent.sessionId) return false; memoryOpen.value = true }
   else if (action === 'tune') startTuning()
-  else if (action === 'scope') return composer.value?.openScope() ?? false
+  else if (action === 'scope') return composer.value?.openScope(scopeTrigger.value) ?? false
   else if (action === 'workspace' || action === 'files' || action === 'tasks') { if (!composer.value || agent.switching) return false; composer.value.openWorkspace() }
   else if (action === 'mcp') return composer.value?.openMcp() ?? false
   else if (action === 'artifacts') { if (!files.value.length) return false; openLatest() }
   else return false
   return true
 }
-defineExpose({ openWorkbenchAction })
-async function refresh() { refreshing.value = true; try { await Promise.all([agent.refreshActiveSession(), workspace.load(agent.sessionId)]) } catch(e) { fail(e) } finally { refreshing.value = false } }
-async function copyAnswer(msg) { try { await navigator.clipboard.writeText(msg.content); ElMessage.success(g('agent.copied')) } catch(e) { fail(e) } }
-async function retry(msg) { try { await agent.retryMessage(msg.id) } catch(e) { fail(e) } }
-async function resume(msg) { try { await agent.resumeMessage(msg.id) } catch(e) { fail(e) } }
+async function refresh() {
+  const current = viewContext(), sid = agent.sessionId
+  if (!current() || refreshing.value || !sid) return
+  refreshing.value = true
+  try { await Promise.all([agent.refreshActiveSession(), workspace.load(sid)]); if (!current()) return }
+  catch(e) { if (current()) fail(e) }
+  finally { if (current()) refreshing.value = false }
+}
+async function copyAnswer(msg) { const current = viewContext(); if (!current()) return; try { await navigator.clipboard.writeText(msg.content); if (current()) ElMessage.success(g('agent.copied')) } catch(e) { if (current()) fail(e) } }
+async function confirmOwned(...args) {
+  const current = viewContext()
+  if (!current() || confirmationPending) throw 'close'
+  const confirmation = {}; confirmationPending = confirmation
+  try {
+    const result = await ElMessageBox.confirm(args[0], args[1], { ...args[2], customClass: 'wb-overlay wb-confirm-dialog' })
+    if (!current()) throw 'close'
+    return result
+  } finally { if (confirmationPending === confirmation) confirmationPending = null }
+}
+async function retry(msg) { const current = viewContext(); if (!current()) return; try { await agent.retryMessage(msg.id, { current, confirm: confirmOwned }); if (!current()) return } catch(e) { if (current()) fail(e) } }
+async function resume(msg) { const current = viewContext(); if (!current()) return; try { await agent.resumeMessage(msg.id, { current, confirm: confirmOwned }); if (!current()) return } catch(e) { if (current()) fail(e) } }
 function openSources(msg, selected) { const list = msg.sources || []; sourceItems.value = selected ? list.filter(s => s.id === selected.id) : list; sourceOpen.value = true }
 function openArtifact(artifact) {
   if (!artifact) return
@@ -228,10 +263,12 @@ function openArtifact(artifact) {
 }
 function openLatest() { openArtifact(files.value.at(-1)) }
 function shortcut(e) {
-  if (e.defaultPrevented || activeView.value !== 'ai' || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'e' || e.altKey || !files.value.length || drawerOpen.value || sourceOpen.value || kbOpen.value || providersOpen.value || tuneOpen.value || memoryOpen.value) return
+  if (!viewContext()() || e.defaultPrevented || hasBlockingOverlay() || activeView.value !== 'ai' || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'e' || e.altKey || !files.value.length || drawerOpen.value || sourceOpen.value || kbOpen.value || providersOpen.value || tuneOpen.value || memoryOpen.value) return
   e.preventDefault(); openLatest()
 }
 async function more(cmd) {
+  const current = viewContext()
+  if (!current()) return
   try {
     if (cmd === 'artifacts' && files.value.length) openLatest()
     if (cmd === 'board') executionBoard.value?.toggle()
@@ -242,44 +279,93 @@ async function more(cmd) {
     if (cmd === 'memory') memoryOpen.value = true
     if (cmd === 'fullscreen') { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen() }
     if (cmd === 'clear') {
-      const sid = agent.sessionId, account = user.captureSession(), view = activeView.value
-      try { await ElMessageBox.confirm(g('agent.clearConfirm'),g('agent.clearMemory'), { customClass: isWorkbench.value ? 'wb-overlay wb-confirm-dialog' : '' }) } catch { return }
-      const current = user.captureSession()
-      if (agent.sessionId !== sid || activeView.value !== view || current.revision !== account.revision || current.owner !== account.owner || current.token !== account.token || current.storedToken !== account.storedToken || current.storedUser !== account.storedUser) return // late confirmation cannot clear another account, view, or session
-      await agent.clearConversation(); await workspace.load(agent.sessionId); ElMessage.success(g('agent.cleared'))
+      const sid = agent.sessionId
+      if (!sid || agent.streaming || agent.switching || confirmationPending) return
+      const confirmation = {}; confirmationPending = confirmation
+      try { await ElMessageBox.confirm(g('agent.clearConfirm'),g('agent.clearMemory'), { customClass: 'wb-overlay wb-confirm-dialog' }) } catch { return }
+      finally { if (confirmationPending === confirmation) confirmationPending = null }
+      if (!current() || agent.streaming || agent.switching) return
+      await agent.clearConversation(current)
+      if (!current()) return
+      await workspace.load(sid)
+      if (current()) ElMessage.success(g('agent.cleared'))
     }
     if (cmd === 'export') {
       const text = agent.messages.map(m => `## ${m.role === 'user' ? g('agent.you') : g('agent.title')}\n\n${m.content}`).join('\n\n')
       const url = URL.createObjectURL(new Blob([`# ${sessionTitle.value}\n\n${text}\n`], {type:'text/markdown;charset=utf-8'}))
       const link = document.createElement('a'); link.href = url; link.download = `${sessionTitle.value.replace(/[\\/:*?"<>|]/g, '_')}.md`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
     }
-  } catch(e) { fail(e) }
+  } catch(e) { if (current()) fail(e) }
 }
 function closeOwnedPanels() {
+  if (confirmationPending) { confirmationPending = null; ElMessageBox.close?.() }
   memoryOpen.value = drawerOpen.value = sourceOpen.value = kbOpen.value = providersOpen.value = tuneOpen.value = false
   selectedFile.value = fileRun.value = null; sourceItems.value = []; headerModel.value?.close?.(); composer.value?.closePanels(); executionBoard.value?.close()
 }
-watch(activeView, (view, previous) => { if (previous === 'ai' && view !== 'ai') closeOwnedPanels() })
-watch(() => [user.currentUser?.id, user.token], closeOwnedPanels, { flush: 'sync' })
+watch(() => [navigationGeneration.value, activeView.value, user.currentUser?.id, user.currentUser, user.token], () => {
+  ++viewEpoch; closeOwnedPanels(); refreshing.value = false
+}, { flush: 'sync' })
+watch(() => [user.currentUser?.id, user.currentUser, user.token], () => {
+  restoringOptions = true
+  try { Object.assign(options, defaultOptions); Object.assign(tuning, defaultOptions) } finally { restoringOptions = false }
+}, { flush: 'sync' })
 function checkScroll() { const el = feed.value; if (el) follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
 function bottom() { const el = feed.value; if (el) el.scrollTo({ top:el.scrollHeight, behavior:'auto' }) }
-watch(() => agent.sessionId, sid => {
-  memoryOpen.value = false; drawerOpen.value = sourceOpen.value = false; selectedFile.value = fileRun.value = null; sourceItems.value = []; follow.value = true; messageElements.clear(); executionBoard.value?.close()
-  workspace.load(sid).catch(fail) // uploads and tasks belong to the session now shown
-})
-watch(() => agent.messages.length, async () => { await nextTick(); if (agent.hasMessages) bottom() })
-watch(() => { const m = lastReply.value; return [m?.content?.length,m?.trace?.length,m?.trace?.at(-1)?.text?.length] }, async () => { if (follow.value) { await nextTick(); bottom() } })
-onMounted(async () => {
+watch(() => agent.sessionId, (sid, previous) => {
+  if (previous) { ++viewEpoch; closeOwnedPanels() }
+  follow.value = true; messageElements.clear()
+  restoringOptions = true
+  try { Object.assign(options, defaultOptions, agent.getComposerState?.(sid)?.options || {}) } finally { restoringOptions = false }
+  const current = viewContext()
+  if (current()) workspace.load(sid).catch(error => { if (current()) fail(error) })
+}, { flush: 'sync' })
+watch(() => agent.messages.length, async () => { const current = viewContext(); await nextTick(); if (current() && agent.hasMessages) bottom() })
+watch(() => { const m = lastReply.value; return [m?.content?.length,m?.trace?.length,m?.trace?.at(-1)?.text?.length] }, async () => { const current = viewContext(); if (follow.value) { await nextTick(); if (current()) bottom() } })
+let mountHydration = Promise.resolve()
+onMounted(() => {
   window.addEventListener('keydown', shortcut)
-  try { await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()]); /* Older pickers also stored embedding credential IDs. Never send those for chat. */ if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null); if (agent.sessionId) await workspace.load(agent.sessionId) } catch(e) { fail(e) }
+  const current = viewContext(), sid = agent.sessionId
+  mountHydration = (async () => {
+    try {
+      await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()])
+      if (!current()) return
+      // Older pickers also stored embedding credential IDs. Never send those for chat.
+      if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null)
+      if (sid) { await workspace.load(sid); if (!current()) return }
+    } catch(e) { if (current()) fail(e) }
+  })()
 })
-onUnmounted(() => { clearInterval(waitTimer); messageElements.clear(); window.removeEventListener('keydown', shortcut) })
+onBeforeUnmount(() => { alive = false; ++viewEpoch; closeOwnedPanels(); clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
+onUnmounted(() => { messageElements.clear() })
+
+function prepareHandoff({ sid, targets, chatType = null, draftText, attachmentId = null, attachmentName = '', taskCount = 0, isCurrent: callerCurrent } = {}) {
+  const current = viewContext(), startOwner = agentOwnerId()
+  const startRevision = user.captureSession().revision
+  return executeWorkbenchHandoff({
+    sid, targets, chatType, draftText, attachmentId, attachmentName, taskCount,
+    waitReady: () => mountHydration,
+    isCurrent: () =>
+      current() && startOwner != null && agentOwnerId() === startOwner &&
+      user.captureSession().revision === startRevision && agent.sessionId === sid &&
+      (typeof callerCurrent !== 'function' || callerCurrent()),
+    workspace,
+    nextTick,
+    prefill: (text, meta) => {
+      if (!current() || !composer.value) return false
+      return composer.value.prefill(text, meta) !== false
+    }
+  })
+}
+defineExpose({ openWorkbenchAction, prepareHandoff })
 </script>
 
 <style scoped>
 .workbench{--wb-base:var(--nx-bg);--wb-panel:var(--nx-surface);--wb-card:var(--nx-surface-deep);--wb-line:var(--nx-border);--wb-mono:'JetBrains Mono',ui-monospace,monospace;display:flex;flex-flow:column;flex:1;min-width:0;height:100%;min-height:0;background:var(--wb-base);color:var(--nx-text-primary);overflow:hidden;font-family:'Geist Sans',system-ui,sans-serif}.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;min-height:44px;border-bottom:1px solid var(--wb-line);padding:3px 14px;background:var(--nx-bg-rail)}.breadcrumb,.header-actions,.state-pill,.model-btn,.output-count,.reply-actions,.reply-files{display:flex;align-items:center;gap:6px}.breadcrumb{min-width:0}.breadcrumb h2,.root-name,.model-text{font:12px/1.5 var(--wb-mono);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.root-name{color:var(--nx-text-muted);flex:none}.state-pill,.output-count,.model-btn,.icon-btn{border-radius:5px}.state-pill,.output-count,.model-btn{font:11px/1.4 var(--wb-mono);background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:3px 6px}.state-pill{white-space:nowrap;font-size:10px;gap:4px}.state-pill i{display:inline-block;background:var(--nx-text-muted);width:5px;height:5px;border-radius:50%}.state-pill i.active{background:var(--nx-primary)}.icon-btn{display:grid;place-items:center;width:28px;height:28px;flex:none;color:var(--nx-text-secondary)}.header-actions{flex:none}.model-text{max-width:150px;font-size:11px}.material-symbols-outlined{font-size:17px}.controls button:hover,.reply-actions button:hover,.suggestions button:hover,.reply-files button:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}.workbench button:focus-visible{outline:2px solid var(--nx-primary);outline-offset:2px}.workbench button:disabled{opacity:.4;cursor:not-allowed}.board-dock{position:relative;z-index:3;flex:none;min-width:0;padding:8px 16px 0}.board-dock>*{max-width:1120px;margin:0 auto}
 .feed{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:thin;scrollbar-color:var(--nx-border-strong) transparent;padding:16px}.reading-column{max-width:1120px;margin:0 auto;display:grid;gap:22px;min-width:0;padding-bottom:4px}.welcome h3{font-size:20px;font-weight:600;color:var(--nx-text-strong)}.welcome p,.source-list p{margin:7px 0;color:var(--nx-text-secondary);font-size:14px;line-height:1.6}.suggestions,.reply-files{display:flex;gap:6px;flex-wrap:wrap}.suggestions{margin-top:10px}.suggestions button,.reply-files button{font-size:12px;background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);border-radius:16px;padding:4px 9px;overflow-wrap:anywhere}.user-message,.assistant-message{display:flex;align-items:flex-start;gap:10px;min-width:0}.user-message{justify-content:flex-end;padding-left:32px}.user-copy{min-width:0;text-align:right;max-width:84%}.user-copy p{text-align:start;background:var(--nx-surface-card);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:10px 14px;border-radius:14px 3px 14px 14px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6}.user-copy small,.reply-actions small,.source-list small{font:10.5px/1.5 var(--wb-mono);color:var(--nx-text-muted)}.avatar{flex:none;display:grid;place-items:center;border:1px solid var(--nx-border);border-radius:50%;width:30px;height:30px;background:var(--nx-surface-hover);color:var(--nx-text-primary);overflow:hidden}.avatar img{width:100%;height:100%;object-fit:cover}.reply{display:grid;gap:9px;flex:1;min-width:0}.answer-card{max-width:768px;background:var(--nx-surface);border:1px solid var(--nx-border);color:var(--nx-text-primary);padding:14px;border-radius:12px}.reply-actions,.reply-files{margin-top:10px}.reply-actions{flex-wrap:wrap;border-top:1px solid var(--nx-border-subtle);padding-top:5px;gap:4px}.reply-actions button,.reply-files button{display:inline-flex;align-items:center;gap:3px}.reply-actions button{font-size:11px;padding:4px;border-radius:4px;color:var(--nx-text-secondary)}.reply-actions small{margin-left:auto}.reply-actions .material-symbols-outlined,.reply-files .material-symbols-outlined{font-size:14px}.diagnostic{font-size:13px;padding:6px 0;overflow-wrap:anywhere}.source-list section{display:grid;gap:4px;padding:10px 0;border-bottom:1px solid var(--nx-border)}.source-list p{white-space:pre-wrap}.source-list a{overflow-wrap:anywhere;text-decoration:underline;color:var(--nx-text-strong)}.params{display:grid;gap:12px}.params label{display:grid;gap:4px}.params input{height:36px;padding:0 14px;border-radius:var(--field-radius);background:var(--field-bg);box-shadow:0 0 0 1px var(--field-ring) inset;color:var(--field-text);caret-color:var(--field-caret);font-size:13.5px;transition:box-shadow var(--field-ease)}.params input:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}.params input:focus{box-shadow:0 0 0 1px var(--field-ring-focus) inset}.params .action-primary{height:36px;padding:0 16px;border-radius:999px}.action-primary{background:var(--nx-primary);color:var(--nx-on-primary-strong);padding:7px 11px;border-radius:5px}.reading-column>*{min-width:0}@media(max-width:1120px){.root-name{display:none}.model-text{max-width:105px}}@media(max-width:850px){.state-pill{display:none}.model-text{max-width:80px}.controls{padding-inline:7px}.header-actions{gap:3px}}@media(max-width:650px){.model-text,.root-name{display:none}.board-dock{padding:6px 10px 0}.feed{padding:10px}.reading-column{gap:16px}.user-message{padding-left:16px}.assistant-message{gap:5px}.assistant-message>.avatar{display:none}.answer-card{padding:10px}.breadcrumb h2{font-size:11px}}
 @media(pointer:coarse){.icon-btn,.reply-actions button,.model-btn,.output-count{min-height:44px}.icon-btn{min-width:38px}.user-copy p{font-size:16px}}
+.feed-loading{min-height:180px;display:flex;align-items:center;justify-content:center;color:var(--nx-text-strong)}
+.feed-refreshing{display:flex;align-items:center;justify-content:center;padding:2px 0;color:var(--nx-text-strong)}
+.live-pending-loader{display:inline-flex;align-items:center;padding:4px 2px;color:var(--nx-text-strong)}
 .diagnostic small{display:block;margin-top:2px;font-family:var(--wb-mono);font-size:11px;opacity:.6}
 @media(max-width:768px),(max-width:1024px) and (max-height:480px) and (pointer:coarse){.controls{flex-wrap:wrap;padding:4px 8px}.breadcrumb{flex:1 1 100%}.header-actions{width:100%;min-width:0;justify-content:flex-end;gap:4px}.icon-btn,.output-count{min-width:44px;min-height:44px}.params input{font-size:16px;min-height:44px}.params .action-primary{min-height:44px}.feed{overflow-x:hidden}}
 </style>

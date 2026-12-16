@@ -475,10 +475,13 @@ test('a legacy-only refresh can recover additional Redis turns without matching 
 })
 
 test('overlapping clears on different sessions keep each pending clear locked independently', async () => {
-  const first = Promise.withResolvers(), second = Promise.withResolvers()
-  api.clearSessionMemory = sid => sid === 'session_001' ? first.promise : second.promise
-  const one = store.clearConversation(); await store.switchSession('two')
-  const two = store.clearConversation(); await store.switchSession('session_001')
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), begun = []
+  api.clearSessionMemory = sid => { begun.push(sid); return sid === 'session_001' ? first.promise : second.promise }
+  // A clear that was superseded before transport starts is correctly refused.
+  // This fixture concerns two already-started clears: reach each transport barrier
+  // before switching, while preserving the original independent-lock assertion.
+  const one = store.clearConversation(); await nextTick(); assert.deepEqual(begun, ['session_001']); await store.switchSession('two')
+  const two = store.clearConversation(); await nextTick(); assert.deepEqual(begun, ['session_001', 'two']); await store.switchSession('session_001')
   responses.push(frames(stop)); await store.sendMessage('must not be sent while clearing')
   first.resolve(ok({ cleared: true })); second.resolve(ok({ cleared: true })); await Promise.all([one, two])
   assert.equal(requests.length, 0)

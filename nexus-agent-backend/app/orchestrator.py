@@ -925,10 +925,20 @@ async def _tools(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     return update
 
 
+_NO_MOCK_OPERATIONS = {"CHAT_SUMMARY", "TODO_EXTRACT", "REPLY_SUGGEST"}
+
+
 async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     """Deterministic answers when no provider is configured."""
     request = ctx.request
     emit = ctx.outbox.emit
+    if request.session.operationType in _NO_MOCK_OPERATIONS:
+        await emit("error", {
+            "code": "AGENT_PARAM_40001",
+            "reason": "CONFIG",
+            "message": "No model provider configured for this operation",
+        })
+        raise _RunFailed("error")
     await emit("stage", {"phase": "mock"})
     await emit("stage", {"phase": "tools", "status": "unavailable",
                          "component": "managed-mcp",

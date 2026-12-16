@@ -14,7 +14,7 @@ import { roleEntryPlugin, roleEntrySource } from '../../test/roleEntryCompile.mj
 let Chat, Settings, app, root
 const saved = new Map(['window','document','localStorage','requestAnimationFrame','cancelAnimationFrame'].map(k => [k,globalThis[k]]))
 before(async () => {
-  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 817, matchMedia: () => Object.assign(new EventTarget(),{matches:false}) })
+  globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 817, matchMedia: () => Object.assign(new EventTarget(),{matches:false}) })
   globalThis.document = { activeElement: null }
   globalThis.localStorage = { getItem: () => null, setItem() {} }
   globalThis.requestAnimationFrame = callback => setImmediate(callback)
@@ -25,7 +25,7 @@ before(async () => {
 })
 afterEach(() => { app?.unmount();app=null;delete globalThis.roleEntryHost })
 after(() => { for(const [key,value] of saved) value===undefined?delete globalThis[key]:globalThis[key]=value })
-const node = (type,text='') => Object.assign(new EventTarget(),{type,text,tagName:type.toUpperCase(),style:{},props:{},children:[],get options(){return this.children.filter(c=>c.type==='option')}})
+const node = (type,text='') => Object.assign(new EventTarget(),{type,text,tagName:type.toUpperCase(),style:{},props:{},children:[],getBoundingClientRect(){return{left:0,top:0,right:window.innerWidth,bottom:window.innerHeight,width:window.innerWidth,height:window.innerHeight}},get options(){return this.children.filter(c=>c.type==='option')}})
 const detach = element => { if(element.parent) element.parent.children=element.parent.children.filter(c=>c!==element) }
 const renderer = createRenderer({createElement:type=>node(type),createText:text=>node('text',text),createComment:()=>node('comment'),setText:(n,t)=>n.text=t,setElementText:(n,t)=>{n.text=t;n.children=[]},setScopeId:(n,id)=>n.props[id]='',patchProp:(n,k,_old,v)=>{n.props[k]=v;if(k==='value'){n.value=v;n._value=v}},parentNode:n=>n.parent,nextSibling:n=>n.parent?.children[n.parent.children.indexOf(n)+1],insert:(n,parent,anchor)=>{detach(n);n.parent=parent;parent.children.splice(anchor?parent.children.indexOf(anchor):parent.children.length,0,n)},remove:detach,insertStaticContent:(text,parent)=>{const n=node('static',text);n.parent=parent;parent.children.push(n);return[n,n]}})
 const all = n => [n,...n.children.flatMap(all)]

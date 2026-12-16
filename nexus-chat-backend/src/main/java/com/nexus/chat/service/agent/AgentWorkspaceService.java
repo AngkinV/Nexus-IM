@@ -15,13 +15,18 @@ import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The files and tasks that belong to one agent session.
@@ -40,6 +45,13 @@ public class AgentWorkspaceService {
     /** Characters of extracted text the model is given per file. */
     static final int TEXT_BUDGET = 32_000;
     static final int MAX_SELECTED = 4;
+    static final int MAX_TASK_BATCH = 200;
+    static final int MAX_SOURCE_KEY_LENGTH = 128;
+    static final int MAX_TASK_TITLE_LENGTH = 240;
+    static final int MAX_TASK_DETAIL_LENGTH = 1000;
+    static final int MAX_TASK_OWNER_LENGTH = 120;
+    static final int MAX_TASK_DUE_AT_LENGTH = 64;
+    private static final Set<String> TASK_STATUSES = Set.of("pending", "done");
     private static final Set<String> TEXT_SUFFIXES = Set.of(
             "txt", "md", "markdown", "py", "js", "mjs", "ts", "tsx", "jsx", "json", "patch", "diff",
             "xml", "csv", "html", "css", "yaml", "yml", "toml", "ini", "cfg", "sh", "sql", "java",
@@ -55,7 +67,10 @@ public class AgentWorkspaceService {
     private WorkspaceQuotaLifecycle quota;
 
     public Map<String, Object> upload(Long userId, String sessionId, MultipartFile file) {
-        return quota.locked(userId, sessionId, () -> uploadLocked(userId, sessionId, file));
+        return upload(userId, sessionId, file, null);
+    }
+    public Map<String, Object> upload(Long userId, String sessionId, MultipartFile file, String sourceKey) {
+        return quota.locked(userId, sessionId, () -> uploadLocked(userId, sessionId, file, sourceKey));
     }
     public void deleteAttachment(Long userId, String sessionId, String attachmentId) {
         quota.locked(userId, sessionId, () -> { deleteAttachmentLocked(userId, sessionId, attachmentId); return null; });
@@ -70,8 +85,18 @@ public class AgentWorkspaceService {
     public List<Map<String, Object>> createTasks(Long userId, String sessionId, String artifactId) {
         return quota.locked(userId, sessionId, () -> createTasksLocked(userId, sessionId, artifactId));
     }
+    public List<Map<String, Object>> createTasksFromItems(Long userId, String sessionId, String sourceKey,
+                                                          List<Map<String, Object>> items) {
+        return quota.locked(userId, sessionId, () -> createTasksFromItemsLocked(userId, sessionId, sourceKey, items));
+    }
     public Map<String, Object> updateTask(Long userId, String sessionId, String taskId, String status) {
-        return quota.locked(userId, sessionId, () -> updateTaskLocked(userId, sessionId, taskId, status));
+        if (status == null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A task status is required");
+        }
+        return updateTask(userId, sessionId, taskId, Map.of("status", status));
+    }
+    public Map<String, Object> updateTask(Long userId, String sessionId, String taskId, Map<String, Object> patch) {
+        return quota.locked(userId, sessionId, () -> updateTaskLocked(userId, sessionId, taskId, patch));
     }
     public void deleteSession(Long userId, String sessionId) {
         quota.locked(userId, sessionId, () -> {
@@ -89,8 +114,46 @@ public class AgentWorkspaceService {
         return attachments(workspace(userId, sessionId, false));
     }
 
-    private Map<String, Object> uploadLocked(Long userId, String sessionId, MultipartFile file) {
+    /**
+     * Find an existing owned session whose workspace already holds an attachment or task for {@code sourceKey}.
+     * Scoped strictly to {@code userId} and verified against live {@code AgentSession} ownership.
+     */
+    public Optional<String> findSessionBySourceKey(Long userId, String sourceKey) {
+        String normalized = normalizeStrictSourceKey(sourceKey);
+        if (normalized == null) return Optional.empty();
+        List<AgentWorkspace> owned = workspaces.findByUserId(userId);
+        if (owned == null || owned.isEmpty()) return Optional.empty();
+        for (AgentWorkspace ws : owned) {
+            if (ws == null || ws.getSessionId() == null) continue;
+            boolean hasAttachment = attachments(ws).stream().anyMatch(a -> normalized.equals(a.get("sourceKey")));
+            boolean hasTask = !hasAttachment && tasks(ws).stream().anyMatch(t -> normalized.equals(t.get("sourceKey")));
+            if ((hasAttachment || hasTask) && sessions.findBySessionIdAndUserId(ws.getSessionId(), userId).isPresent()) {
+                return Optional.of(ws.getSessionId());
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<Map<String, Object>> findAttachmentBySourceKey(Long userId, String sessionId, String sourceKey) {
+        String normalized = normalizeStrictSourceKey(sourceKey);
+        if (normalized == null) return Optional.empty();
+        return attachments(workspace(userId, sessionId, false)).stream()
+                .filter(a -> normalized.equals(a.get("sourceKey")))
+                .findFirst()
+                .map(LinkedHashMap::new);
+    }
+
+    private Map<String, Object> uploadLocked(Long userId, String sessionId, MultipartFile file, String sourceKey) {
         AgentWorkspace workspace = workspace(userId, sessionId, true);
+        String normalizedSourceKey = normalizeStrictSourceKey(sourceKey);
+        if (normalizedSourceKey != null) {
+            Optional<Map<String, Object>> existingBySource = attachments(workspace).stream()
+                    .filter(item -> normalizedSourceKey.equals(item.get("sourceKey")))
+                    .findFirst();
+            if (existingBySource.isPresent()) {
+                return new LinkedHashMap<>(existingBySource.get());
+            }
+        }
         String name = file == null ? null : file.getOriginalFilename();
         String suffix = checkUpload(file, name);
         byte[] bytes = read(file);
@@ -129,6 +192,7 @@ public class AgentWorkspaceService {
         attachment.put("truncated", capped);
         attachment.put("sourceId", "A" + workspace.getNextSourceNumber());
         attachment.put("version", 1);
+        if (normalizedSourceKey != null) attachment.put("sourceKey", normalizedSourceKey);
         attachment.put("createdAt", Instant.now().toString());
 
         List<Map<String, Object>> existing = attachments(workspace);
@@ -313,18 +377,221 @@ public class AgentWorkspaceService {
         return copy;
     }
 
-    private Map<String, Object> updateTaskLocked(Long userId, String sessionId, String taskId, String status) {
-        if (!Set.of("pending", "done").contains(status)) {
-            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task status must be pending or done");
+    /**
+     * Create session tasks directly from structured items (e.g. synced chat todos).
+     * When sourceKey is supplied, repeats for the same owner + session return the existing tasks idempotently.
+     */
+    private List<Map<String, Object>> createTasksFromItemsLocked(Long userId, String sessionId, String sourceKey,
+                                                                 List<Map<String, Object>> items) {
+        AgentWorkspace workspace = workspace(userId, sessionId, true);
+        String normalizedSourceKey = normalizeOptionalText(sourceKey, MAX_SOURCE_KEY_LENGTH, "sourceKey");
+        if (items == null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task items are required");
         }
+        if (items.size() > MAX_TASK_BATCH) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Too many tasks in one request");
+        }
+        List<Map<String, Object>> current = tasks(workspace);
+        if (normalizedSourceKey != null) {
+            List<Map<String, Object>> existing = current.stream()
+                    .filter(task -> normalizedSourceKey.equals(task.get("sourceKey"))).toList();
+            if (!existing.isEmpty()) {
+                return copyTaskList(existing);
+            }
+        }
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        String now = Instant.now().toString();
+        List<Map<String, Object>> added = new ArrayList<>(items.size());
+        for (Map<String, Object> item : items) {
+            if (item == null) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Every task item must be an object");
+            }
+            String title = requireTrimmedText(item.get("title"), MAX_TASK_TITLE_LENGTH, "title");
+            String detail = normalizeOptionalText(item.get("detail"), MAX_TASK_DETAIL_LENGTH, "detail");
+            String owner = normalizeOptionalText(item.get("owner"), MAX_TASK_OWNER_LENGTH, "owner");
+            String dueAt = normalizeOptionalText(item.get("dueAt"), MAX_TASK_DUE_AT_LENGTH, "dueAt");
+            String status = "pending";
+            if (item.containsKey("status") && item.get("status") != null) {
+                if (!(item.get("status") instanceof String statusText) || !TASK_STATUSES.contains(statusText)) {
+                    throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task status must be pending or done");
+                }
+                status = statusText;
+            }
+            boolean scheduleConfirmed = false;
+            if (item.containsKey("scheduleConfirmed") && item.get("scheduleConfirmed") != null) {
+                if (!(item.get("scheduleConfirmed") instanceof Boolean confirmed)) {
+                    throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "scheduleConfirmed must be a boolean");
+                }
+                scheduleConfirmed = confirmed;
+            }
+            if (scheduleConfirmed && (dueAt == null || !isValidAbsoluteIsoDateTime(dueAt))) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Confirmed schedule requires a valid ISO-8601 date/time with timezone");
+            }
+
+            Map<String, Object> task = new LinkedHashMap<>();
+            task.put("id", "task_" + UUID.randomUUID().toString().replace("-", ""));
+            task.put("title", title);
+            task.put("status", status);
+            if (detail != null) task.put("detail", detail);
+            if (owner != null) task.put("owner", owner);
+            if (dueAt != null) task.put("dueAt", dueAt);
+            task.put("scheduleConfirmed", scheduleConfirmed);
+            if (scheduleConfirmed) task.put("scheduleConfirmedAt", now);
+            if (normalizedSourceKey != null) task.put("sourceKey", normalizedSourceKey);
+            task.put("createdAt", now);
+            added.add(task);
+        }
+        List<Map<String, Object>> merged = new ArrayList<>(current);
+        merged.addAll(added);
+        save(workspace, attachments(workspace), merged);
+        return copyTaskList(added);
+    }
+
+    private Map<String, Object> updateTaskLocked(Long userId, String sessionId, String taskId, Map<String, Object> patch) {
         AgentWorkspace workspace = workspace(userId, sessionId, false);
+        if (patch == null || patch.isEmpty()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A task update payload is required");
+        }
+        boolean hasStatus = patch.containsKey("status");
+        boolean hasDueAt = patch.containsKey("dueAt");
+        boolean hasScheduleConfirmed = patch.containsKey("scheduleConfirmed");
+        if (!hasStatus && !hasDueAt && !hasScheduleConfirmed) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "No supported task fields provided");
+        }
+        String nextStatus = null;
+        if (hasStatus) {
+            Object rawStatus = patch.get("status");
+            if (!(rawStatus instanceof String text) || !TASK_STATUSES.contains(text)) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task status must be pending or done");
+            }
+            nextStatus = text;
+        }
+        String nextDueAt = null;
+        if (hasDueAt) {
+            nextDueAt = normalizeOptionalText(patch.get("dueAt"), MAX_TASK_DUE_AT_LENGTH, "dueAt");
+            if (nextDueAt != null && !isValidAbsoluteIsoDateTime(nextDueAt)) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "dueAt must be a valid ISO-8601 date/time with timezone");
+            }
+        }
+        Boolean nextConfirmed = null;
+        if (hasScheduleConfirmed) {
+            Object rawConfirmed = patch.get("scheduleConfirmed");
+            if (!(rawConfirmed instanceof Boolean flag)) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "scheduleConfirmed must be a boolean");
+            }
+            nextConfirmed = flag;
+        }
+
         List<Map<String, Object>> current = tasks(workspace);
         Map<String, Object> found = current.stream().filter(task -> taskId.equals(task.get("id"))).findFirst()
                 .orElseThrow(() -> new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task not found"));
-        found.put("status", status);
-        found.put("updatedAt", Instant.now().toString());
+
+        String effectiveDueAt = hasDueAt
+                ? nextDueAt
+                : (found.get("dueAt") instanceof String existingDue && !existingDue.isBlank() ? existingDue.trim() : null);
+        if (Boolean.TRUE.equals(nextConfirmed) && (effectiveDueAt == null || !isValidAbsoluteIsoDateTime(effectiveDueAt))) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Confirmed schedule requires a valid ISO-8601 date/time with timezone");
+        }
+
+        String now = Instant.now().toString();
+        if (hasStatus) {
+            found.put("status", nextStatus);
+        }
+        if (hasDueAt) {
+            if (nextDueAt == null) {
+                found.remove("dueAt");
+                found.put("scheduleConfirmed", false);
+                found.remove("scheduleConfirmedAt");
+            } else {
+                found.put("dueAt", nextDueAt);
+                if (!hasScheduleConfirmed) {
+                    found.put("scheduleConfirmed", false);
+                    found.remove("scheduleConfirmedAt");
+                }
+            }
+        }
+        if (hasScheduleConfirmed) {
+            found.put("scheduleConfirmed", nextConfirmed);
+            if (Boolean.TRUE.equals(nextConfirmed)) {
+                found.put("scheduleConfirmedAt", now);
+            } else {
+                found.remove("scheduleConfirmedAt");
+            }
+        }
+        found.put("updatedAt", now);
         save(workspace, attachments(workspace), current);
         return new LinkedHashMap<>(found);
+    }
+
+    private static List<Map<String, Object>> copyTaskList(List<Map<String, Object>> source) {
+        List<Map<String, Object>> copy = new ArrayList<>(source.size());
+        for (Map<String, Object> item : source) copy.add(new LinkedHashMap<>(item));
+        return copy;
+    }
+
+    private static String requireTrimmedText(Object value, int maxLength, String field) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, field + " is required");
+        }
+        String trimmed = text.trim();
+        if (trimmed.length() > maxLength) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, field + " exceeds max length " + maxLength);
+        }
+        return trimmed;
+    }
+
+    private static String normalizeOptionalText(Object value, int maxLength, String field) {
+        if (value == null) return null;
+        if (!(value instanceof String text)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, field + " must be a string");
+        }
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.length() > maxLength) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, field + " exceeds max length " + maxLength);
+        }
+        return trimmed;
+    }
+
+    private static final Pattern STRICT_SOURCE_KEY = Pattern.compile("^[A-Za-z0-9_.:-]{1,128}$");
+
+    public static String normalizeStrictSourceKey(String sourceKey) {
+        if (sourceKey == null) return null;
+        String trimmed = sourceKey.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.length() > MAX_SOURCE_KEY_LENGTH || !STRICT_SOURCE_KEY.matcher(trimmed).matches()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "sourceKey must be 1-128 chars of A-Z a-z 0-9 _ . : -");
+        }
+        return trimmed;
+    }
+
+    private static final Pattern ABSOLUTE_ISO_DATETIME = Pattern.compile(
+            "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.\\d{1,9})?)?(Z|[+-]\\d{2}:\\d{2})$"
+    );
+
+    static boolean isValidAbsoluteIsoDateTime(String value) {
+        if (value == null || value.isBlank() || value.length() > MAX_TASK_DUE_AT_LENGTH) return false;
+        Matcher m = ABSOLUTE_ISO_DATETIME.matcher(value);
+        if (!m.matches()) return false;
+        int year = Integer.parseInt(m.group(1));
+        int month = Integer.parseInt(m.group(2));
+        int day = Integer.parseInt(m.group(3));
+        int hour = Integer.parseInt(m.group(4));
+        int minute = Integer.parseInt(m.group(5));
+        int second = m.group(6) == null ? 0 : Integer.parseInt(m.group(6));
+        try {
+            OffsetDateTime parsed = OffsetDateTime.parse(value);
+            return parsed.getYear() == year
+                    && parsed.getMonthValue() == month
+                    && parsed.getDayOfMonth() == day
+                    && parsed.getHour() == hour
+                    && parsed.getMinute() == minute
+                    && parsed.getSecond() == second;
+        } catch (DateTimeParseException ignored) {
+            return false;
+        }
     }
 
 

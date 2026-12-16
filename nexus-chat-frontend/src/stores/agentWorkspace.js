@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { useUserStore } from './user'
 import { emptyScope, normalizeScope, scopeRequest } from '@/components/agent/scopeSelection.mjs'
 import { agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
+import { sameAccountSession } from '@/router/navigation'
 
 function items(data, field) {
     const list = Array.isArray(data) ? data : data?.[field]
@@ -19,6 +20,8 @@ function upsert(list, item) {
 
 export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     const sessionId = ref(null), attachments = ref([]), tasks = ref([])
+    const handoffNotice = ref(null)
+    const chatSyncRecords = ref({})
     const scopeSelection = ref(emptyScope()), scopeConfirmed = ref(false), bindingVersion = ref(null), sessionGeneration = ref(null)
     const scopeResources = ref({ contacts: [], groups: [] }), scopeError = ref(''), scopeLoading = ref(false)
     let scopeRead = 0, scopeEdit = 0, firstIntent = null
@@ -48,24 +51,26 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
         scopeConfirmed.value = false
         return request
     }
-    async function loadScope(sid) {
+    async function loadScope(sid, callerCurrent = () => true) {
+        if (!callerCurrent()) return
         select(sid || null)
-        const version = generation, read = ++scopeRead, edit = scopeEdit
+        const version = generation, read = ++scopeRead, edit = scopeEdit, account = auth.captureSession()
+        const valid = () => current(version) && read === scopeRead && sameAccountSession(account, auth.captureSession()) && callerCurrent()
         scopeLoading.value = true; scopeError.value = ''; invalidateScope()
         try {
             const resources = agentData(await agentAPI.scopeResources())
-            if (!current(version) || read !== scopeRead) return
+            if (!valid()) return
             if (!Array.isArray(resources?.contacts) || !Array.isArray(resources?.groups)) throw new Error('Invalid scope resources')
             scopeResources.value = resources
             if (!sid) return
             const binding = agentData(await agentAPI.getScope(sid))
-            if (!current(version) || read !== scopeRead || edit !== scopeEdit) return
+            if (!valid() || edit !== scopeEdit) return
             if (!Number.isInteger(binding.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
             const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
             setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
             if (intent) intent.edit = scopeEdit
         } catch (error) {
-            if (current(version) && read === scopeRead && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
+            if (valid() && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
             throw error
         } finally { if (current(version) && read === scopeRead) scopeLoading.value = false }
     }
@@ -84,17 +89,48 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
             throw error
         }
     }
+    // Transactional scope update without pre-mutating local selection or auto-confirming; preserves exact snapshot on failure.
+    async function saveScopeSelection(sid, nextSelection) {
+        if (!sid || sessionId.value !== sid || owner !== agentOwnerId()) throw new Error('The workspace has changed')
+        const normalized = normalizeScope(nextSelection)
+        const version = generation, read = ++scopeRead, edit = scopeEdit
+        try {
+            let expectedVersion = bindingVersion.value
+            if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+                const currentBinding = agentData(await agentAPI.getScope(sid))
+                if (!current(version) || read !== scopeRead || edit !== scopeEdit) throw new Error('The workspace has changed')
+                if (!Number.isInteger(currentBinding?.bindingVersion) || currentBinding.bindingVersion < 1) throw new Error('Load the current binding version')
+                expectedVersion = currentBinding.bindingVersion
+            }
+            const binding = agentData(await agentAPI.putScope(sid, expectedVersion, normalized))
+            if (!current(version) || read !== scopeRead || edit !== scopeEdit) throw new Error('The workspace has changed')
+            if (!Number.isInteger(binding?.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
+            const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
+            setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
+            if (intent) intent.edit = scopeEdit
+            return binding
+        } catch (error) {
+            if (current(version) && read === scopeRead && edit === scopeEdit) {
+                if (error?.response?.status === 409) bindingVersion.value = null
+                scopeError.value = error?.response?.data?.message || error.message
+            }
+            throw error
+        }
+    }
     let owner = agentOwnerId(), generation = 0, readVersion = 0, writeVersion = 0
 
     function select(sid) {
         const nextOwner = agentOwnerId()
-        if (owner !== nextOwner || sessionId.value !== sid) {
+        const ownerChanged = owner !== nextOwner
+        if (ownerChanged || sessionId.value !== sid) {
             const intent = firstIntent && firstIntent.owner === nextOwner && firstIntent.session == null && firstIntent.edit === scopeEdit ? firstIntent : null
             ++generation
             owner = nextOwner
             sessionId.value = sid
             attachments.value = []
             tasks.value = []
+            if (ownerChanged || handoffNotice.value?.sid !== sid) handoffNotice.value = null
+            if (ownerChanged) chatSyncRecords.value = {}
             ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); sessionGeneration.value = null
             scopeResources.value = { contacts: [], groups: [] }; scopeError.value = ''; scopeLoading.value = false
             firstIntent = intent
@@ -144,14 +180,81 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
         if (!preview?.baseAttachmentId || !preview.baseHash || !preview.patchHash) throw new Error('A patch preview is required')
         return agentAPI.applyPatch(sid, id, preview)
     }, saveFile)
+    const setHandoffNotice = notice => { handoffNotice.value = notice || null }
+    const clearHandoffNotice = () => { handoffNotice.value = null }
+    const syncKeyFor = (ownerId, sourceKey) => ownerId && sourceKey ? `${ownerId}:${sourceKey}` : null
+    const getChatSyncRecord = sourceKey => {
+        const key = syncKeyFor(agentOwnerId(), sourceKey)
+        return key ? chatSyncRecords.value[key] || null : null
+    }
+    const setChatSyncRecord = (sourceKey, record) => {
+        const key = syncKeyFor(agentOwnerId(), sourceKey)
+        if (!key) return
+        if (!record) { delete chatSyncRecords.value[key]; return }
+        chatSyncRecords.value[key] = record
+    }
+    const clearChatSyncRecordsForSession = sid => {
+        if (!sid) return
+        const activeOwner = agentOwnerId()
+        if (!activeOwner) return
+        for (const [key, rec] of Object.entries(chatSyncRecords.value)) {
+            if (key.startsWith(`${activeOwner}:`) && rec?.sid === sid) {
+                delete chatSyncRecords.value[key]
+            }
+        }
+    }
+    const syncSessionTasks = (sid, nextTasks) => {
+        if (!sid || !Array.isArray(nextTasks)) return
+        if (sessionId.value === sid && owner === agentOwnerId()) {
+            tasks.value = nextTasks.map(item => ({ ...item }))
+        }
+        const activeOwner = agentOwnerId()
+        if (!activeOwner) return
+        for (const [key, rec] of Object.entries(chatSyncRecords.value)) {
+            if (!key.startsWith(`${activeOwner}:`) || rec?.sid !== sid) continue
+            const scoped = rec.sourceKey ? nextTasks.filter(item => item.sourceKey === rec.sourceKey) : nextTasks
+            chatSyncRecords.value[key] = { ...rec, tasks: scoped.map(item => ({ ...item })) }
+        }
+    }
+    async function refreshTasks(sid) {
+        if (!sid) throw new Error('A session is required')
+        if (owner !== agentOwnerId() || sessionId.value !== sid) throw new Error('The workspace has changed')
+        const version = generation
+        const fresh = items(agentData(await agentAPI.listTasks(sid)), 'tasks')
+        if (!current(version) || sessionId.value !== sid) throw new Error('The workspace has changed')
+        syncSessionTasks(sid, fresh)
+        ++writeVersion
+        return fresh
+    }
     const createTasks = (sid, id) => operation(sid, () => agentAPI.createTasks(sid, id), data => {
         for (const task of items(data, 'tasks')) upsert(tasks.value, task)
     })
-    const updateTask = (sid, id, status) => operation(sid, () => agentAPI.updateTask(sid, id, status), data => upsert(tasks.value, data))
+    const createTasksFromItems = (sid, payload) => operation(sid, () => agentAPI.createTasksFromItems(sid, payload), data => {
+        for (const task of items(data, 'tasks')) upsert(tasks.value, task)
+    })
+    // UI unmount is not completion of a PATCH. Keep its single-flight identity in
+    // this existing workspace until it settles, including a same-sid reopen.
+    const taskUpdateLocks = new Map(), pendingTaskUpdates = ref(new Set())
+    const taskUpdateKey = (sid, id, actor = owner) => JSON.stringify([String(actor ?? ''), String(sid ?? ''), String(id)])
+    const isTaskUpdatePending = (sid, id) => pendingTaskUpdates.value.has(taskUpdateKey(sid, id))
+    function claimTaskUpdate(sid, id, lock, actor = owner) {
+        const key = taskUpdateKey(sid, id, actor)
+        if (!sid || String(actor) !== String(agentOwnerId()) || taskUpdateLocks.has(key)) return false
+        taskUpdateLocks.set(key, lock); pendingTaskUpdates.value.add(key); return true
+    }
+    function releaseTaskUpdate(sid, id, lock, actor = owner) {
+        const key = taskUpdateKey(sid, id, actor)
+        if (taskUpdateLocks.get(key) !== lock) return
+        taskUpdateLocks.delete(key); pendingTaskUpdates.value.delete(key)
+    }
+    const updateTask = (sid, id, patchOrStatus) => operation(sid, () => agentAPI.updateTask(sid, id, patchOrStatus), data => {
+        upsert(tasks.value, data)
+        syncSessionTasks(sid, tasks.value)
+    })
     const saveArtifact = (sid, id) => operation(sid, () => agentAPI.saveArtifact(sid, id), saveFile)
 
     const auth = useUserStore()
-    watch(() => [auth.currentUser?.id, auth.token], () => { ++generation; owner = agentOwnerId(); ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
+    watch(() => [auth.currentUser?.id, auth.token], () => { taskUpdateLocks.clear(); pendingTaskUpdates.value = new Set(); ++generation; owner = agentOwnerId(); handoffNotice.value = null; chatSyncRecords.value = {}; ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
     // Independent user-level branch. Session selection never resets MCP state.
     const mcp = ref({ owner: agentOwnerId(), servers: [], catalogs: {}, error: null, loading: false })
     let mcpGeneration = 0, mcpReadVersion = 0, mcpWriteVersion = 0
@@ -290,5 +393,5 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     }
 
     return { mcp, syncMcpOwner, loadMcpServers, createMcpServer, patchMcpServer, deleteMcpServer, loadMcpTools, loadMcpStatus, probeMcpServer,
-        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, invalidateScope, sessionId, attachments, tasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, updateTask, saveArtifact }
+        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, saveScopeSelection, invalidateScope, sessionId, attachments, tasks, handoffNotice, setHandoffNotice, clearHandoffNotice, getChatSyncRecord, setChatSyncRecord, clearChatSyncRecordsForSession, syncSessionTasks, refreshTasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, createTasksFromItems, updateTask, saveArtifact, pendingTaskUpdates, isTaskUpdatePending, claimTaskUpdate, releaseTaskUpdate }
 })

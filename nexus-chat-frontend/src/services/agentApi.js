@@ -68,8 +68,15 @@ export const agentAPI = {
     createSession: ({ entryMode = AGENT_OP.ASSISTANT_CHAT, title = i18n.global.t('agent.title'), boundChatId = null } = {}) =>
         apiClient.post('/agent/sessions', { entryMode, title, boundChatId }),
 
+    /** Ensure a server-idempotent owned workbench session for a synced chat extraction sourceKey. */
+    ensureSyncSession: ({ chatId, sourceKey, title = i18n.global.t('agent.title'), entryMode = AGENT_OP.ASSISTANT_CHAT } = {}) =>
+        apiClient.post('/agent/sessions/sync', { chatId, sourceKey, title, entryMode }),
+
     /** List the current user's sessions (history dropdown). */
     listSessions: () => apiClient.get('/agent/sessions'),
+
+    /** Read and validate an owned explicit session target (existing Java GET). */
+    getSession: sid => apiClient.get(sessionPath(sid)),
 
     /** Rename a session. */
     renameSession: (sessionId, title) =>
@@ -88,17 +95,22 @@ export const agentAPI = {
     listRuns: sid => apiClient.get(`${sessionPath(sid)}/runs`),
     listAttachments: sid => apiClient.get(`${sessionPath(sid)}/attachments`),
     listTasks: sid => apiClient.get(`${sessionPath(sid)}/tasks`),
-    uploadAttachment: (sid, file) => {
+    uploadAttachment: (sid, file, options = null) => {
         const form = new FormData()
         form.append('file', file)
-        return apiClient.post(`${sessionPath(sid)}/attachments`, form, { headers: { 'Content-Type': undefined } })
+        const query = options?.sourceKey ? `?sourceKey=${encodeURIComponent(options.sourceKey)}` : ''
+        return apiClient.post(`${sessionPath(sid)}/attachments${query}`, form, { headers: { 'Content-Type': undefined } })
     },
     removeAttachment: (sid, id) => apiClient.delete(`${sessionPath(sid)}/attachments/${encodeURIComponent(id)}`),
     previewPatch: (sid, id, baseAttachmentId) => apiClient.post(`${artifactPath(sid, id)}/patch-preview`, { baseAttachmentId }),
     applyPatch: (sid, id, { baseAttachmentId, baseHash, patchHash }) =>
         apiClient.post(`${artifactPath(sid, id)}/apply`, { baseAttachmentId, baseHash, patchHash, confirmed: true }),
     createTasks: (sid, id) => apiClient.post(`${artifactPath(sid, id)}/tasks`),
-    updateTask: (sid, id, status) => apiClient.patch(`${sessionPath(sid)}/tasks/${encodeURIComponent(id)}`, { status }),
+    createTasksFromItems: (sid, payload) => apiClient.post(`${sessionPath(sid)}/tasks`, payload),
+    updateTask: (sid, id, patchOrStatus) => apiClient.patch(
+        `${sessionPath(sid)}/tasks/${encodeURIComponent(id)}`,
+        typeof patchOrStatus === 'string' ? { status: patchOrStatus } : patchOrStatus
+    ),
     saveArtifact: (sid, id) => apiClient.post(`${artifactPath(sid, id)}/save`),
 
     /** Non-streaming chat (kept as a fallback when SSE fails). */
@@ -113,10 +125,10 @@ export const agentAPI = {
     resetLongTermMemory: () =>
         apiClient.post('/agent/memory/reset', {}),
 
-    /** Mode B endpoints — exposed but not wired in the first iteration. */
-    summarize: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/summarize`, payload),
-    todoExtract: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/todo-extract`, payload),
-    replySuggest: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/reply-suggest`, payload),
+    /** Mode B endpoints — explicit user-triggered private chat actions. */
+    summarize: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/summarize`, payload, config),
+    todoExtract: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/todo-extract`, payload, config),
+    replySuggest: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/reply-suggest`, payload, config),
     replyPublish: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/reply-publish`, payload),
 
     // ---- Provider management (Step-1 multi-provider feature) ----

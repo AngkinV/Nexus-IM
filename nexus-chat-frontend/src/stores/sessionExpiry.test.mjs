@@ -17,7 +17,8 @@ async function load(file, f, bindings = {}) {
     let source = await readFile(new URL(file, import.meta.url), 'utf8')
     source = source.replace(/^import (.*?) from '([^']+)'$/gm, (line, names, path) => {
         if (bindings[path]) return bindings[path]
-        const url = path.startsWith('@/utils/') ? new URL(`../utils/${path.slice(8)}`, import.meta.url).href
+        const url = path === '@/router/navigation' ? new URL('../router/navigation.js', import.meta.url).href
+            : path.startsWith('@/utils/') ? new URL(`../utils/${path.slice(8)}`, import.meta.url).href
             : path.startsWith('../utils/') ? new URL(path, new URL(file, import.meta.url)).href
             : ['vue', 'pinia', 'axios'].includes(path) ? import.meta.resolve(path) : null
         return url ? `import ${names} from '${url}'` : line

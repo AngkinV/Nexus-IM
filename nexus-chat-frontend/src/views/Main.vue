@@ -19,7 +19,7 @@
           :aria-hidden="isMobile && mobileMiddleVisible || undefined"
         />
         <RoleChatView
-          v-if="activeView === 'companion' && companionStore.activeRole"
+          v-if="isRoleConversation && (!isMobile || mobileRoleChatOpen)"
           class="panel-middle"
           :class="{ 'mobile-active': mobileMiddleVisible }"
           :inert="isMobile && !mobileMiddleVisible"
@@ -28,27 +28,21 @@
           @go-ai="openAiAssistant"
           @mood="tavernMood = $event"
         />
-        <div
-          v-else-if="activeView === 'companion'"
-          class="panel-middle flex flex-col items-center justify-center gap-3 text-on-surface-variant"
-          role="status"
-        >
-          <span class="material-symbols-outlined text-[32px]" aria-hidden="true">chat_bubble_outline</span>
-          <p>{{ $t('chat.selectChat') }}</p>
-        </div>
         <MiddlePanel
           v-else
-          ref="middlePanel"
+          ref="middlePanelRef"
           class="panel-middle"
           :class="{ 'mobile-active': mobileMiddleVisible }"
           :inert="isMobile && !mobileMiddleVisible"
           :aria-hidden="isMobile && !mobileMiddleVisible || undefined"
           v-model:welcome-draft="welcomeDraft"
-          :welcome-busy="welcomeBusy || agentStore.streaming || agentStore.switching"
+          :welcome-busy="welcomeBusy || contentPending || agentStore.streaming || agentStore.switching"
           :welcome-error="welcomeError"
+          :handoff-busy="handoffBusy"
           @open-new-chat="handleOpenNewChat"
           @submit-ai-prompt="sendWelcomePrompt"
           @open-ai="openAiAssistant"
+          @handoff-to-workbench="handleChatAiHandoff"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
       </div>
@@ -87,9 +81,12 @@
 </template>
 
 <script setup>
-import { ref, inject, provide, nextTick, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, shallowRef, inject, provide, nextTick, onBeforeUnmount, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent } from '@/router/navigation'
+import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent, sameAccountSession } from '@/router/navigation'
+import { resolveHandoffTargets, shouldCancelHandoffOnNavigation } from '@/components/chat/chatAi.mjs'
+import { agentAPI, agentData } from '@/services/agentApi'
+import { chatAPI } from '@/services/api'
 import NavRail from '@/components/layout/NavRail.vue'
 import TopBar from '@/components/layout/TopBar.vue'
 import '@/styles/workbench-reference.css'
@@ -127,16 +124,75 @@ const callStore = useCallStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
 const agentStore = useAgentStore()
-const middlePanel = ref(null)
 const tavernEntrance = useTavernEntrance()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 let mainAlive = true
 const navigationIntent = createNavigationIntent()
-onUnmounted(() => { mainAlive = false; navigationIntent.invalidate() })
+const middlePanelRef = ref(null)
+const handoffBusy = ref(false)
+let handoffRequest = 0
+let handoffDestination = null
+let handoffSessionId = null
+let handoffTransitionTicket = null
+let handoffStartPath = null
+let handoffStartChatId = null
+let handoffSourceGeneration = null
+let handoffTargetGeneration = null
+let handoffTransition = null
+const resetHandoffState = () => {
+  handoffRequest++
+  handoffDestination = null
+  handoffSessionId = null
+  handoffTransitionTicket = null
+  handoffStartPath = null
+  handoffStartChatId = null
+  handoffSourceGeneration = null
+  handoffTargetGeneration = null
+  handoffTransition = null
+  handoffBusy.value = false
+}
+onBeforeUnmount(() => {
+  mainAlive = false
+  resetHandoffState()
+  navigationIntent.invalidate()
+  invalidatePendingNavigation()
+  ++navigationGeneration.value
+})
 // The existing /main route carries its module; a remount must not reset it.
 const activeView = computed(() => readMainState(route.query).view)
+// This is display ownership, never the Agent's real session/cache/workspace pointer.
+// Immutable display tickets retain their exact identity for owned URL promotion.
+const displayTarget = shallowRef(null), navigationGeneration = ref(0), contentPending = ref(false)
+const selectedContactId = ref(null), selectedGroupId = ref(null), messageLocation = ref(null)
+let syncingSelection = false, pendingNavigation = null, pendingCanonical = null, contactRequest = 0
+function captureMainContext() {
+  const account = userStore.captureSession(), generation = navigationGeneration.value, path = route.fullPath
+  return () => mainAlive && route.name === 'Main' && route.fullPath === path && generation === navigationGeneration.value &&
+    sameAccountSession(account, userStore.captureSession())
+}
+function canonicalCurrent(ticket) {
+  return mainAlive && route.name === 'Main' && activeView.value === 'ai' && ticket.generation === navigationGeneration.value &&
+    (route.fullPath === ticket.from || route.fullPath === ticket.path) && displayTarget.value === ticket.target &&
+    agentStore.sessionId === ticket.sid && chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID && sameAccountSession(ticket.account, userStore.captureSession())
+}
+function invalidatePendingNavigation() {
+  pendingNavigation?.finish?.(false)
+  // A duplicate current-location request cancels a still-pending owned rewrite
+  // without adding history or changing the new navigation's display intent.
+  if (pendingCanonical && route.name === 'Main') router.replace(route.fullPath).catch(() => {})
+  pendingNavigation = null; pendingCanonical = null
+}
+function clearDisplayedSelection() {
+  syncingSelection = true
+  try { selectedContactId.value = selectedGroupId.value = null } finally { syncingSelection = false }
+  displayTarget.value = null; contentPending.value = false
+  chatStore.clearActiveChat()
+  messageLocation.value = null
+  showRightPanel.value = false
+  mobileRoleChatOpen.value = false
+}
 const width = ref(window.innerWidth)
 // App is authoritative in production; isolated mounts still need a real viewport fallback.
 const readPhoneViewport = () => window.innerWidth <= 768 || Boolean(window.matchMedia?.('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)')?.matches)
@@ -196,8 +252,9 @@ watch([navCollapsed, listCollapsed], async ([nav, list], [, oldList]) => {
     target = list ? '.ribbon-expand, .wb-collapsed-list > button:first-child' : '.blade-collapse-btn, .wb-collapse-btn'
   }
   if (!target) return
+  const current = captureMainContext()
   await nextTick()
-  if (!isMobile.value && (document.activeElement === source || document.activeElement === document.body)) {
+  if (current() && !isMobile.value && (document.activeElement === source || document.activeElement === document.body)) {
     layoutRoot.value?.querySelector(target)?.focus({ preventScroll: true })
   }
 })
@@ -205,11 +262,12 @@ watch([navCollapsed, listCollapsed], async ([nav, list], [, oldList]) => {
 const showRightPanel = ref(false)
 const mobileRoleChatOpen = ref(false)
 watch(isMobile, mobile => {
-  if (mobile && activeView.value === 'companion' && companionStore.activeRole) mobileRoleChatOpen.value = true
+  if (mobile && isRoleConversation.value) mobileRoleChatOpen.value = true
 })
 // The on-screen companion is a shortcut into the same place the nav goes, so
 // there is exactly one way in and one source of truth for "where am I".
-const openRoleChat = () => setActiveView('companion')
+const openRoleChat = () => companionStore.activeRole
+  ? openMainTarget({ kind: 'role', id: companionStore.activeRole.id }) : setActiveView('companion')
 
 // ── Going back, one level ────────────────────────────────────────────────────
 // The back arrow in the tavern is a step out of a room, not a jump to the front
@@ -222,19 +280,21 @@ const viewBeforeTavern = ref(readMainState(route.query).returnView)
 // chat list comes back with nothing selected.
 const chatBeforeTavern = ref(null)
 
-const closeRoleChat = async () => {
-  const state = readMainState(route.query)
+const closeRoleChat = () => {
+  if (!mainAlive || route.name !== 'Main') return
+  const state = readMainState(route.query), remembered = chatBeforeTavern.value
   const previous = state.returnView || viewBeforeTavern.value
-  const chatId = state.returnChat || chatBeforeTavern.value?.id
-  const userId = userStore.currentUser?.id
-  const target = previous && previous !== 'companion' ? previous : 'chats'
-  // Back consumes this context instead of pushing a tavern/chat return loop.
-  await goBackToMain(router, target, route.query)
-  viewBeforeTavern.value = null
-  chatBeforeTavern.value = null
-  if (!mainAlive || route.name !== 'Main' || activeView.value !== target || userStore.currentUser?.id !== userId) return
-  const previousChat = chatStore.sortedChats.find(chat => String(chat.id) === String(chatId))
-  if (previousChat && target === 'chats') chatStore.setActiveChat(previousChat)
+  const chatId = state.returnChat || remembered?.id
+  const target = chatId === AI_ASSISTANT_CHAT_ID ? 'ai' : previous && previous !== 'companion' ? previous : 'chats'
+  const content = target === 'ai' && (state.returnSessionId || remembered?.sessionId || chatId === AI_ASSISTANT_CHAT_ID)
+    ? { kind: 'agent', sessionId: state.returnSessionId || remembered?.sessionId || null }
+    : target === 'chats' && chatId ? { kind: 'chat', id: chatId }
+      : target === 'contacts' && state.returnContactId ? { kind: 'contact', id: state.returnContactId }
+        : target === 'groups' && state.returnGroupId ? { kind: 'group', id: state.returnGroupId } : null
+  // No post-await selection write: the returned URL itself owns the explicit target.
+  const fallback = mainLocation(target, {}, {}, content).query
+  viewBeforeTavern.value = null; chatBeforeTavern.value = null
+  return goBackToMain(router, target, fallback)
 }
 const paletteOpen = ref(false)
 
@@ -242,61 +302,156 @@ const paletteOpen = ref(false)
 // it, so the character on screen and the character in the pet agree.
 const tavernMood = ref('idle')
 
-// The assistant is a virtual sortedChats item, not a persisted chat record.
-const activateAssistantChat = () => {
-  chatStore.setActiveChat(chatStore.sortedChats.find(c => c.id === AI_ASSISTANT_CHAT_ID))
+function navigationCurrent(ticket, transitioning = false) {
+  return mainAlive && route.name === 'Main' && ticket.generation === navigationGeneration.value &&
+    (route.fullPath === ticket.path || transitioning && route.fullPath === ticket.from) &&
+    sameAccountSession(ticket.account, userStore.captureSession())
 }
-const applyViewEffects = (view) => {
-  if (view === 'companion' || (view === 'ai' && isMobile.value)) {
-    chatStore.clearActiveChat()
-  } else if (view === 'ai') activateAssistantChat()
+function showTarget(target, ticket) {
+  if (!navigationCurrent(ticket)) return false
+  displayTarget.value = { ...target, owner: ticket.account.owner, account: ticket.account, generation: ticket.generation }
+  return true
 }
-const applyActiveView = (view, replace = false) => {
-  if (!mainAlive || route.name !== 'Main') return Promise.resolve()
-  const location = mainLocation(view, route.query, {
-    view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id
-  })
-  if (router.resolve(location).fullPath === route.fullPath) {
-    applyViewEffects(view)
-    return Promise.resolve()
-  }
-  return router[replace ? 'replace' : 'push'](location)
-}
-watch(activeView, view => { if (route.name === 'Main') applyViewEffects(view) }, { flush: 'sync' })
-onMounted(() => applyViewEffects(activeView.value))
-
-const setActiveView = (view) => {
-  if (!mainAlive || route.name !== 'Main') return
-  mobileRoleChatOpen.value = false
-  showRightPanel.value = false
-  if (view === 'companion') {
-    if (activeView.value !== 'companion' && tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) return
-    const intent = navigationIntent.capture()
-    // Remember where we came from, so the back arrow can return there. Only the
-    // first step in counts: navigating around inside the tavern must not
-    // overwrite the place we are eventually returning to.
-    if (activeView.value !== 'companion') {
-      viewBeforeTavern.value = activeView.value
-      chatBeforeTavern.value = chatStore.activeChat || null
+async function resolveMainTarget(ticket, hint = null) {
+  const state = readMainState(route.query), target = state.target
+  const current = () => navigationCurrent(ticket)
+  if (!target || !current() || !userStore.isLoggedIn) return false
+  contentPending.value = true
+  try {
+    if (target.kind === 'contact' || target.kind === 'group') {
+      syncingSelection = true
+      try {
+        if (target.kind === 'contact') selectedContactId.value = target.id
+        else selectedGroupId.value = target.id
+      } finally { syncingSelection = false }
+      return showTarget(target, ticket)
     }
-    const userId = userStore.currentUser?.id
-    enterTavern(() => {
-      if (mainAlive && navigationIntent.current(intent) && route.name === 'Main' && userStore.currentUser?.id === userId) applyActiveView('companion')
-    })
-    return
-  }
-  navigationIntent.invalidate()
-  if (tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) tavernEntrance.cancel()
-  return applyActiveView(view)
+    if (target.kind === 'chat') {
+      const revision = chatStore.captureChatRevision(), identity = contactStore.captureIdentityRevision()
+      const chat = (await chatAPI.getChatById(target.id, ticket.account.owner)).data
+      if (!current() || !chat || String(chat.id) !== String(target.id) || chat.id === AI_ASSISTANT_CHAT_ID || chat.type === 'AI') return false
+      chatStore.mergeChats([chat], ticket.account.owner, revision, identity)
+      chatStore.setActiveChat(chatStore.chats.find(c => String(c.id) === String(target.id)) || chat)
+      return showTarget(target, ticket)
+    }
+    if (target.kind === 'agent') {
+      const sid = target.sessionId
+      if (!sid && agentStore.sessionId && !hint) return false // an empty URL cannot guess a cached conversation
+      // Cold/history URLs prove ownership via the existing GET, never by a cached pointer.
+      if (sid && !hint?.verified) {
+        const owned = agentData(await agentAPI.getSession(sid))
+        if (!current() || owned?.sessionId !== sid) return false
+        if (!agentStore.sessions.some(s => s.sessionId === sid)) agentStore.sessions.push(owned)
+      }
+      if (!current()) return false
+      const pending = sid && sid !== agentStore.sessionId ? agentStore.switchSession(sid) : null
+      if (!current() || sid && agentStore.sessionId !== sid) return false
+      const ai = chatStore.sortedChats.find(c => c.id === AI_ASSISTANT_CHAT_ID)
+      if (!ai) return false
+      chatStore.setActiveChat(ai)
+      showTarget({ ...target, sessionId: sid || agentStore.sessionId || null }, ticket)
+      if (pending) {
+        await pending
+        if (!current() || agentStore.sessionId !== sid) return false
+      }
+      return true
+    }
+    if (target.kind === 'role' && String(companionStore.rolesOwnerId) === String(ticket.account.owner) &&
+      String(companionStore.activeRole?.id) === String(target.id)) {
+      mobileRoleChatOpen.value = true
+      return showTarget(target, ticket)
+    }
+  } catch (error) {
+    if (current()) {
+      ++navigationGeneration.value; clearDisplayedSelection()
+      ElMessage.error(error?.response?.data?.message || error?.message || t('common.failed'))
+    }
+  } finally { if (current()) contentPending.value = false }
+  return false
 }
-
-// Is the AI assistant currently selected? Used to hide the right info panel for the virtual chat.
-const isAiChat = computed(() => chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID || chatStore.activeChat?.type === 'AI')
+function applyMainRoute(ownedTicket = null) {
+  const own = ownedTicket && navigationCurrent(ownedTicket)
+  if (!own) { invalidatePendingNavigation(); ++navigationGeneration.value }
+  clearDisplayedSelection()
+  if (route.name !== 'Main') return Promise.resolve(false)
+  const ticket = own ? ownedTicket : {
+    generation: navigationGeneration.value, account: userStore.captureSession(), path: route.fullPath
+  }
+  ticket.task = resolveMainTarget(ticket, own ? ticket.target : null)
+  return ticket.task
+}
+function navigateMain(view, target = null, replace = false) {
+  if (!mainAlive || route.name !== 'Main') return Promise.resolve(false)
+  if (view === 'companion' && activeView.value !== 'companion' && tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) return Promise.resolve(false)
+  if (view === 'companion' && activeView.value !== 'companion') {
+    viewBeforeTavern.value = activeView.value
+    const selected = displayTarget.value
+    chatBeforeTavern.value = selected?.kind === 'agent' ? { id: AI_ASSISTANT_CHAT_ID, sessionId: selected.sessionId }
+      : selected?.kind === 'chat' ? chatStore.activeChat : null
+  }
+  const state = readMainState(route.query)
+  const location = mainLocation(view, route.query, {
+    view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id, sessionId: chatBeforeTavern.value?.sessionId,
+    contactId: state.contactId, groupId: state.groupId
+  }, target)
+  invalidatePendingNavigation()
+  const ticket = { generation: ++navigationGeneration.value, account: userStore.captureSession(), view, committed: false,
+    from: route.fullPath, path: router.resolve(location).fullPath, target }
+  clearDisplayedSelection(); contentPending.value = Boolean(target) || view === 'companion'
+  return new Promise(resolve => {
+    ticket.finish = resolve; pendingNavigation = ticket
+    const commit = async () => {
+      let opened = false
+      try {
+        if (!navigationCurrent(ticket, true)) return
+        ticket.committed = true
+        if (route.fullPath !== ticket.path) await router[replace ? 'replace' : 'push'](location)
+        if (!navigationCurrent(ticket)) return
+        opened = await (ticket.task || applyMainRoute(ticket))
+        if (!navigationCurrent(ticket)) return
+        opened = target ? opened : true
+      } catch (error) { if (navigationCurrent(ticket, true)) ElMessage.error(error?.message || t('common.failed')) }
+      finally { if (pendingNavigation === ticket) pendingNavigation = null; resolve(opened && navigationCurrent(ticket)) }
+    }
+    if (view === 'companion') {
+      const intent = navigationIntent.capture()
+      enterTavern(() => { if (navigationIntent.current(intent)) commit(); else resolve(false) })
+    } else {
+      navigationIntent.invalidate()
+      if (tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) tavernEntrance.cancel()
+      commit()
+    }
+  })
+}
+// Public navigation is bare; content entries use the separate, ordered target commit.
+const setActiveView = view => navigateMain(view)
+function openMainTarget(target, { replace = false } = {}) {
+  const view = { agent: 'ai', chat: 'chats', contact: 'contacts', group: 'groups', role: 'companion' }[target?.kind]
+  if (!view || !readMainState(mainLocation(view, {}, {}, target).query).target) return Promise.resolve(false)
+  return navigateMain(view, target, replace)
+}
+async function openContactConversation(contact) {
+  if (!mainAlive || route.name !== 'Main' || !userStore.isLoggedIn) return false
+  const request = ++contactRequest, context = captureMainContext()
+  const current = () => request === contactRequest && context()
+  try {
+    const chat = await chatStore.createDirectChat(userStore.currentUser.id, contact, { select: false })
+    if (!current() || !chat) return false
+    return openMainTarget({ kind: 'chat', id: chat.id, chat })
+  } catch (error) { if (current()) ElMessage.error(error?.message || t('common.failed')); return false }
+}
+const isAiChat = computed(() => activeView.value === 'ai' && displayTarget.value?.kind === 'agent' &&
+  displayTarget.value.generation === navigationGeneration.value && String(displayTarget.value.owner) === String(userStore.currentUser?.id) &&
+  sameAccountSession(displayTarget.value.account, userStore.captureSession()) && displayTarget.value.sessionId === (agentStore.sessionId || null) && chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID)
+const isRoleConversation = computed(() => activeView.value === 'companion' && displayTarget.value?.kind === 'role' &&
+  displayTarget.value.generation === navigationGeneration.value && String(displayTarget.value.owner) === String(userStore.currentUser?.id) &&
+  sameAccountSession(displayTarget.value.account, userStore.captureSession()) && String(companionStore.rolesOwnerId) === String(userStore.currentUser?.id) &&
+  String(displayTarget.value.id) === String(companionStore.activeRole?.id))
 const mobileMiddleVisible = computed(() => {
   if (!isMobile.value) return false
-  if (activeView.value === 'companion') return mobileRoleChatOpen.value && !!companionStore.activeRole
+  if (activeView.value === 'companion') return mobileRoleChatOpen.value && isRoleConversation.value
   if (activeView.value === 'ai') return isAiChat.value
-  return activeView.value === 'chats' && !!chatStore.activeChat
+  return activeView.value === 'chats' && displayTarget.value?.kind === 'chat' && String(displayTarget.value.id) === String(chatStore.activeChat?.id)
 })
 const returnToMobileList = () => {
   showRightPanel.value = false
@@ -304,12 +459,14 @@ const returnToMobileList = () => {
     mobileRoleChatOpen.value = false
     return
   }
-  chatStore.clearActiveChat()
+  setActiveView(activeView.value)
 }
 provide('mobileMiddleVisible', mobileMiddleVisible)
 provide('returnToMobileList', returnToMobileList)
-provide('openRoleConversation', () => {
-  if (mainAlive && route.name === 'Main' && activeView.value === 'companion') mobileRoleChatOpen.value = true
+provide('openRoleConversation', (callerCurrent = () => true) => {
+  if (mainAlive && route.name === 'Main' && activeView.value === 'companion' && companionStore.activeRole && callerCurrent()) {
+    return openMainTarget({ kind: 'role', id: companionStore.activeRole.id })
+  }
 })
 
 // ── Entering the tavern ──────────────────────────────────────────────────────
@@ -338,6 +495,14 @@ const enterTavern = (commit) => {
   })
 }
 
+// ESC/call cancellation before the stage commits must also settle its navigation
+// promise. A legitimate committed own transition is not an external cancellation.
+watch(() => tavernEntrance.state.phase, phase => {
+  if (phase === ENTRANCE_PHASE.IDLE && pendingNavigation?.view === 'companion' && !pendingNavigation.committed) {
+    navigationIntent.invalidate(); invalidatePendingNavigation(); ++navigationGeneration.value; contentPending.value = false
+  }
+}, { flush: 'sync' })
+
 // A call must never ring behind the stage: the entrance yields to it immediately.
 watch(
   () => callStore.callStatus,
@@ -358,59 +523,179 @@ const openPalette = () => {
   paletteOpen.value = true
 }
 
-const openAiAssistant = async () => {
-  await setActiveView('ai')
-  // The mobile view effect clears the active chat; this entry must still open the conversation.
-  activateAssistantChat()
-}
+const openAiAssistant = () => openMainTarget({ kind: 'agent', sessionId: agentStore.sessionId || null })
 
-// Homepage prompts use the same owned session, scope binding and SSE turn as the workbench.
+
+// Welcome empty-state prompts use the same owned session, scope binding and SSE turn as the workbench.
 // No persisted chat, attachment, KB selection or read authorization is fabricated here.
 const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref('')
+const WELCOME_EMPTY_VIEWS = new Set(['chats', 'contacts', 'groups', 'ai'])
 let welcomeRequest = 0, welcomeDestination = null
-watch(() => [route.fullPath, chatStore.activeChat?.id], ([path, chatId]) => {
-  if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID)) return
+const isWelcomeEmptyView = (view) =>
+  WELCOME_EMPTY_VIEWS.has(view) &&
+  !displayTarget.value && !contentPending.value &&
+  !chatStore.activeChat &&
+  !isAiChat.value &&
+  !(view === 'contacts' && (selectedContactId.value != null || Boolean(route.query?.contactId))) &&
+  !(view === 'groups' && (selectedGroupId.value != null || Boolean(route.query?.groupId)))
+watch(() => [route.fullPath, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value], ([path, chatId, contactId, groupId]) => {
+  if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID) && contactId == null && groupId == null) return
   welcomeRequest++; welcomeDestination = null; welcomeBusy.value = false
+}, { flush: 'sync' })
+watch(() => [navigationGeneration.value, route.name, route.fullPath, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value], ([generation, name, path, chatId, contactId, groupId]) => {
+  if (!handoffBusy.value && handoffDestination === null && handoffSessionId === null) return
+  const transition = handoffTransition
+  // Only this request's exact from→owned-target navigation may advance its generation.
+  // Generic callers and any later same-item/ABA navigation keep the ordinary guard.
+  const ownTransition = transition && mainAlive && name === 'Main' &&
+    transition.request === handoffRequest && handoffTransitionTicket === handoffRequest &&
+    generation === transition.generation && handoffSourceGeneration === transition.fromGeneration &&
+    handoffTargetGeneration === transition.generation && handoffSessionId === transition.sid &&
+    sameAccountSession(transition.account, userStore.captureSession()) &&
+    (path === transition.from || path === transition.path) && contactId == null && groupId == null &&
+    (!chatId || chatId === AI_ASSISTANT_CHAT_ID || path === transition.from && String(chatId) === String(handoffStartChatId))
+  if (ownTransition) return
+  if (name === 'Main' && (generation === handoffSourceGeneration || generation === handoffTargetGeneration) &&
+    !shouldCancelHandoffOnNavigation({
+      destination: handoffDestination, path, chatId, contactId, groupId,
+      aiChatId: AI_ASSISTANT_CHAT_ID, startPath: handoffStartPath, startChatId: handoffStartChatId
+    })) return
+  resetHandoffState()
+}, { flush: 'sync' })
+watch(() => agentStore.sessionId, (sid) => {
+  if (handoffSessionId !== null && sid !== handoffSessionId) {
+    resetHandoffState()
+  }
 }, { flush: 'sync' })
 watch(() => [userStore.currentUser?.id, userStore.token], () => {
   welcomeRequest++; welcomeDestination = null
   welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false
+  resetHandoffState()
 }, { flush: 'sync' })
+
+// Manual workbench handoff from regular chat private AI extraction:
+// reuses an already-synced session (or creates one if needed), commits an explicit owned AI target,
+// waits for AgentChatView mount/hydration, then preselects scope and draft (never auto-confirms or sends).
+const handleChatAiHandoff = async ({ chat, title, draftText, sid: syncedSid = null, attachmentId = null, attachmentName = '', taskCount = 0 } = {}) => {
+  if (!chat?.id || !draftText || !mainAlive || route.name !== 'Main' || !userStore.isLoggedIn) return
+  if (handoffBusy.value || agentStore.streaming || agentStore.switching || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) {
+    ElMessage.warning(t('chat.ai.handoffBusy'))
+    return
+  }
+  if (activeView.value !== 'chats' || displayTarget.value?.kind !== 'chat' ||
+    String(displayTarget.value.id) !== String(chat.id) || String(chatStore.activeChat?.id) !== String(chat.id)) {
+    ElMessage.error(t('chat.ai.handoffFailed'))
+    return
+  }
+
+  const request = ++handoffRequest
+  const account = userStore.captureSession(), sourceCurrent = captureMainContext()
+  const startChatId = chat.id, startPath = route.fullPath, sourceGeneration = navigationGeneration.value
+  const targets = resolveHandoffTargets(chat, userStore.currentUser?.id)
+  const sameAccount = () => mainAlive && sameAccountSession(account, userStore.captureSession())
+  const stillOnSource = () =>
+    request === handoffRequest && sourceCurrent() && sameAccount() &&
+    navigationGeneration.value === sourceGeneration &&
+    String(chatStore.activeChat?.id) === String(startChatId) &&
+    tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
+  const stillOnAi = sid =>
+    request === handoffRequest && sameAccount() && route.name === 'Main' &&
+    activeView.value === 'ai' && navigationGeneration.value === handoffTargetGeneration &&
+    handoffDestination !== null && route.fullPath === handoffDestination &&
+    handoffSessionId === sid && agentStore.sessionId === sid &&
+    isAiChat.value && displayTarget.value?.sessionId === sid &&
+    tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
+
+  handoffDestination = null
+  handoffSessionId = null
+  handoffTransitionTicket = null
+  handoffTransition = null
+  handoffStartPath = startPath
+  handoffStartChatId = startChatId
+  handoffSourceGeneration = sourceGeneration
+  handoffTargetGeneration = null
+  handoffBusy.value = true
+  try {
+    let sid = syncedSid
+    if (sid) {
+      await agentStore.switchSession(sid)
+      agentStore.loadSessions().catch(() => {})
+    } else {
+      sid = await agentStore.newSession(title, stillOnSource)
+    }
+    if (!stillOnSource()) return
+    if (agentStore.sessionId !== sid) {
+      ElMessage.error(t('chat.ai.handoffFailed'))
+      return
+    }
+    const target = { kind: 'agent', sessionId: sid, verified: true }
+    handoffSessionId = sid
+    handoffDestination = router.resolve(mainLocation('ai', route.query, {}, target)).fullPath
+    handoffTargetGeneration = sourceGeneration + 1
+    handoffTransition = { request, account, sid, from: startPath, path: handoffDestination,
+      fromGeneration: sourceGeneration, generation: handoffTargetGeneration }
+    handoffTransitionTicket = request
+    let opened = false
+    try {
+      opened = await openMainTarget(target)
+    } finally {
+      if (handoffTransitionTicket === request) { handoffTransitionTicket = null; handoffTransition = null }
+    }
+    if (!opened || !stillOnAi(sid)) {
+      if (request === handoffRequest && sameAccount()) ElMessage.error(t('chat.ai.handoffFailed'))
+      return
+    }
+    await nextTick()
+    if (!stillOnAi(sid)) return
+    const prepared = await middlePanelRef.value?.prepareAgentHandoff({
+      sid, targets, chatType: chat.type, draftText, attachmentId, attachmentName, taskCount,
+      isCurrent: () => stillOnAi(sid)
+    })
+    if (!prepared && stillOnAi(sid)) ElMessage.error(t('chat.ai.handoffFailed'))
+  } catch {
+    if (request === handoffRequest && sameAccount()) ElMessage.error(t('chat.ai.handoffFailed'))
+  } finally {
+    if (request === handoffRequest) {
+      handoffDestination = null
+      handoffSessionId = null
+      handoffTransitionTicket = null
+      handoffTransition = null
+      handoffStartPath = null
+      handoffStartChatId = null
+      handoffSourceGeneration = null
+      handoffTargetGeneration = null
+      handoffBusy.value = false
+    }
+  }
+}
 const sendWelcomePrompt = async (value) => {
   const text = (value || '').trim()
-  if (!text || text.length > 4000 || !mainAlive || route.name !== 'Main' || activeView.value !== 'chats' || chatStore.activeChat || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
-  const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession()
-  const sameAccount = () => {
-    const current = userStore.captureSession()
-    return mainAlive && current.revision === account.revision && current.owner === account.owner && current.token === account.token && current.storedToken === account.storedToken && current.storedUser === account.storedUser
-  }
-  const preparing = () => request === welcomeRequest && sameAccount() && route.name === 'Main' && activeView.value === 'chats' && !chatStore.activeChat
-  let sid
+  if (!text || Array.from(text).length > 4000 || !mainAlive || route.name !== 'Main' || !isWelcomeEmptyView(activeView.value) || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const entryView = activeView.value
+  const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession(), originCurrent = captureMainContext()
+  const sameAccount = () => mainAlive && sameAccountSession(account, userStore.captureSession())
+  const preparing = () => request === welcomeRequest && originCurrent() && activeView.value === entryView && isWelcomeEmptyView(activeView.value) && tavernEntrance.state.phase === ENTRANCE_PHASE.IDLE
+  let sid, turnCurrent = preparing
   welcomeBusy.value = true; welcomeError.value = ''
   try {
-    sid = await agentStore.newSession()
+    sid = await agentStore.newSession(undefined, preparing)
     if (!preparing() || agentStore.sessionId !== sid) return
     const workspace = useAgentWorkspaceStore()
-    // A new unbound session must not inherit the previous session's scope or files.
     workspace.select(sid)
-    await workspace.loadScope(sid)
+    await workspace.loadScope(sid, preparing)
     if (!preparing() || agentStore.sessionId !== sid) return
-    welcomeDestination = router.resolve(mainLocation('ai', route.query, {
-      view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id
-    })).fullPath
-    // Reuse the existing AI entry steps, but only activate after this request's navigation succeeds.
-    await setActiveView('ai')
-    if (request !== welcomeRequest || !sameAccount() || route.name !== 'Main' || activeView.value !== 'ai' || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
-    activateAssistantChat()
-    if (!isAiChat.value) return
-    welcomeDestination = null
+    const target = { kind: 'agent', sessionId: sid, verified: true }
+    welcomeDestination = router.resolve(mainLocation('ai', route.query, {}, target)).fullPath
+    const pending = openMainTarget(target), generation = navigationGeneration.value
+    const opened = await pending
+    if (!opened || generation !== navigationGeneration.value || request !== welcomeRequest || !sameAccount() || !isAiChat.value || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
+    turnCurrent = captureMainContext(); welcomeDestination = null
     await agentStore.sendMessage(text)
-    if (sameAccount() && agentStore.sessionId === sid && welcomeDraft.value === original) welcomeDraft.value = ''
+    if (turnCurrent() && agentStore.sessionId === sid && welcomeDraft.value === original) welcomeDraft.value = ''
   } catch (err) {
-    if (request !== welcomeRequest || !sameAccount() || (sid && agentStore.sessionId !== sid)) return
+    if (request !== welcomeRequest || !turnCurrent() || !sameAccount() || sid && agentStore.sessionId !== sid) return
     welcomeError.value = err?.response?.data?.message || err?.message || t('common.failed')
-    // Before navigation this is inline; afterwards the existing AI view owns the turn.
-    if (activeView.value === 'ai' && isAiChat.value) ElMessage.error(welcomeError.value)
+    if (isAiChat.value) ElMessage.error(welcomeError.value)
   } finally {
     if (request === welcomeRequest) { welcomeBusy.value = false; welcomeDestination = null }
   }
@@ -419,30 +704,27 @@ const sendWelcomePrompt = async (value) => {
 const agentHistoryFocusSignal = ref(0)
 const focusAgentHistory = () => {
   if (activeView.value !== 'ai') return
-  if (isMobile.value) chatStore.clearActiveChat()
+  if (isMobile.value) setActiveView('ai')
   else if (listCollapsed.value) listCollapsed.value = false
   agentHistoryFocusSignal.value++
 }
 
 const creatingAgentSession = ref(false)
 const newAgentSession = async () => {
-  if (activeView.value !== 'ai' || creatingAgentSession.value || agentStore.streaming || agentStore.switching) return
+  if (!mainAlive || route.name !== 'Main' || activeView.value !== 'ai' || !userStore.isLoggedIn || creatingAgentSession.value || agentStore.streaming || agentStore.switching) return
+  // New is a fresh content intent even while an older same-module owned GET is pending.
+  invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection()
+  const current = captureMainContext(), account = userStore.captureSession()
   creatingAgentSession.value = true
   try {
-    await agentStore.newSession()
-    // Don't navigate back into AI if the user left during the request.
-    if (activeView.value === 'ai') {
-      await openAiAssistant()
-      // Visiting AI on mobile shows its list; a successful new session instead
-      // opens that session. Wait for route effects so they cannot clear it again.
-      if (mainAlive && route.name === 'Main' && activeView.value === 'ai') activateAssistantChat()
-    }
-    ElMessage.success(t('agent.history.created'))
-  } catch (err) {
-    ElMessage.error(err.message || t('common.failed'))
-  } finally {
-    creatingAgentSession.value = false
-  }
+    const sid = await agentStore.newSession(undefined, current)
+    // A late creation remains in owned history. Navigation never deletes or reopens it.
+    if (!current() || sid !== agentStore.sessionId) return
+    const pending = openMainTarget({ kind: 'agent', sessionId: sid, verified: true }), generation = navigationGeneration.value
+    const opened = await pending
+    if (opened && generation === navigationGeneration.value && sameAccountSession(account, userStore.captureSession()) && agentStore.sessionId === sid) ElMessage.success(t('agent.history.created'))
+  } catch (err) { if (current()) ElMessage.error(err?.message || t('common.failed')) }
+  finally { if (mainAlive && sameAccountSession(account, userStore.captureSession())) creatingAgentSession.value = false }
 }
 
 const markAllRead = () => {
@@ -455,11 +737,13 @@ const handlePaletteAction = (command) => {
   switch (command) {
     case 'search':
       // Focus the left-pane search field the palette points at.
-      Promise.resolve(setActiveView('chats')).then(async () => {
-        if (!mainAlive || route.name !== 'Main' || activeView.value !== 'chats') return
+      Promise.resolve(setActiveView('chats')).then(async opened => {
+        if (!opened) return
+        const current = captureMainContext()
+        if (!current() || activeView.value !== 'chats') return
         if (!isMobile.value && listCollapsed.value) toggleList()
         await nextTick()
-        if (!mainAlive || route.name !== 'Main' || activeView.value !== 'chats') return
+        if (!current() || activeView.value !== 'chats') return
         layoutRoot.value?.querySelector('.left-panel input[type="text"]')?.focus()
       })
       break
@@ -473,7 +757,7 @@ const handlePaletteAction = (command) => {
       markAllRead()
       break
     case 'ai':
-      openAiAssistant()
+      setActiveView('ai')
       break
     case 'nav-1':
       setActiveView('chats')
@@ -504,6 +788,7 @@ const isTypingTarget = (el) =>
   !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
 
 const handleCollapseKey = (event) => {
+  if (!mainAlive || route.name !== 'Main') return
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (isTypingTarget(event.target)) return
   if (paletteOpen.value) return
@@ -519,7 +804,7 @@ const handleCollapseKey = (event) => {
 // Global ⌘K / Ctrl+K + the shortcuts the palette advertises.
 const handleGlobalKeydown = (event) => {
   // Bubble on window: document capture (e.g. artifact tabs 1–3) gets first refusal.
-  if (event.defaultPrevented || event.isComposing || hasBlockingOverlay()) return
+  if (!mainAlive || route.name !== 'Main' || event.defaultPrevented || event.isComposing || hasBlockingOverlay()) return
   handleCollapseKey(event)
   const mod = event.metaKey || event.ctrlKey
   if (!mod) return
@@ -545,7 +830,7 @@ const handleGlobalKeydown = (event) => {
     setActiveView('groups')
   } else if (key === 'j') {
     event.preventDefault()
-    openAiAssistant()
+    setActiveView('ai')
   } else if (key === '/') {
     event.preventDefault()
     paletteOpen.value = true
@@ -559,14 +844,27 @@ const handleGlobalKeydown = (event) => {
 const toggleRightPanel = () => {
   showRightPanel.value = !showRightPanel.value
 }
-const messageLocation = ref(null)
 provide('messageLocation', messageLocation)
-provide('locateMessage', message => { messageLocation.value = { ...message, request: Date.now() } })
+provide('locateMessage', async message => {
+  if (!message || !mainAlive || route.name !== 'Main') return
+  const chat = chatStore.sortedChats.find(c => String(c.id) === String(message.chatId) && c.id !== AI_ASSISTANT_CHAT_ID && c.type !== 'AI')
+  const account = userStore.captureSession(), pending = openMainTarget({ kind: 'chat', id: message.chatId, chat }), generation = navigationGeneration.value
+  const opened = await pending
+  if (opened && generation === navigationGeneration.value && sameAccountSession(account, userStore.captureSession()) && activeView.value === 'chats' && String(displayTarget.value?.id) === String(message.chatId)) {
+    messageLocation.value = { ...message, request: navigationGeneration.value }
+  }
+})
 provide('toggleRightPanel', toggleRightPanel)
 provide('showRightPanel', showRightPanel)
 provide('isMobile', isMobile)
 provide('activeView', activeView)
 provide('setActiveView', setActiveView)
+provide('displayTarget', displayTarget)
+provide('navigationGeneration', navigationGeneration)
+provide('captureMainContext', captureMainContext)
+provide('openMainTarget', openMainTarget)
+provide('openAiAssistant', openAiAssistant)
+provide('openContactConversation', openContactConversation)
 provide('openPalette', openPalette)
 provide('topBarSearch', ref(''))
 provide('navCollapsed', navCollapsed)
@@ -584,7 +882,7 @@ provide('creatingAgentSession', creatingAgentSession)
 const workbenchActions = new Set(['providers', 'knowledge', 'memory', 'tune', 'scope', 'workspace', 'files', 'tasks', 'mcp', 'artifacts'])
 let workbenchActionGeneration = 0
 // Values alone cannot detect ai→other→ai or A→B→A during an await.
-watch(() => [activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => {
+watch(() => [navigationGeneration.value, activeView.value, agentStore.sessionId, userStore.currentUser?.id, userStore.token], () => {
   ++workbenchActionGeneration
 }, { flush: 'sync' })
 onUnmounted(() => { ++workbenchActionGeneration })
@@ -593,19 +891,19 @@ const openWorkbenchAction = async (action, context = {}) => {
   if (!mainAlive || route.name !== 'Main' || activeView.value !== 'ai' || !userStore.isLoggedIn || !context || typeof context !== 'object') return false
   if (context.ownerId != null && String(context.ownerId) !== String(userStore.currentUser?.id)) return false
   if (Object.hasOwn(context, 'sessionId') && String(context.sessionId ?? '') !== String(agentStore.sessionId ?? '')) return false
-  const account = userStore.captureSession(), sid = agentStore.sessionId, generation = workbenchActionGeneration
-  const current = () => {
-    const now = userStore.captureSession()
-    return mainAlive && generation === workbenchActionGeneration && route.name === 'Main' && activeView.value === 'ai' && agentStore.sessionId === sid &&
-      now.revision === account.revision && now.owner === account.owner && now.token === account.token &&
-      now.storedToken === account.storedToken && now.storedUser === account.storedUser
-  }
+  const account = userStore.captureSession(), sid = agentStore.sessionId
+  let current = captureMainContext()
   try {
-    // A mobile list has no ChatView yet. Open the existing virtual chat, not a new session.
-    if (!isAiChat.value) await openAiAssistant()
+    if (!isAiChat.value) {
+      const pending = openAiAssistant(), navigation = navigationGeneration.value
+      const opened = await pending
+      if (!opened || navigation !== navigationGeneration.value || !sameAccountSession(account, userStore.captureSession()) || agentStore.sessionId !== sid) return false
+    }
+    const generation = ++workbenchActionGeneration, target = displayTarget.value, contextCurrent = captureMainContext()
+    current = () => contextCurrent() && generation === workbenchActionGeneration && target === displayTarget.value && isAiChat.value && agentStore.sessionId === sid
     await nextTick()
     if (!current()) return false
-    return middlePanel.value?.openWorkbenchAction(action) ?? false
+    return middlePanelRef.value?.openWorkbenchAction(action) ?? false
   } catch (error) {
     if (current()) ElMessage.error(error?.message || t('common.failed'))
     return false
@@ -618,44 +916,66 @@ provide('openWorkbenchAction', openWorkbenchAction)
 const createGroupSignal = ref(0)
 provide('createGroupSignal', createGroupSignal)
 const requestCreateGroup = async () => {
-  await setActiveView('groups')
-  if (mainAlive && route.name === 'Main' && activeView.value === 'groups') createGroupSignal.value += 1
+  const pending = setActiveView('groups'), generation = navigationGeneration.value, account = userStore.captureSession()
+  const opened = await pending
+  if (opened && mainAlive && generation === navigationGeneration.value && sameAccountSession(account, userStore.captureSession()) && route.name === 'Main' && activeView.value === 'groups') createGroupSignal.value += 1
 }
 provide('requestCreateGroup', requestCreateGroup)
 
 // Which contact / group the directory panes have selected. The middle pane
 // shows that record's detail card (Prism c2 / c3); null keeps the old view.
-const selectedContactId = ref(readMainState(route.query).contactId)
-const selectedGroupId = ref(readMainState(route.query).groupId)
 provide('selectedContactId', selectedContactId)
 provide('selectedGroupId', selectedGroupId)
-watch(() => route.fullPath, () => {
-  if (tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE && (route.name !== 'Main' || activeView.value !== 'companion')) {
-    navigationIntent.invalidate()
-    tavernEntrance.cancel()
-  }
-  if (route.name !== 'Main') return
-  const state = readMainState(route.query)
-  selectedContactId.value = state.contactId
-  selectedGroupId.value = state.groupId
-}, { flush: 'sync' })
 watch([selectedContactId, selectedGroupId], ([contactId, groupId]) => {
-  if (!mainAlive || route.name !== 'Main') return
-  const query = { ...route.query }
-  if (contactId) query.contactId = String(contactId)
-  else delete query.contactId
-  if (groupId) query.groupId = String(groupId)
-  else delete query.groupId
-  const location = { name: 'Main', query }
-  if (router.resolve(location).fullPath !== route.fullPath) router.replace(location)
-})
+  if (syncingSelection || !mainAlive || route.name !== 'Main') return
+  const target = activeView.value === 'contacts' && contactId ? { kind: 'contact', id: contactId }
+    : activeView.value === 'groups' && groupId ? { kind: 'group', id: groupId } : null
+  // One ordered commit, not competing ref→query and route→ref replace writers.
+  navigateMain(activeView.value, target, true)
+}, { flush: 'sync' })
+watch(() => [route.name, route.fullPath], () => {
+  // This owned first-sid replacement changes only its address, not its UI intent.
+  if (pendingCanonical && route.fullPath === pendingCanonical.path && canonicalCurrent(pendingCanonical)) return
+  if (tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE && (route.name !== 'Main' || activeView.value !== 'companion')) {
+    navigationIntent.invalidate(); tavernEntrance.cancel()
+  }
+  const owned = pendingNavigation && navigationCurrent(pendingNavigation) ? pendingNavigation : null
+  applyMainRoute(owned)
+}, { immediate: true, flush: 'sync' })
+watch(() => [userStore.currentUser?.id, userStore.token], () => {
+  invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection(); creatingAgentSession.value = false
+}, { flush: 'sync' })
+watch(() => agentStore.sessionId, async (sid, previous) => {
+  const before = displayTarget.value
+  if (!sid || previous || before?.kind !== 'agent' || before.sessionId || before.generation !== navigationGeneration.value ||
+    activeView.value !== 'ai' || chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID || !sameAccountSession(before.account, userStore.captureSession())) return
+  const promoted = { ...before, sessionId: sid }
+  displayTarget.value = promoted
+  const location = mainLocation('ai', route.query, {}, { kind: 'agent', sessionId: sid })
+  const ticket = { target: promoted, sid, account: before.account, generation: before.generation, from: route.fullPath, path: router.resolve(location).fullPath }
+  pendingCanonical = ticket
+  try {
+    if (canonicalCurrent(ticket) && ticket.path !== ticket.from) await router.replace(location)
+    if (!canonicalCurrent(ticket)) return
+  } catch (error) { if (canonicalCurrent(ticket)) ElMessage.error(error?.message || t('common.failed')) }
+  finally { if (pendingCanonical === ticket) pendingCanonical = null }
+}, { flush: 'sync' })
+watch(() => [chatStore.activeChat?.id, agentStore.sessionId], () => {
+  if (!mainAlive || route.name !== 'Main' || !displayTarget.value) return
+  const target = displayTarget.value
+  const lost = target.kind === 'agent' ? chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID || target.sessionId !== (agentStore.sessionId || null)
+    : target.kind === 'chat' ? String(target.id) !== String(chatStore.activeChat?.id) : false
+  // RoleList owns its asynchronous role-data transition; that is not navigation.
+  if (lost) { invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection() }
+}, { flush: 'sync' })
 
 // Title-bar and palette actions open the same contact dialog.
 const addContactSignal = ref(0)
 provide('addContactSignal', addContactSignal)
 provide('requestAddContact', async () => {
-  await setActiveView('contacts')
-  if (mainAlive && route.name === 'Main' && activeView.value === 'contacts') addContactSignal.value += 1
+  const pending = setActiveView('contacts'), generation = navigationGeneration.value, account = userStore.captureSession()
+  const opened = await pending
+  if (opened && mainAlive && generation === navigationGeneration.value && sameAccountSession(account, userStore.captureSession()) && route.name === 'Main' && activeView.value === 'contacts') addContactSignal.value += 1
 })
 
 // Same pattern for the chat header's search button: the search dialog lives
@@ -684,8 +1004,8 @@ onMounted(async () => {
 
   const userId = userStore.currentUser?.id
   if (!userId) return
-  const identityToken = contactStore.captureIdentityRevision()
-  const currentSync = () => mainAlive && userStore.currentUser?.id === userId && contactStore.isIdentityRevisionCurrent(identityToken)
+  const identityToken = contactStore.captureIdentityRevision(), account = userStore.captureSession()
+  const currentSync = () => mainAlive && sameAccountSession(account, userStore.captureSession()) && userStore.currentUser?.id === userId && contactStore.isIdentityRevisionCurrent(identityToken)
 
   try {
     // ── Phase 1: Instant load from IndexedDB cache ──

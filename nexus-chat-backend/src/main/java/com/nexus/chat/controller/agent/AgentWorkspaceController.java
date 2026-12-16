@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,11 +50,12 @@ public class AgentWorkspaceController {
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> upload(
             @PathVariable String sessionId,
             @RequestPart("file") MultipartFile file,
+            @RequestParam(value = "sourceKey", required = false) String sourceKey,
             HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         agentSessionService.mustOwn(userId, sessionId);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
-                agentWorkspaceService.upload(userId, sessionId, file)));
+                agentWorkspaceService.upload(userId, sessionId, file, sourceKey)));
     }
 
     @DeleteMapping("/attachments/{attachmentId}")
@@ -74,18 +76,53 @@ public class AgentWorkspaceController {
                 Map.of("tasks", agentWorkspaceService.listTasks(userId, sessionId))));
     }
 
+    @PostMapping("/tasks")
+    public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createTasksFromItems(
+            @PathVariable String sessionId,
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest httpRequest) {
+        Long userId = requireUserId(httpRequest);
+        agentSessionService.mustOwn(userId, sessionId);
+        if (body == null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A task batch body is required");
+        }
+        Object rawSourceKey = body.get("sourceKey");
+        if (rawSourceKey != null && !(rawSourceKey instanceof String)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "sourceKey must be a string");
+        }
+        Object rawItems = body.get("items");
+        if (!(rawItems instanceof List<?> list)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Task items must be a list");
+        }
+        List<Map<String, Object>> items = new ArrayList<>(list.size());
+        for (Object entry : list) {
+            if (!(entry instanceof Map<?, ?> map)) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Every task item must be an object");
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> pair : map.entrySet()) {
+                if (pair.getKey() instanceof String key) {
+                    item.put(key, pair.getValue());
+                }
+            }
+            items.add(item);
+        }
+        List<Map<String, Object>> created = agentWorkspaceService.createTasksFromItems(
+                userId, sessionId, (String) rawSourceKey, items);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), Map.of("tasks", created)));
+    }
+
     @PatchMapping("/tasks/{taskId}")
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> updateTask(
             @PathVariable String sessionId, @PathVariable String taskId,
             @RequestBody Map<String, Object> body, HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         agentSessionService.mustOwn(userId, sessionId);
-        Object status = body == null ? null : body.get("status");
-        if (!(status instanceof String text)) {
-            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A task status is required");
+        if (body == null || body.isEmpty()) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A task update payload is required");
         }
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
-                agentWorkspaceService.updateTask(userId, sessionId, taskId, text)));
+                agentWorkspaceService.updateTask(userId, sessionId, taskId, body)));
     }
 
     @PostMapping("/artifacts/{artifactId}/patch-preview")

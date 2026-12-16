@@ -13,6 +13,7 @@ async function loadStore(file, f) {
     let source = await readFile(new URL(file, import.meta.url), 'utf8')
     source = source.replace(/from 'pinia'/g, `from '${import.meta.resolve('pinia')}'`).replace(/from 'vue'/g, `from '${import.meta.resolve('vue')}'`)
     source = source.replace(/from '@\/utils\/socialData.mjs'/g, `from '${new URL('../utils/socialData.mjs', import.meta.url).href}'`)
+    source = source.replace(/from '@\/router\/navigation'/g, `from '${new URL('../router/navigation.js', import.meta.url).href}'`)
     const bindings = {
         '@/services/api': 'const { contactAPI, userAPI, chatAPI, resolveFileUrl } = f',
         '@/services/offlineStore': 'const offlineStore = f.offlineStore',
