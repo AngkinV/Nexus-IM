@@ -3,9 +3,9 @@
        screen; members, roles and the pin / mute state come from the existing
        group endpoints and chat store. Sections with no backend data (shared
        files, activity chart, announcement history) are left out. -->
-  <div class="flex-1 flex flex-col bg-surface-container-lowest overflow-hidden relative min-h-0">
+  <div class="group-detail flex-1 flex flex-col bg-surface-container-lowest overflow-hidden relative min-h-0">
     <!-- Header -->
-    <div class="shrink-0 p-space-lg pb-space-md border-b border-outline-variant/20 bg-surface-container-low/40 flex flex-col gap-space-md">
+    <div class="group-detail-head shrink-0 p-space-lg pb-space-md border-b border-outline-variant/20 bg-surface-container-low/40 flex flex-col gap-space-md">
       <div class="flex items-start justify-between flex-wrap gap-space-sm">
         <div class="flex items-center gap-space-md min-w-0">
           <div class="relative w-14 h-14 shrink-0 rounded bg-surface-container-high p-1 flex items-center justify-center border border-outline-variant/40">
@@ -66,9 +66,9 @@
       </div>
     </div>
 
-    <div class="detail-scroll flex-1 overflow-y-auto p-space-lg grid grid-cols-1 xl:grid-cols-12 gap-space-lg content-start">
+    <div class="detail-scroll group-detail-body flex-1 overflow-y-auto p-space-lg grid grid-cols-1 xl:grid-cols-12 gap-space-lg content-start">
       <!-- Members -->
-      <div class="xl:col-span-7 flex flex-col gap-space-md min-w-0">
+      <div class="group-members-col xl:col-span-7 flex flex-col gap-space-md min-w-0">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-space-xs">
             <span class="font-headline-md text-headline-md text-primary font-medium">{{ $t('group.memberList') }}</span>
@@ -80,7 +80,7 @@
           <span v-else-if="loadFailed" class="font-label-sm text-label-sm text-on-surface-variant">{{ $t('group.loadMembersFailed') }}</span>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-space-xs">
+        <div class="group-members-grid grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-space-xs">
           <div
             v-for="m in sortedMembers"
             :key="m.id"
@@ -103,7 +103,7 @@
       </div>
 
       <!-- Preferences -->
-      <div class="xl:col-span-5 flex flex-col gap-space-md min-w-0">
+      <div class="group-prefs-col xl:col-span-5 flex flex-col gap-space-md min-w-0">
         <div class="p-space-md rounded bg-surface-container-low border border-outline-variant/20 flex flex-col gap-space-sm">
           <span class="font-label-md text-label-md text-primary font-semibold">{{ $t('group.preferences') }}</span>
 
@@ -241,11 +241,44 @@ watch(() => JSON.stringify([userStore.currentUser?.id, props.group.id, membershi
 </script>
 
 <style scoped>
+.group-detail {
+  container: group-detail-pane / inline-size;
+}
+
+.group-detail-head {
+  padding: 16px;
+}
+
 .detail-scroll {
+  padding: 16px;
   scrollbar-width: none;
 }
 
 .detail-scroll::-webkit-scrollbar {
   display: none;
+}
+
+@container group-detail-pane (max-width: 820px) {
+  .group-detail-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .group-members-col,
+  .group-prefs-col {
+    grid-column: auto;
+  }
+}
+
+@container group-detail-pane (max-width: 560px) {
+  .group-members-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container group-detail-pane (max-width: 400px) {
+  .group-members-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

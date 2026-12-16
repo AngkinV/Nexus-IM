@@ -6,31 +6,35 @@
     usable with dozens of channels. A channel that cannot answer yet (no model chosen,
     no key) is shown with the reason instead of being hidden.
   -->
-  <span class="model-switcher">
+  <span class="model-switcher" :class="{ 'wb-model-switcher': workbench, 'is-dock': workbench && variant === 'dock', 'is-header': workbench && variant !== 'dock' }">
     <el-popover
       v-model:visible="open"
       trigger="click"
-      placement="bottom-end"
+      :placement="placement"
       :width="340"
       :show-arrow="false"
       :offset="6"
       :disabled="disabled"
       :teleported="true"
-      popper-class="mcs-popper"
+      :popper-class="workbench ? 'mcs-popper wb-overlay wb-model-popper' : 'mcs-popper'"
       @show="onShow"
     >
       <template #reference>
         <button
-          type="button" class="mcs-trigger" :class="{ 'is-open': open }" :disabled="disabled" :title="label"
-          :aria-label="$t('agent.providers.switcher.title')"
+          type="button" class="mcs-trigger" :class="{ 'is-open': open }" :disabled="disabled" :title="workbench && effortLabel ? `${label} · ${effortLabel}` : label"
+          :aria-label="$t('agent.providers.switcher.title')" :aria-expanded="open"
         >
-          <span class="material-symbols-outlined" aria-hidden="true">memory</span>
+          <svg v-if="workbench" class="mcs-star" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5v5.2m0 8.6v5.2M4.3 6.2l4.4 2.8m6.6 6 4.4 2.8m-15.4 0 4.4-2.8m6.6-6 4.4-2.8M2.5 12h5.2m8.6 0h5.2" stroke="currentColor" stroke-linecap="round" stroke-width="2" /></svg>
+          <span v-else class="material-symbols-outlined" aria-hidden="true">memory</span>
           <span class="mcs-trigger-text">{{ label }}</span>
-          <span class="material-symbols-outlined" aria-hidden="true">arrow_drop_down</span>
+          <span v-if="workbench && variant !== 'dock' && (effortShort || effortLabel)" class="mcs-sep" aria-hidden="true">|</span>
+          <span v-if="workbench && (effortShort || effortLabel)" class="mcs-effort">{{ effortShort || effortLabel }}</span>
+          <svg v-if="workbench" class="mcs-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m19.5 8.25-7.5 7.5-7.5-7.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          <span v-else class="material-symbols-outlined" aria-hidden="true">arrow_drop_down</span>
         </button>
       </template>
 
-      <div class="mcs" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="pick(cursorId)" @keydown.esc.stop.prevent="open = false">
+      <div ref="popupContent" class="mcs" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="pick(cursorId)" @keydown.esc.stop.prevent="open = false">
         <div class="mcs-head"><el-input
           ref="search" v-model="query" size="small" clearable
           :placeholder="$t('agent.providers.switcher.search')" :aria-label="$t('agent.providers.switcher.search')"
@@ -38,6 +42,7 @@
           <template #prefix><span class="material-symbols-outlined mcs-search-icon" aria-hidden="true">search</span></template>
         </el-input><el-button text circle :aria-label="$t('common.close')" @click="open = false"><span class="material-symbols-outlined" aria-hidden="true">close</span></el-button></div>
 
+        <p v-if="workbench && effortLabel" class="mcs-effort-note">{{ effortLabel }}</p>
         <el-scrollbar max-height="320px" class="mcs-scroll">
           <div role="listbox" :aria-label="$t('agent.providers.switcher.title')">
             <template v-for="group in groups" :key="group.key">
@@ -87,11 +92,16 @@ const props = defineProps({
   channels: { type: Array, default: () => [] },
   activeId: { type: [Number, String], default: null },
   label: { type: String, default: '' },
+  placement: { type: String, default: 'bottom-end' },
+  effortLabel: { type: String, default: '' },
+  effortShort: { type: String, default: '' },
+  variant: { type: String, default: 'header' },
+  workbench: Boolean,
   disabled: Boolean
 })
 const emit = defineEmits(['select', 'manage'])
 
-const open = ref(false), query = ref(''), cursorId = ref(null), search = ref(null)
+const open = ref(false), query = ref(''), cursorId = ref(null), search = ref(null), popupContent = ref(null)
 const same = (a, b) => a != null && b != null && String(a) === String(b)
 
 const groups = computed(() => groupChannels(props.channels, query.value))
@@ -116,7 +126,8 @@ function move(step) {
   if (!list.length) return
   const at = list.findIndex(c => same(c.id, cursorId.value))
   cursorId.value = list[(at + step + list.length) % list.length].id
-  nextTick(() => globalThis.document?.querySelector(`.mcs-popper [data-channel="${cursorId.value}"]`)?.scrollIntoView?.({ block: 'nearest' }))
+  // Top and bottom pickers share the provider, not each other's popup DOM.
+  nextTick(() => popupContent.value?.querySelector(`[data-channel="${cursorId.value}"]`)?.scrollIntoView?.({ block: 'nearest' }))
 }
 
 function pick(id) {
@@ -131,7 +142,10 @@ function manage() {
   emit('manage')
 }
 
-watch(() => props.disabled, off => { if (off) open.value = false })
+function close() { open.value = false }
+defineExpose({ close })
+watch(() => props.disabled, off => { if (off) close() })
+watch(() => props.workbench, (now, was) => { if (was && !now) close() })
 </script>
 
 <style scoped>

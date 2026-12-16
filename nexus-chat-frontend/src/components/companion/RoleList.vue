@@ -3,11 +3,11 @@
        spoken to first. Mirrors the AI session list so the two canvases read
        the same way. -->
   <div class="role-list-pane flex flex-col h-full min-h-0">
-    <div class="p-space-md flex flex-col gap-space-sm border-b border-outline-variant/20 shrink-0">
+    <div class="role-list-toolbar p-space-md flex flex-col gap-space-sm border-b border-outline-variant/20 shrink-0">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2 min-w-0">
           <span class="material-symbols-outlined text-primary text-[18px]">nightlife</span>
-          <span class="font-headline-md text-[14px] leading-5 tracking-tight text-primary font-medium truncate">{{ $t('leftPanel.navCompanion') }}</span>
+          <span class="role-list-title font-headline-md text-[14px] leading-5 tracking-tight text-primary font-medium truncate">{{ $t('leftPanel.navCompanion') }}</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
           <span
@@ -16,6 +16,9 @@
           <button
             class="blade-collapse-btn w-7 h-7 rounded bg-surface-container-low hover:bg-primary hover:text-on-primary text-on-surface-variant flex items-center justify-center transition-all duration-200 active:scale-90"
             :title="$t('leftPanel.collapseList')"
+            :aria-label="$t('leftPanel.collapseList')"
+            aria-controls="secondary-list"
+            :aria-expanded="true"
             type="button"
             @click="toggleList"
           >
@@ -25,7 +28,7 @@
       </div>
 
       <button
-        class="w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+        class="role-list-action w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
         type="button"
         :disabled="inviting || !userStore.currentUser?.id"
         :title="$t('companion.seats.inviteHint')"
@@ -37,7 +40,7 @@
           <span class="material-symbols-outlined text-[18px] text-primary">
             {{ inviting ? 'progress_activity' : 'add' }}
           </span>
-          <span class="font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">
+          <span class="role-list-action-label font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">
             {{ inviting ? $t('companion.seats.inviting') : $t('companion.seats.invite') }}
           </span>
         </div>
@@ -45,7 +48,7 @@
 
       <button
         v-if="hiddenRoles.length"
-        class="w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+        class="role-list-action w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
         type="button"
         :disabled="isRestoring || inviting || companionStore.isLoading || !userStore.currentUser?.id"
         :title="localT('existingConversation')"
@@ -55,19 +58,19 @@
       >
         <span class="flex items-center gap-2">
           <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">chat_bubble</span>
-          <span class="font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">{{ localT('existingConversation') }}</span>
+          <span class="role-list-action-label font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">{{ localT('existingConversation') }}</span>
         </span>
       </button>
 
       <button
-        class="w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99]"
+        class="role-list-action w-full flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-primary hover:bg-surface-container hover:border-outline-variant transition-all duration-150 active:scale-[0.99]"
         type="button"
         :title="$t('settings.roleAndModel')"
         @click="$router.push('/settings')"
       >
         <div class="flex items-center gap-2">
           <span class="material-symbols-outlined text-[18px] text-primary">tune</span>
-          <span class="font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">{{ $t('companion.roleManage') }}</span>
+          <span class="role-list-action-label font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium">{{ $t('companion.roleManage') }}</span>
         </div>
         <kbd class="px-1.5 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-code text-[11px]">⌘,</kbd>
       </button>
@@ -112,7 +115,7 @@
         <div
           v-for="{ role, preview } in regularRows"
           :key="role.id"
-          class="relative group px-3 py-2.5 rounded-lg transition-all flex items-start gap-3"
+          class="role-row relative group px-3 py-2.5 rounded-lg transition-all flex items-start gap-3"
           :class="
             role.id === companionStore.activeRoleId
               ? 'bg-surface-container border border-outline-variant/40 text-primary'
@@ -139,7 +142,7 @@
             <span class="block flex-1 min-w-0">
               <span class="flex items-center justify-between gap-2">
                 <span
-                  class="block font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium truncate"
+                  class="role-row-title block font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium truncate"
                   :class="role.id === companionStore.activeRoleId ? 'text-primary font-medium' : 'group-hover:text-primary'"
                 >{{ role.name || $t('companion.defaultName') }}</span>
                 <span
@@ -151,7 +154,7 @@
                    her greeting, labelled, before anything has been. The tooltip
                    is the original text, narration and line breaks included. -->
               <span
-                class="block font-body-md text-[13px] leading-[17px] truncate mt-0.5"
+                class="role-row-preview block font-body-md text-[13px] leading-[17px] truncate mt-0.5"
                 :class="role.id === companionStore.activeRoleId ? 'text-on-surface-variant' : 'text-on-surface-variant/70'"
                 :title="preview.title"
               >{{ preview.text }}</span>
@@ -196,7 +199,7 @@
         <div
           v-for="{ role, preview } in guestRows"
           :key="role.id"
-          class="relative group px-3 py-2.5 rounded-lg transition-all flex items-start gap-3"
+          class="role-row relative group px-3 py-2.5 rounded-lg transition-all flex items-start gap-3"
           :class="
             role.id === companionStore.activeRoleId
               ? 'bg-surface-container border border-outline-variant/40 text-primary'
@@ -223,7 +226,7 @@
             <span class="block flex-1 min-w-0">
               <span class="flex items-center justify-between gap-2">
                 <span
-                  class="block font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium truncate"
+                  class="role-row-title block font-label-md text-[14px] leading-[18px] tracking-[0.01em] font-medium truncate"
                   :class="role.id === companionStore.activeRoleId ? 'text-primary font-medium' : 'group-hover:text-primary'"
                 >{{ role.name || $t('companion.defaultName') }}</span>
                 <span
@@ -232,7 +235,7 @@
                 >{{ formatStamp(role.lastMessageAt) }}</span>
               </span>
               <span
-                class="block font-body-md text-[13px] leading-[17px] truncate mt-0.5"
+                class="role-row-preview block font-body-md text-[13px] leading-[17px] truncate mt-0.5"
                 :class="role.id === companionStore.activeRoleId ? 'text-on-surface-variant' : 'text-on-surface-variant/70'"
                 :title="preview.title"
               >{{ preview.text }}</span>

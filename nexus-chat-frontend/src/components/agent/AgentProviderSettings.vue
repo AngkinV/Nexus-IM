@@ -18,6 +18,7 @@
     :z-index="10010"
     append-to-body
     class="provider-settings-dialog"
+    :class="$attrs.class"
   >
     <el-tabs v-model="activeTab" class="purpose-tabs">
       <el-tab-pane :label="$t('agent.providers.tabChat')" name="chat" />
@@ -106,11 +107,12 @@
     append-to-body
     :draggable="!isMobile"
     class="provider-form-dialog"
+    :class="$attrs.class"
   >
     <el-form :model="form" :label-width="isMobile ? '100%' : '110px'" :label-position="isMobile ? 'top' : 'left'" :disabled="saving">
       <el-form-item :label="$t('agent.providers.preset')">
         <el-select
-          v-model="form.preset" filterable :teleported="isMobile" popper-class="provider-form-select" :aria-label="$t('agent.providers.preset')"
+          v-model="form.preset" filterable :teleported="isMobile" :popper-class="['provider-form-select', $attrs.class].filter(Boolean).join(' ')" :aria-label="$t('agent.providers.preset')"
           :placeholder="$t('agent.providers.searchVendors')" @change="applyPreset"
         >
           <el-option-group v-for="group in presetGroups" :key="group.key" :label="$t(`agent.providers.group.${group.key}`)">
@@ -150,7 +152,7 @@
 
       <el-form-item :label="$t('agent.providers.fieldModel')">
         <ProviderModelPicker v-if="formDialog" v-model="form.defaultModel" :provider-id="connectionDirty ? null : form.id"
-          :purpose="form.purpose" :label="$t('agent.providers.fieldModel')" :unavailable-hint="$t('agent.providers.saveForCatalog')" />
+          :purpose="form.purpose" :label="$t('agent.providers.fieldModel')" :popper-class="$attrs.class" :unavailable-hint="$t('agent.providers.saveForCatalog')" />
       </el-form-item>
 
       <el-form-item>
@@ -173,7 +175,7 @@
 </template>
 
 <script setup>
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, useAttrs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
@@ -195,6 +197,7 @@ import ProviderModelPicker from './ProviderModelPicker.vue'
 
 const props = defineProps({ visible: Boolean, initialPurpose: { type:String, default:"chat", validator:v => ["chat","embedding"].includes(v) } })
 const emit = defineEmits(['update:visible'])
+const attrs = useAttrs()
 const visibleModel = computed({
   get: () => props.visible,
   set: (v) => emit('update:visible', v)
@@ -383,7 +386,7 @@ async function removeOne(row) {
         // This dialog is pinned at z-index 10010; ElMessageBox uses the global
         // nextZIndex() counter (~2000), so without an override the confirm box
         // renders behind the dialog. See the unscoped <style> at the end.
-        customClass: 'provider-confirm-on-top',
+        customClass: ['provider-confirm-on-top', attrs.class].filter(Boolean).join(' '),
         modalClass: 'provider-confirm-on-top'
       }
     )
