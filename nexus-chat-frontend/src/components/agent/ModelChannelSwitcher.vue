@@ -21,14 +21,14 @@
     >
       <template #reference>
         <button
-          type="button" class="mcs-trigger" :class="{ 'is-open': open }" :disabled="disabled" :title="workbench && effortLabel ? `${label} · ${effortLabel}` : label"
-          :aria-label="$t('agent.providers.switcher.title')" :aria-expanded="open"
+          type="button" class="mcs-trigger" :class="{ 'is-open': open }" :disabled="disabled" :title="[configuration ? $t('agent.providers.configuration.' + configuration.state) : '', configuration?.stale ? $t('agent.providers.configuration.stale') : configuration?.state === 'configured' ? $t('agent.providers.configuration.hint') : '', label, workbench ? effortLabel : ''].filter(Boolean).join(' · ')" :data-configuration-state="configuration?.state" :aria-busy="configuration?.state === 'loading' || undefined"
+          :aria-label="[$t('agent.providers.switcher.title'), configuration ? $t('agent.providers.configuration.' + configuration.state) : '', label].filter(Boolean).join(' · ')" :aria-expanded="open"
         >
           <svg v-if="workbench" class="mcs-star" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5v5.2m0 8.6v5.2M4.3 6.2l4.4 2.8m6.6 6 4.4 2.8m-15.4 0 4.4-2.8m6.6-6 4.4-2.8M2.5 12h5.2m8.6 0h5.2" stroke="currentColor" stroke-linecap="round" stroke-width="2" /></svg>
           <span v-else class="material-symbols-outlined" aria-hidden="true">memory</span>
-          <span class="mcs-trigger-text">{{ label }}</span>
-          <span v-if="workbench && variant !== 'dock' && (effortShort || effortLabel)" class="mcs-sep" aria-hidden="true">|</span>
-          <span v-if="workbench && (effortShort || effortLabel)" class="mcs-effort">{{ effortShort || effortLabel }}</span>
+          <span class="mcs-trigger-text"><template v-if="configuration">{{ $t('agent.providers.configuration.' + configuration.state) }} · </template>{{ label }}</span>
+          <span v-if="!configuration && workbench && variant !== 'dock' && (effortShort || effortLabel)" class="mcs-sep" aria-hidden="true">|</span>
+          <span v-if="!configuration && workbench && (effortShort || effortLabel)" class="mcs-effort">{{ effortShort || effortLabel }}</span>
           <svg v-if="workbench" class="mcs-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m19.5 8.25-7.5 7.5-7.5-7.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
           <span v-else class="material-symbols-outlined" aria-hidden="true">arrow_drop_down</span>
         </button>
@@ -68,13 +68,14 @@
                 <span class="mcs-vendor">{{ c.vendorLabel }}</span>
               </button>
             </template>
-            <p v-if="!channels.length" class="mcs-empty">{{ $t('agent.providers.switcher.none') }}</p>
+            <p v-if="configuration && ['loading', 'failed'].includes(configuration.state)" class="mcs-empty" role="status">{{ $t('agent.providers.configuration.' + configuration.state) }}<template v-if="configuration.stale"> · {{ $t('agent.providers.configuration.stale') }}</template></p>
+            <p v-else-if="!channels.length" class="mcs-empty">{{ $t('agent.providers.switcher.none') }}</p>
             <p v-else-if="!groups.length" class="mcs-empty">{{ $t('agent.providers.switcher.noMatch') }}</p>
           </div>
         </el-scrollbar>
 
         <div class="mcs-foot">
-          <span class="mcs-count">{{ $t('agent.providers.switcher.count', { n: channels.length }) }}</span>
+          <span v-if="!configuration || !['loading', 'failed'].includes(configuration.state) || configuration.stale" class="mcs-count">{{ $t('agent.providers.switcher.count', { n: channels.length }) }}</span>
           <button type="button" class="mcs-manage" @click="manage">
             <span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ $t('agent.providers.manage') }}
           </button>
@@ -92,6 +93,7 @@ const props = defineProps({
   channels: { type: Array, default: () => [] },
   activeId: { type: [Number, String], default: null },
   label: { type: String, default: '' },
+  configuration: { type: Object, default: null },
   placement: { type: String, default: 'bottom-end' },
   effortLabel: { type: String, default: '' },
   effortShort: { type: String, default: '' },

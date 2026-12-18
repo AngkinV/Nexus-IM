@@ -77,14 +77,14 @@
               </div>
             </div>
             <input ref="picker" type="file" multiple hidden @change="uploadFiles" />
-            <ModelChannelSwitcher ref="modelPicker" :channels="props.channels" :active-id="props.activeProviderId" :label="props.modelLabel" :effort-label="props.effortLabel" :effort-short="props.effortShort" variant="dock" workbench placement="top-start" :disabled="busy" @select="emit('select-provider', $event)" @manage="emit('manage-providers')" />
+            <ModelChannelSwitcher ref="modelPicker" :channels="props.channels" :active-id="props.activeProviderId" :label="props.modelLabel" :configuration="props.modelConfiguration" :effort-label="props.effortLabel" :effort-short="props.effortShort" variant="dock" workbench placement="top-start" :disabled="busy" @select="emit('select-provider', $event)" @manage="emit('manage-providers')" />
           </div>
           <!-- Strictly 2 right controls matching code.html: voice (disabled unwired) + circular send/stop -->
           <div class="send-tools wb-dock-right">
             <button type="button" class="wb-voice-btn" disabled :aria-label="t('voiceUnavailable')" :title="t('voiceUnavailable')">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" stroke-linecap="round" stroke-linejoin="round" /></svg>
             </button>
-            <button v-if="!agent.streaming" type="button" class="send wb-send-btn" :aria-label="g('agent.send')" :title="g('agent.send')" :disabled="!draft.trim() || busy || uploading || scopePending" @click="send">
+            <button v-if="!agent.streaming" type="button" class="send wb-send-btn" :aria-label="g('agent.send')" :title="g('agent.send')" :disabled="!draft.trim() || busy || uploading || scopePending || (props.modelConfiguration && props.modelConfiguration.state !== 'configured')" @click="send">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18" stroke-linecap="round" stroke-linejoin="round" /></svg>
             </button>
             <button v-else type="button" class="send wb-send-btn is-stop" :aria-label="g(agent.messages.at(-1)?.status === 'stop_requested' ? 'agent.stopping' : 'agent.stop')" :title="g(agent.messages.at(-1)?.status === 'stop_requested' ? 'agent.stopping' : 'agent.stop')" :disabled="agent.messages.at(-1)?.status === 'stop_requested'" @click="agent.cancelStream()?.catch?.(() => {})">
@@ -172,6 +172,7 @@ import { formatTaskDueAt, isTaskScheduleConfirmed, isValidTaskDueAt, localInputT
 const props = defineProps({
   options: { type: Object, required: true }, mcpRunAuthorization: { type: Object, default: null },
   channels: { type: Array, default: () => [] }, activeProviderId: { type: [Number, String], default: null },
+  modelConfiguration: { type: Object, default: null },
   modelLabel: { type: String, default: '' }, effortLabel: { type: String, default: '' }, effortShort: { type: String, default: '' }, workbench: Boolean
 })
 const emit = defineEmits(['manage-kb', 'select-provider', 'manage-providers'])
@@ -391,6 +392,7 @@ async function upload(files) {
 async function send() {
   const text = draft.value.trim()
   if (!uiVisible() || !text || busy.value || uploading.value || composing.value || scopePending.value) return
+  if (props.modelConfiguration && props.modelConfiguration.state !== 'configured') { errorText.value = g('agent.providers.configuration.' + props.modelConfiguration.state); return }
   const current = composerContext(), original = draft.value, account = user.captureSession(), token = globalThis.crypto.randomUUID()
   const attachmentIds = [...selection.value]
   submitting.value = true; errorText.value = ''; pendingSend.value = { token, text: original, attachmentIds }; draft.value = ''
@@ -573,8 +575,8 @@ textarea::placeholder{color:var(--field-placeholder)}
 .scope-reason-banner{justify-content:flex-start;color:var(--nx-text-secondary)}
 .scope-guide-btn,.scope-primary-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11.5px;font-weight:500;cursor:pointer}
 .scope-guide-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
-.scope-primary-btn{border-color:var(--nx-chat-accent,var(--nx-primary));background:var(--nx-chat-accent,var(--nx-primary));color:var(--wb-on-solid,var(--nx-on-primary,#2f3131))}
-.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-on-solid,var(--nx-on-primary,#2f3131))}
+.scope-primary-btn{border-color:var(--wb-text-strong,var(--nx-primary));background:var(--wb-text-strong,var(--nx-primary));color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
+.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
 .scope-guide-close{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;color:var(--nx-text-secondary)}
 .scope-guide-close:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}
 .workspace h4{font-weight:600;margin:14px 0 6px}

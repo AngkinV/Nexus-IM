@@ -15,7 +15,7 @@
         </div>
         <!-- Strictly 2 primary controls matching code.html: model pill + right panel button -->
         <div class="header-actions wb-chat-right">
-          <ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" variant="header" workbench :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
+          <ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :configuration="modelConfiguration" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" variant="header" workbench :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
           <el-dropdown trigger="click" placement="bottom-end" popper-class="wb-overlay wb-chat-menu" @command="more">
             <button ref="boardTrigger" type="button" class="wb-panel-btn" :title="`${t('rightPanel')} · ⌘E`" :aria-label="t('rightPanel')" :aria-expanded="executionBoard?.expanded ?? false" :aria-controls="executionBoard?.detailsId">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3.75 5.25h16.5m-16.5 13.5h16.5M15 5.25v13.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -86,7 +86,7 @@
         <span class="wb-run-arrow" aria-hidden="true">›</span>
       </button>
     </div>
-    <AgentComposer ref="composer" :options="options" :channels="providers.chatProviders" :active-provider-id="selectedProviderId" :model-label="modelLabel" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" :workbench="isWorkbench" @select-provider="selectProvider" @manage-providers="providersOpen = true" @manage-kb="kbOpen = true" />
+    <AgentComposer ref="composer" :options="options" :channels="providers.chatProviders" :active-provider-id="selectedProviderId" :model-label="modelLabel" :model-configuration="modelConfiguration" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" :workbench="isWorkbench" @select-provider="selectProvider" @manage-providers="providersOpen = true" @manage-kb="kbOpen = true" />
     <AgentArtifactDrawer v-if="isWorkbench || drawerOpen" :key="user.currentUser?.id" v-model:visible="drawerOpen" :session-id="agent.sessionId || ''" :artifact="selectedFile" :run="fileRun" :artifacts="files" :class="isWorkbench ? 'wb-overlay wb-artifact-drawer' : undefined" @select="openArtifact" />
     <AgentProviderSettings v-if="isWorkbench || providersOpen" :key="user.currentUser?.id" v-model:visible="providersOpen" :class="isWorkbench ? 'wb-overlay wb-provider-dialog' : undefined" />
     <KnowledgeBaseManager v-if="isWorkbench || kbOpen" :key="user.currentUser?.id" v-model:visible="kbOpen" :class="isWorkbench ? 'wb-overlay wb-knowledge-dialog' : undefined" />
@@ -126,8 +126,8 @@ import { processMessages } from './processMessages.js'
 
 const { t: g } = useI18n({ useScope:'global' })
 const { t } = useI18n({ useScope:'local', messages: {
-  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning effort is not connected.',effortShort:'default',scopeNone:'No scope selected',scopePending:'Confirm · {n} scope',scopeConfirmed:'Confirmed · {n} scope',board:'Execution board',hideBoard:'Hide execution board'},
-  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位暂未接入，仅支持参数调优。',effortShort:'未接入',scopeNone:'未选读取范围',scopePending:'待确认 · {n} 个范围',scopeConfirmed:'已确认 · {n} 个范围',board:'执行看板',hideBoard:'收起执行看板'}
+  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',scopeNone:'No scope selected',scopePending:'Confirm · {n} scope',scopeConfirmed:'Confirmed · {n} scope',board:'Execution board',hideBoard:'Hide execution board'},
+  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',scopeNone:'未选读取范围',scopePending:'待确认 · {n} 个范围',scopeConfirmed:'已确认 · {n} 个范围',board:'执行看板',hideBoard:'收起执行看板'}
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
@@ -172,9 +172,13 @@ watch(() => ({ ...options }), value => {
 }, { flush: 'sync' })
 const lastReply = computed(() => agent.messages.findLast(m => m.role === 'assistant') || null)
 const files = computed(() => agent.messages.flatMap(m => m.artifacts || []))
-const activeChannel = computed(() => providers.chatProviders.find(x => x.id === agent.activeProviderId) || providers.defaultProvider || null)
-const selectedProviderId = computed(() => agent.activeProviderId ?? activeChannel.value?.id ?? null)
-const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p.displayName || p.provider,p.defaultModel].filter(Boolean).join(' · ') : t('server') })
+const modelConfiguration = computed(() => providers.configurationFor(agent.activeProviderId))
+const activeChannel = computed(() => modelConfiguration.value.provider)
+const selectedProviderId = computed(() => activeChannel.value?.id ?? null)
+const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p.displayName || p.provider,p.defaultModel].filter(Boolean).join(' · ') : g('agent.providers.switcher.title') })
+watch(() => [providers.loaded, providers.loading, providers.lastError, providers.chatProviders, agent.activeProviderId], () => {
+  if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null && !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
+}, { immediate: true, flush: 'sync' })
 const scopeLabel = computed(() => { const n = workspace.scopeSelection.targets.length; return n ? t(workspace.scopeConfirmed ? 'scopeConfirmed' : 'scopePending', { n }) : t('scopeNone') })
 const sessionTitle = computed(() => agent.activeSession?.title || g('agent.title'))
 const stateOfRun = run => buildRunPresentation(run.trace || [], { runId: run.runId, status: run.status, live: agent.streaming && run.status === 'streaming' }).summary.state
@@ -218,7 +222,7 @@ watch(() => Math.max(0, ...agent.messages.map(m => m.retryAt || 0)), until => {
 function webUrl(url) { if (!url) return null; try { const p = new URL(url); return ['http:','https:'].includes(p.protocol) ? p.href : null } catch { return null } }
 function startTuning() { Object.assign(tuning, options); tuneOpen.value = true }
 function saveTuning() { Object.assign(options,tuning); tuneOpen.value = false }
-function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => p.id === id)) agent.setActiveProviderId(id) }
+function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => String(p.id) === String(id))) agent.setActiveProviderId(id) }
 // Only opening methods are public. Dialog state stays in this view; scope/files/MCP stay in Composer.
 function openWorkbenchAction(action) {
   if (!viewContext()() || !user.isLoggedIn) return false
@@ -330,7 +334,7 @@ onMounted(() => {
       await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()])
       if (!current()) return
       // Older pickers also stored embedding credential IDs. Never send those for chat.
-      if (!providers.lastError && !providers.chatProviders.some(p => p.id === agent.activeProviderId)) agent.setActiveProviderId(providers.defaultProvider?.id ?? null)
+      if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null && !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
       if (sid) { await workspace.load(sid); if (!current()) return }
     } catch(e) { if (current()) fail(e) }
   })()

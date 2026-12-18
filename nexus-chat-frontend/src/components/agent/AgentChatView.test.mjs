@@ -294,7 +294,10 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
       select(sid) { this.sessionId = sid }
     }),
     agentProviders: reactive({ providers: [selected, { id: 9, purpose: 'embedding', defaultModel: 'vector-only' }],
-      chatProviders: [selected], defaultProvider: selected, async fetchAll() {} }),
+      chatProviders: [selected], defaultProvider: selected, loaded: true, loading: false, lastError: null,
+      resolveChatProvider(id) { return this.chatProviders.find(p => String(p.id) === String(id == null ? this.defaultProvider?.id : id)) || null },
+      configurationFor(id) { const provider = this.resolveChatProvider(id); return { state: this.loading || (!this.loaded && !this.lastError) ? 'loading' : this.lastError ? 'failed' : provider?.defaultModel && (provider.hasApiKey === true || provider.keyOptional === true) ? 'configured' : 'unconfigured', provider, stale: !!this.lastError && this.loaded } },
+      async fetchAll() {} }),
     knowledge: reactive({ activeKbId: 'kb-42' }),
     user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one', isLoggedIn: true, sessionRevision: 1,
       captureSession() { return { revision: this.sessionRevision, token: this.token, owner: this.currentUser?.id } } }),
@@ -1205,4 +1208,42 @@ test('prepareHandoff fails closed when unauthenticated, account revision changes
   assert.equal(await leftView, false)
   assert.deepEqual(v.calls.filter(c => ['setScope', 'handoffNotice'].includes(c[0])), [])
   assert.equal(v.nodes('textarea')[0].props.value, '')
+})
+
+test('the header and input share the real configuration state and compare provider IDs as strings', async () => {
+  const v = await mount()
+  stores.agent.activeProviderId = '5'
+  await v.paint(); v.nodes('section')
+  const pickers = () => { v.nodes('section'); return v.nodes(v.widgets.ModelChannelSwitcher.type) }
+  assert.deepEqual(pickers().map(node => node.props.variant).sort(), ['dock', 'header'])
+  for (const picker of pickers()) {
+    assert.equal(picker.props.configuration.state, 'configured')
+    assert.equal(picker.props.configuration.provider.id, 5)
+    assert.equal(picker.props.label, 'Personal · next-model')
+  }
+  assert.equal(stores.agent.activeProviderId, '5', 'a known numeric/string ID is not discarded')
+  await v.type('Keep this draft')
+  assert.equal(v.button(/^send$/i).props.disabled, false)
+  stores.agentProviders.loading = true; await v.paint()
+  for (const picker of pickers()) assert.equal(picker.props.configuration.state, 'loading')
+  assert.equal(v.button(/^send$/i).props.disabled, true)
+  stores.agentProviders.loading = false; stores.agentProviders.lastError = new Error('synthetic metadata failure'); await v.paint()
+  for (const picker of pickers()) { assert.equal(picker.props.configuration.state, 'failed'); assert.equal(picker.props.configuration.stale, true) }
+  assert.equal(v.button(/^send$/i).props.disabled, true)
+  assert.equal(v.nodes('textarea')[0].props.value, 'Keep this draft')
+  stores.agentProviders.lastError = null; stores.agentProviders.chatProviders = []; stores.agentProviders.defaultProvider = null; await v.paint()
+  for (const picker of pickers()) assert.equal(picker.props.configuration.state, 'unconfigured')
+  assert.equal(v.button(/^send$/i).props.disabled, true)
+  assert.deepEqual(v.calls.filter(call => call[0] === 'send'), [])
+})
+
+test('keyboard submission cannot bypass a failed model-state guard or discard the draft', async () => {
+  const v = await mount()
+  await v.type('Draft stays local')
+  stores.agentProviders.lastError = new Error('synthetic metadata failure'); await v.paint()
+  v.calls.length = 0
+  await v.enter()
+  assert.equal(v.nodes('textarea')[0].props.value, 'Draft stays local')
+  assert.deepEqual(v.calls.filter(call => call[0] === 'send'), [])
+  assert.match(v.text(), /Could not load/i)
 })

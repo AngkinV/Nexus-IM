@@ -168,11 +168,14 @@ export async function mountWorkbench({ width = 1440, path = '/main?view=ai', cac
   const group = { id: 77, type: 'GROUP', name: 'Design review', memberCount: 2, unreadCount: 2, members: [{ id: 11 }, { id: 33 }] }
   const sessions = [{ sessionId: 'a', title: 'First task' }, { sessionId: 'b', title: 'Second task' }]
   const files = [{ id: 'att-1', fileName: 'notes.txt', size: 3 }], tasks = [{ id: 'task-1', title: 'Review', status: 'pending' }], uploaded = new Map()
-  const provider = { id: 21, displayName: 'Synthetic channel', purpose: 'chat', defaultModel: 'synthetic-only' }
+  const provider = { id: 21, displayName: 'Synthetic channel', purpose: 'chat', defaultModel: 'synthetic-only', hasApiKey: true, keyOptional: false, isDefault: true }
   const fixture = globalThis.workbenchNavigationTest = {
     i18n, requests, notices, widgets, locations,
     settings: reactive({ ready: true, busy: false, petVisible: false, soundEnabled: false, resolvedTheme: 'light', format: value => value || '', toggleTheme() {} }),
-    agentProviders: reactive({ chatProviders: [provider], defaultProvider: provider, lastError: null, async fetchAll() {} }),
+    agentProviders: reactive({ chatProviders: [provider], defaultProvider: provider, loaded: true, loading: false, lastError: null,
+      resolveChatProvider(id) { return this.chatProviders.find(p => String(p.id) === String(id == null ? this.defaultProvider?.id : id)) || null },
+      configurationFor(id) { const current = this.resolveChatProvider(id); return { state: this.loading || (!this.loaded && !this.lastError) ? 'loading' : this.lastError ? 'failed' : current?.defaultModel && (current.hasApiKey === true || current.keyOptional === true) ? 'configured' : 'unconfigured', provider: current, stale: !!this.lastError && this.loaded } },
+      async fetchAll() {} }),
     knowledge: reactive({ kbs: [], activeKbId: null, activeKb: null, setActiveKb(id) { this.activeKbId = id } }),
     companion: reactive({ rolesOwnerId: 11, activeRole: { id: 7, name: 'Synthetic role' }, roles: [], conversationRoles: [], status: null, growth: null }),
     call: reactive({ callStatus: 'idle', cleanup() {} }), connection: reactive({ isConnected: false }),

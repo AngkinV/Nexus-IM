@@ -59,7 +59,15 @@ test('the one scope anchor and KB selector remain in the new two-control compose
   assert.ok(composer.indexOf('<AgentScopePanel ') < composer.indexOf('<textarea '), 'the existing anchor is mounted before the prompt')
   assert.doesNotMatch(composer, /el-collapse|scope-controls|scope-groups/)
   assert.match(composer, /const scopePending = computed\(\(\) => workspace\.scopeSelection\.targets\.length > 0 && !workspace\.scopeConfirmed\)/)
-  assert.match(composer, /class="send wb-send-btn"[^>]*:disabled="!draft\.trim\(\) \|\| busy \|\| uploading \|\| scopePending"/)
+  const disabledExpression = composer.match(/class="send wb-send-btn"[^>]*:disabled="([^"]+)"/)?.[1]
+  assert.ok(disabledExpression, 'the rendered send button has an actual disabled expression')
+  const disabled = Function('draft', 'busy', 'uploading', 'scopePending', 'props', `return Boolean(${disabledExpression})`)
+  assert.equal(disabled('hello', false, false, false, { modelConfiguration: { state: 'configured' } }), false)
+  for (const state of ['loading', 'unconfigured', 'failed']) assert.equal(disabled('hello', false, false, false, { modelConfiguration: { state } }), true, `a ${state} model cannot be reported ready to send`)
+  assert.equal(disabled('', false, false, false, {}), true)
+  assert.equal(disabled('hello', true, false, false, {}), true)
+  assert.equal(disabled('hello', false, true, false, {}), true)
+  assert.equal(disabled('hello', false, false, true, {}), true)
   assert.match(composer, /composing\.value \|\| scopePending\.value\) return/)
   assert.match(composer, /agentScope\.confirmFirst[\s\S]{0,120}@click="openScope"/)
 })
@@ -133,13 +141,14 @@ test('the panel is drawn in the workbench greys only', () => {
 
 test('the scope prompt action keeps a readable paired foreground in both themes and on hover', () => {
   const composerStyle = composer.slice(composer.indexOf('<style scoped>'))
-  for (const selector of ['.scope-primary-btn', '.scope-primary-btn:hover:not(:disabled)']) {
+  const declarations = selector => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const rule = composerStyle.match(new RegExp(`^${escaped}\\{[^}]*\\}`, 'm'))?.[0]
+    const rule = composerStyle.match(new RegExp(`^${escaped}\\{([^}]*)\\}`, 'm'))?.[1]
     assert.ok(rule, `${selector} exists as a standalone overriding rule`)
-    assert.match(rule, /color:var\(--wb-on-solid,var\(--nx-on-primary,#2f3131\)\)/, 'foreground follows the solid background rather than fixed white')
-    assert.doesNotMatch(rule, /color:\s*#(?:fff|ffffff)\b/i)
+    assert.doesNotMatch(rule, /(?:^|;)color:\s*#(?:fff|ffffff)\b/i)
+    return Object.fromEntries(rule.split(';').filter(Boolean).map(value => { const at = value.indexOf(':'); return [value.slice(0, at), value.slice(at + 1)] }))
   }
+  const normal = declarations('.scope-primary-btn'), hover = { ...normal, ...declarations('.scope-primary-btn:hover:not(:disabled)') }
   const reference = source('../../styles/workbench-reference.css')
   const palette = marker => {
     const start = reference.indexOf(marker)
@@ -147,15 +156,31 @@ test('the scope prompt action keeps a readable paired foreground in both themes 
     const block = reference.slice(reference.indexOf('{', start) + 1, reference.indexOf('}', start))
     return Object.fromEntries([...block.matchAll(/(--wb-[\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(match => [match[1], match[2]]))
   }
-  const luminance = hex => hex.slice(1).match(/../g).map(pair => {
-    const value = parseInt(pair, 16) / 255
+  const resolve = (expression, tokens, depth = 0) => {
+    assert.ok(depth < 12, 'theme token recursion is bounded')
+    if (/^#[\da-f]{6}$/i.test(expression)) return expression
+    const variable = expression.match(/^var\((--[\w-]+)(?:,\s*(.*))?\)$/)
+    assert.ok(variable, `resolvable actual action declaration: ${expression}`)
+    return resolve(tokens[variable[1]] ?? variable[2], tokens, depth + 1)
+  }
+  const rgb = hex => hex.slice(1).match(/../g).map(pair => parseInt(pair, 16))
+  const luminance = values => values.map(raw => {
+    const value = raw / 255
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
   }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0)
-  for (const [name, marker] of [['light', '.workbench-theme,'], ['dark', '[data-theme="dark"] .workbench-theme,']]) {
-    const tokens = palette(marker)
-    const a = luminance(tokens['--wb-solid']), b = luminance(tokens['--wb-on-solid'])
-    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
-    assert.ok(ratio >= 4.5, `${name} solid/text contrast is ${ratio.toFixed(2)}:1`)
+  const cases = [['light', palette('.workbench-theme,')], ['dark', palette('[data-theme="dark"] .workbench-theme,')],
+    ['alternate blue primary', { ...palette('.workbench-theme,'), '--wb-solid': '#007aff', '--wb-on-solid': '#ffffff', '--wb-text-strong': '#1d1d1f', '--wb-canvas': '#ffffff' }]]
+  for (const [name, paletteTokens] of cases) {
+    const tokens = { ...paletteTokens, '--nx-primary': 'var(--wb-solid)', '--nx-on-primary': 'var(--wb-on-solid)' }
+    for (const [state, rule] of [['normal', normal], ['hover', hover]]) {
+      const bg = rgb(resolve(rule.background, tokens)), fg = rgb(resolve(rule.color, tokens)), opacity = Number(rule.opacity ?? 1)
+      // Resolve what the action actually draws, not an unused primary/on-primary pair.
+      for (const parent of [rgb(tokens['--wb-canvas']), [0, 0, 0], [128, 128, 128], [255, 255, 255]]) {
+        const mix = color => color.map((value, index) => value * opacity + parent[index] * (1 - opacity))
+        const a = luminance(mix(bg)), b = luminance(mix(fg)), ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+        assert.ok(ratio >= 4.5, `${name}/${state} actual action contrast is ${ratio.toFixed(2)}:1`)
+      }
+    }
   }
 })
 

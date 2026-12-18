@@ -38,10 +38,18 @@
           v-model:welcome-draft="welcomeDraft"
           :welcome-busy="welcomeBusy || contentPending || agentStore.streaming || agentStore.switching"
           :welcome-error="welcomeError"
+          :welcome-channels="agentProvidersStore.chatProviders"
+          :welcome-active-provider-id="welcomeActiveProviderId"
+          :welcome-model-label="welcomeModelLabel"
+          :welcome-model-configuration="welcomeModelConfiguration"
+          :welcome-effort-label="welcomeEffortLabel"
+          :welcome-effort-short="welcomeEffortShort"
           :handoff-busy="handoffBusy"
           @open-new-chat="handleOpenNewChat"
           @submit-ai-prompt="sendWelcomePrompt"
           @open-ai="openAiAssistant"
+          @welcome-select-provider="handleWelcomeSelectProvider"
+          @welcome-manage-providers="handleWelcomeManageProviders"
           @handoff-to-workbench="handleChatAiHandoff"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
@@ -64,6 +72,8 @@
 
     <!-- Creator's Eye: fullscreen transition played when entering the AI section -->
     <TavernEntrance :sound-enabled="settings.soundEnabled" />
+
+    <AgentProviderSettings v-if="welcomeProvidersOpen" :key="userStore.currentUser?.id" v-model:visible="welcomeProvidersOpen" class="wb-overlay wb-provider-dialog" />
 
     <!-- Mobile overlay for right panel -->
     <div
@@ -111,6 +121,8 @@ import { useCompanionStore } from '@/stores/companion'
 import { useSettingsStore } from '@/stores/settings'
 import { AI_ASSISTANT_CHAT_ID, useAgentStore } from '@/stores/agent'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
+import { useAgentProvidersStore } from '@/stores/agentProviders'
+import AgentProviderSettings from '@/components/agent/AgentProviderSettings.vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import websocket from '@/services/websocket'
@@ -124,6 +136,7 @@ const callStore = useCallStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
 const agentStore = useAgentStore()
+const agentProvidersStore = useAgentProvidersStore()
 const tavernEntrance = useTavernEntrance()
 const { t } = useI18n()
 const route = useRoute()
@@ -528,7 +541,28 @@ const openAiAssistant = () => openMainTarget({ kind: 'agent', sessionId: agentSt
 
 // Welcome empty-state prompts use the same owned session, scope binding and SSE turn as the workbench.
 // No persisted chat, attachment, KB selection or read authorization is fabricated here.
-const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref('')
+const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref(''), welcomeProvidersOpen = ref(false)
+const welcomeModelConfiguration = computed(() => agentProvidersStore.configurationFor(agentStore.activeProviderId))
+const welcomeActiveProviderId = computed(() => welcomeModelConfiguration.value.provider?.id ?? null)
+const welcomeModelLabel = computed(() => {
+  const provider = welcomeModelConfiguration.value.provider
+  return provider ? [provider.displayName || provider.provider, provider.defaultModel].filter(Boolean).join(' · ') : ''
+})
+const welcomeEffortLabel = computed(() => settings.locale === 'en' ? 'Reasoning uses the provider default; no separate control is available.' : '思考档位按服务商默认，当前不可单独调节。')
+const welcomeEffortShort = computed(() => settings.locale === 'en' ? 'default' : '默认')
+function handleWelcomeManageProviders() {
+  if (mainAlive && userStore.isLoggedIn && !welcomeBusy.value) welcomeProvidersOpen.value = true
+}
+function handleWelcomeSelectProvider(id) {
+  if (!mainAlive || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  if (agentProvidersStore.chatProviders.some(provider => String(provider.id) === String(id))) agentStore.setActiveProviderId(id)
+}
+watch(() => [userStore.currentUser?.id, userStore.currentUser, userStore.token], () => {
+  if (mainAlive && route.name === 'Main' && userStore.isLoggedIn) void agentProvidersStore.fetchAll()
+}, { immediate: true, flush: 'post' })
+watch(() => [agentProvidersStore.loaded, agentProvidersStore.loading, agentProvidersStore.lastError, agentProvidersStore.chatProviders, agentStore.activeProviderId], () => {
+  if (agentProvidersStore.loaded && !agentProvidersStore.loading && !agentProvidersStore.lastError && agentStore.activeProviderId != null && !agentProvidersStore.chatProviders.some(provider => String(provider.id) === String(agentStore.activeProviderId))) agentStore.setActiveProviderId(null)
+}, { immediate: true, flush: 'sync' })
 const WELCOME_EMPTY_VIEWS = new Set(['chats', 'contacts', 'groups', 'ai'])
 let welcomeRequest = 0, welcomeDestination = null
 const isWelcomeEmptyView = (view) =>
@@ -569,7 +603,7 @@ watch(() => agentStore.sessionId, (sid) => {
 }, { flush: 'sync' })
 watch(() => [userStore.currentUser?.id, userStore.token], () => {
   welcomeRequest++; welcomeDestination = null
-  welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false
+  welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false; welcomeProvidersOpen.value = false
   resetHandoffState()
 }, { flush: 'sync' })
 
@@ -671,6 +705,7 @@ const handleChatAiHandoff = async ({ chat, title, draftText, sid: syncedSid = nu
 const sendWelcomePrompt = async (value) => {
   const text = (value || '').trim()
   if (!text || Array.from(text).length > 4000 || !mainAlive || route.name !== 'Main' || !isWelcomeEmptyView(activeView.value) || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  if (welcomeModelConfiguration.value.state !== 'configured') { welcomeError.value = t('agent.providers.configuration.' + welcomeModelConfiguration.value.state); return }
   const entryView = activeView.value
   const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession(), originCurrent = captureMainContext()
   const sameAccount = () => mainAlive && sameAccountSession(account, userStore.captureSession())

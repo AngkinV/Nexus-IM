@@ -20,7 +20,10 @@ function keyboardFixture({ mobile = false, loggedIn = true } = {}) {
   const props = { modelValue: '  hello  ', busy: false }
   const events = [], composing = { value: false }, motionPaused = { value: false }
   const isMobile = { value: mobile }, input = { value: { focus() { events.push(['focus']) } } }
-  const canSubmit = { get value() { return !!props.modelValue.trim() && props.modelValue.trim().length <= 4000 && !props.busy && !composing.value && loggedIn } }
+  const expression = welcome.match(/const canSubmit = computed\(\(\) => (.*)\)/)?.[1]
+  assert.ok(expression, 'the actual HomeWelcome send guard exists')
+  const evaluate = new Function('props', 'composing', 'user', `return Boolean(${expression})`)
+  const canSubmit = { get value() { return evaluate(props, composing, { isLoggedIn: loggedIn }) } }
   const code = block(welcome, 'async function prefill(value)', 'function updateVisibility()')
   const state = new Function('props', 'emit', 'nextTick', 'input', 'canSubmit', 'motionPaused', 'composing', 'isMobile',
     `${code}\nreturn { prefill, submit, keyDown };`)(props, (...event) => events.push(event), async () => {}, input, canSubmit, motionPaused, composing, isMobile)
@@ -110,6 +113,10 @@ test('local theme, small-screen wrapping, reduced motion, page visibility and ke
 function mainFixture(overrides = {}) {
   const calls = [], watchers = []
   const ref = value => ({ value })
+  const computed = read => ({ get value() { return read() } })
+  const provider = { id: 21, defaultModel: 'synthetic-model', displayName: 'Synthetic channel', hasApiKey: true }
+  const agentProvidersStore = { chatProviders: [provider], loaded: true, loading: false, lastError: null,
+    configurationFor() { return { state: overrides.configurationState || 'configured', provider, stale: false } }, async fetchAll() {} }
   const initialView = overrides.view || 'chats'
   const route = { name: 'Main', fullPath: initialView === 'chats' ? '/main' : `/main?view=${initialView}`, query: { ...(overrides.query || {}) } }
   const activeView = ref(initialView), isAiChat = ref(false)
@@ -164,9 +171,9 @@ function mainFixture(overrides = {}) {
   const handoffState = block(main, 'const middlePanelRef = ref(null)', '\nonBeforeUnmount(() => {')
   const context = block(main, 'function captureMainContext() {', '\nfunction canonicalCurrent')
   const code = block(main, "const welcomeDraft = ref('')", '\nconst agentHistoryFocusSignal')
-  const state = new Function('ref', 'watch', 'nextTick', 'displayTarget', 'contentPending', 'navigationGeneration', 'sameAccountSession', 'openMainTarget', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'selectedContactId', 'selectedGroupId', 'tavernEntrance', 'ENTRANCE_PHASE', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'resolveHandoffTargets', 'shouldCancelHandoffOnNavigation', 'viewBeforeTavern', 'chatBeforeTavern', 'ElMessage', 't',
-    `let mainAlive = true;\n${handoffState}\n${context}\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, sendWelcomePrompt, destroy() { mainAlive = false; resetHandoffState() } };`)(
-    ref, watch, async () => {}, displayTarget, contentPending, navigationGeneration, sameAccountSession, openMainTarget, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, selectedContactId, selectedGroupId, tavernEntrance, ENTRANCE_PHASE, () => workspace,
+  const state = new Function('ref', 'computed', 'settings', 'agentProvidersStore', 'watch', 'nextTick', 'displayTarget', 'contentPending', 'navigationGeneration', 'sameAccountSession', 'openMainTarget', 'route', 'activeView', 'chatStore', 'userStore', 'agentStore', 'AI_ASSISTANT_CHAT_ID', 'isAiChat', 'selectedContactId', 'selectedGroupId', 'tavernEntrance', 'ENTRANCE_PHASE', 'useAgentWorkspaceStore', 'router', 'mainLocation', 'resolveHandoffTargets', 'shouldCancelHandoffOnNavigation', 'viewBeforeTavern', 'chatBeforeTavern', 'ElMessage', 't',
+    `let mainAlive = true;\n${handoffState}\n${context}\n${code}\nreturn { welcomeDraft, welcomeBusy, welcomeError, welcomeProvidersOpen, welcomeModelConfiguration, handleWelcomeManageProviders, sendWelcomePrompt, destroy() { mainAlive = false; resetHandoffState() } };`)(
+    ref, computed, { locale: 'en' }, agentProvidersStore, watch, async () => {}, displayTarget, contentPending, navigationGeneration, sameAccountSession, openMainTarget, route, activeView, chatStore, userStore, agentStore, 'ai-assistant', isAiChat, selectedContactId, selectedGroupId, tavernEntrance, ENTRANCE_PHASE, () => workspace,
     { resolve: () => ({ fullPath: '/main?view=ai' }) }, () => ({}), resolveHandoffTargets, shouldCancelHandoffOnNavigation, ref(null), ref(null),
     { error: value => calls.push(['error', value]) }, value => value)
   state.welcomeDraft.value = '  hello  '
@@ -251,4 +258,44 @@ test('unselected contacts, groups and transient AI empty states can submit welco
   creation.resolve('session-home')
   await pending
   assert.deepEqual(openedDetailMidFlight.calls, [['create']])
+})
+
+test('initial input gets the shared provider configuration through Main, MiddlePanel and HomeWelcome', () => {
+  assert.match(main, /welcomeModelConfiguration = computed\(\(\) => agentProvidersStore\.configurationFor\(agentStore\.activeProviderId\)\)/)
+  assert.match(main, /:welcome-model-configuration="welcomeModelConfiguration"/)
+  assert.match(middle, /:model-configuration="props\.welcomeModelConfiguration"/)
+  assert.match(welcome, /<ModelChannelSwitcher[^>]*:configuration="modelConfiguration"/)
+  assert.match(main, /@welcome-select-provider="handleWelcomeSelectProvider"/)
+  assert.match(main, /@welcome-manage-providers="handleWelcomeManageProviders"/)
+  assert.doesNotMatch(main, /welcomeEffortShort[^\n]*未接入/)
+  assert.match(main, /welcomeEffortShort[^\n]*默认/)
+})
+
+test('loading, failed and unconfigured model states block both keyboard and Main submission without losing a draft', async () => {
+  for (const state of ['loading', 'failed', 'unconfigured']) {
+    const keyboard = keyboardFixture()
+    keyboard.props.modelConfiguration = { state }
+    keyboard.keyDown(key())
+    assert.deepEqual(keyboard.events, [])
+    assert.equal(keyboard.props.modelValue, '  hello  ')
+    const fixture = mainFixture({ configurationState: state })
+    await fixture.sendWelcomePrompt('hello')
+    assert.deepEqual(fixture.calls, [])
+    assert.equal(fixture.welcomeDraft.value, '  hello  ')
+    assert.match(fixture.welcomeError.value, new RegExp(state))
+  }
+  const configured = keyboardFixture()
+  configured.props.modelConfiguration = { state: 'configured' }
+  configured.keyDown(key())
+  assert.deepEqual(configured.events, [['submit', 'hello']])
+})
+
+test('model management opens the existing settings without creating a conversation or sending', () => {
+  const fixture = mainFixture()
+  fixture.handleWelcomeManageProviders()
+  assert.equal(fixture.welcomeProvidersOpen.value, true)
+  assert.deepEqual(fixture.calls, [])
+  const busy = mainFixture(); busy.welcomeBusy.value = true; busy.handleWelcomeManageProviders()
+  assert.equal(busy.welcomeProvidersOpen.value, false)
+  assert.deepEqual(busy.calls, [])
 })

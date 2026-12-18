@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import { agentAPI } from '@/services/agentApi'
+import { agentAPI, agentData } from '@/services/agentApi'
+import { sameAccountSession } from '@/router/navigation'
 import { useUserStore } from '@/stores/user'
 import i18n from '@/locales/i18n'
 
@@ -119,13 +120,13 @@ export function vendorOf(channel, purpose = channel?.purpose) {
 export const formatOf = channel => channel?.apiFormat || vendorOf(channel).format
 
 /** Whether a channel may be used without an API key (a server on the user's machine). */
-export const keyOptionalFor = channel => channel?.keyOptional ?? String(channel?.provider || '').toLowerCase() === 'ollama'
+export const keyOptionalFor = channel => channel?.keyOptional === true
 
 /** Why a chat channel cannot be used for a turn right now: 'model', 'key', or null when it can. */
 export function channelIssue(channel) {
     if (!channel) return 'model'
     if (!String(channel.defaultModel || '').trim()) return 'model'
-    if (!channel.hasApiKey && !keyOptionalFor(channel)) return 'key'
+    if (channel.hasApiKey !== true && !keyOptionalFor(channel)) return 'key'
     return null
 }
 
@@ -187,6 +188,8 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     const providers = ref([])
     const loading = ref(false)
     const lastError = ref(null)
+    const loaded = ref(false)
+    const accountCurrent = account => sameAccountSession(account, user.captureSession())
     const catalogs = ref({})
     const inflight = new Map()
     // Probe ownership belongs to the account, never to a dialog's lifecycle.
@@ -209,10 +212,11 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
         inflight.delete(String(id))
     }
 
-    watch([accountId, () => user.token], () => {
+    watch([accountId, () => user.token, () => user.currentUser], () => {
         ++session
         ++listRequest
         providers.value = []
+        loaded.value = false
         catalogs.value = {}
         inflight.clear()
         probes.clear()
@@ -227,34 +231,40 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     const catalogKey = p => JSON.stringify([accountId.value, String(p.id), p.purpose || 'chat', p.revision ?? p.updatedAt ?? null])
 
     async function fetchAll({ background = false } = {}) {
-        if (accountId.value == null) return
-        const request = ++listRequest
-        if (!background) {
-            loading.value = true
-            lastError.value = null
-        }
+        if (accountId.value == null) return false
+        const account = user.captureSession(), request = ++listRequest
+        const current = () => request === listRequest && accountCurrent(account)
+        if (!background) loading.value = true
         try {
-            const response = await agentAPI.listProviders()
-            if (request !== listRequest) return
-            const rows = (response.data?.data || []).map(p => ({ ...p, isDefault: p.default ?? p.isDefault }))
+            const data = agentData(await agentAPI.listProviders())
+            if (!Array.isArray(data) || data.some(p => !p || p.id == null)) throw new Error('Invalid provider list')
+            if (!current()) return false
+            const rows = data.map(p => ({ ...p, isDefault: (p.default ?? p.isDefault) === true }))
             const nextKeys = new Map(rows.map(p => [String(p.id), catalogKey(p)]))
             for (const p of providers.value) {
                 if (nextKeys.get(String(p.id)) !== catalogKey(p)) invalidate(p.id)
             }
             providers.value = rows
+            loaded.value = true; lastError.value = null
+            return true
         } catch (err) {
-            if (request !== listRequest) return
-            lastError.value = err
-            // A status refresh must not erase usable settings, nor hide the
-            // already-delivered probe result when listing fails independently.
-            if (!background) {
-                providers.value = []
-                catalogs.value = {}
-                inflight.clear()
-            }
+            if (current()) lastError.value = err
+            // A failed listing is not evidence that this account has no model.
+            // Keep its last authoritative rows and expose the failed/stale state.
+            return false
         } finally {
-            if (request === listRequest) loading.value = false
+            if (current()) loading.value = false
         }
+    }
+
+    function resolveChatProvider(id) {
+        return id == null ? defaultProvider.value : chatProviders.value.find(p => String(p.id) === String(id)) || null
+    }
+    function configurationFor(id) {
+        const provider = resolveChatProvider(id)
+        if (loading.value || (!loaded.value && !lastError.value)) return { state: 'loading', provider, stale: false }
+        if (lastError.value) return { state: 'failed', provider, stale: loaded.value }
+        return { state: channelIssue(provider) == null ? 'configured' : 'unconfigured', provider, stale: false }
     }
 
     function getById(id) {
@@ -309,28 +319,27 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     }
 
     async function upsert(payload) {
-        const owner = session
-        const response = await agentAPI.upsertProvider(payload)
-        if (session !== owner) return null
-        const saved = response.data?.data
+        const owner = session, account = user.captureSession()
+        const saved = agentData(await agentAPI.upsertProvider(payload))
+        if (session !== owner || !accountCurrent(account)) return null
         if (saved?.id != null) invalidate(saved.id)
         await fetchAll()
-        return owner === session ? saved : null
+        return owner === session && accountCurrent(account) ? saved : null
     }
 
     async function remove(id) {
-        const owner = session
-        await agentAPI.deleteProvider(id)
-        if (session !== owner) return
-        invalidate(id)
+        const owner = session, account = user.captureSession()
+        agentData(await agentAPI.deleteProvider(id))
+        if (session !== owner || !accountCurrent(account)) return
+        ++listRequest; invalidate(id)
         providers.value = providers.value.filter(p => String(p.id) !== String(id))
         await fetchAll()
     }
 
     async function setDefault(id) {
-        const owner = session
-        await agentAPI.setDefaultProvider(id)
-        if (session !== owner) return
+        const owner = session, account = user.captureSession()
+        agentData(await agentAPI.setDefaultProvider(id))
+        if (session !== owner || !accountCurrent(account)) return
         invalidate(id)
         await fetchAll()
     }
@@ -400,7 +409,8 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     }
 
     return {
-        accountId, providers, loading, lastError, chatProviders, embeddingProviders, defaultProvider, defaultEmbeddingProvider,
+        accountId, providers, loading, lastError, loaded, chatProviders, embeddingProviders, defaultProvider, defaultEmbeddingProvider,
+        resolveChatProvider, configurationFor,
         testingProviders, testEvents, testEpoch, isTesting, takeTestEvents,
         fetchAll, upsert, remove, setDefault, test, getById, getCatalog, fetchModels,
         getModelsForProvider: id => getCatalog(id)?.models || []

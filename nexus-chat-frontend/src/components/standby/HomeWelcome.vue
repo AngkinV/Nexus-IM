@@ -30,6 +30,7 @@
             <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
             <span>Nexus AI</span>
           </ElButton>
+          <ModelChannelSwitcher v-if="modelConfiguration || channels.length" class="home-model-switcher" :channels="channels" :active-id="activeProviderId" :label="resolvedModelLabel" :configuration="modelConfiguration" :effort-label="effortLabel" :effort-short="effortShort" variant="dock" workbench placement="top-start" :disabled="busy" @select="emit('select-provider', $event)" @manage="emit('manage-providers')" />
           <span id="home-welcome-help" class="composer-help">{{ t(isMobile ? 'mobileHelp' : 'keyboardHelp') }}</span>
           <ElButton class="welcome-send" circle native-type="submit" :disabled="!canSubmit" :aria-label="t(busy ? 'opening' : 'send')" :title="t(busy ? 'opening' : 'send')">
             <span class="material-symbols-outlined" aria-hidden="true">{{ busy ? 'hourglass_empty' : 'arrow_upward' }}</span>
@@ -60,14 +61,21 @@ import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElButton, ElInput } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
+import ModelChannelSwitcher from '@/components/agent/ModelChannelSwitcher.vue'
 import welcomeAvatar from '@/assets/home-welcome-avatar.jpg'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
   busy: Boolean,
-  error: { type: String, default: '' }
+  error: { type: String, default: '' },
+  channels: { type: Array, default: () => [] },
+  activeProviderId: { type: [Number, String], default: null },
+  modelLabel: { type: String, default: '' },
+  modelConfiguration: { type: Object, default: null },
+  effortLabel: { type: String, default: '' },
+  effortShort: { type: String, default: '' }
 })
-const emit = defineEmits(['update:modelValue', 'submit', 'open-ai'])
+const emit = defineEmits(['update:modelValue', 'submit', 'open-ai', 'select-provider', 'manage-providers'])
 const user = useUserStore()
 const isMobile = inject('isMobile', ref(false))
 const mobileMiddleVisible = inject('mobileMiddleVisible', ref(true))
@@ -75,12 +83,13 @@ const input = ref(null), composing = ref(false)
 const pageHidden = ref(typeof document !== 'undefined' && document.hidden)
 const motionPaused = computed(() => pageHidden.value || (isMobile.value && !mobileMiddleVisible.value))
 const displayName = computed(() => user.currentUser?.nickname?.trim() || user.currentUser?.username?.trim() || '')
-const canSubmit = computed(() => !!props.modelValue.trim() && props.modelValue.trim().length <= 4000 && !props.busy && !composing.value && user.isLoggedIn)
+const canSubmit = computed(() => !!props.modelValue.trim() && props.modelValue.trim().length <= 4000 && !props.busy && !composing.value && user.isLoggedIn && (!props.modelConfiguration || props.modelConfiguration.state === 'configured'))
 const { t, locale } = useI18n({ useScope: 'local', messages: {
   zh: {
     avatar: 'Nexus AI 助手 · 黑白花卉人物插画',
     greeting: '你好，{name}，今天想聊点什么？', greetingWithoutName: '你好，今天想聊点什么？',
     description: '一个想法、半句话、一段粘贴——剩下交给 Nexus。',
+    model: '模型',
     prompt: '想与 AI 助手聊的话题', placeholder: '输入话题，让 Nexus 帮你整理思路…',
     send: '新建 AI 会话并发送', opening: '正在打开 AI 会话',
     keyboardHelp: 'Enter 发送 · Shift+Enter 换行', mobileHelp: '点击箭头发送', suggestions: '话题建议，点击填入草稿'
@@ -89,11 +98,13 @@ const { t, locale } = useI18n({ useScope: 'local', messages: {
     avatar: 'Nexus AI assistant · monochrome floral portrait',
     greeting: 'Hi, {name}. What’s on your mind?', greetingWithoutName: 'Hi. What’s on your mind?',
     description: 'An idea, half a sentence, something pasted in — take it from there with Nexus.',
+    model: 'Model',
     prompt: 'A topic for the AI assistant', placeholder: 'Ask a question or share an idea…',
     send: 'Create an AI conversation and send', opening: 'Opening the AI conversation',
     keyboardHelp: 'Enter to send · Shift+Enter for a new line', mobileHelp: 'Tap the arrow to send', suggestions: 'Topic suggestions; select one to fill the draft'
   }
 } })
+const resolvedModelLabel = computed(() => props.modelLabel.trim() || t('model'))
 const suggestionRows = computed(() => locale.value.startsWith('zh') ? [
   ['头脑风暴', '完善工作台多智能体与缓存优化方案', '梳理今日待办', '生成周报'],
   ['总结产品周会纪要', '代码审查', '排查接口延迟，整理诊断思路', '整理需求为 PRD'],
@@ -185,6 +196,8 @@ h1 { margin: 0; font-size: 28px; font-weight: 600; line-height: 1.3; letter-spac
 .assistant-entry :deep(> span) { gap: 6px; }
 .assistant-entry .material-symbols-outlined { font-size: 15px; color: var(--home-accent); }
 .assistant-entry.el-button:hover:not(:disabled) { background: var(--home-surface); color: var(--home-ink); border-color: var(--home-muted); }
+.home-model-switcher { display: inline-flex; min-width: 0; }
+.home-model-switcher :deep(.mcs-trigger) { height: 28px; font-family: inherit; }
 .composer-help { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--home-muted); }
 .welcome-send.el-button { flex-shrink: 0; width: 36px; height: 36px; padding: 0; margin: 0 0 0 auto; border: 0; border-radius: 50%; background: var(--home-accent); color: var(--home-on-accent); }
 .welcome-send .material-symbols-outlined { font-size: 20px; }
