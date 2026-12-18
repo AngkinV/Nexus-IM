@@ -43,6 +43,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.password=",
         "spring.jpa.database-platform=org.hibernate.dialect.H2Dialect",
         "spring.jpa.hibernate.ddl-auto=create-drop",
+        // Hibernate imports this H2-only fixture after the JPA tables exist and before
+        // MessagePipelineSchemaInitializer validates the database. Production stays read-only.
+        "spring.jpa.properties.hibernate.hbm2ddl.import_files=db/test/message-pipeline-h2.sql",
         "spring.sql.init.mode=never",
         "agent.internal.token=flow-test-only-not-a-production-token",
         "agent.python-base-url=http://127.0.0.1:1"

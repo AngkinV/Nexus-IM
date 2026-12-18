@@ -9,6 +9,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * The lock is retained through commit, unlike Redis/auto-increment allocation.
  */
 @Service
+@org.springframework.context.annotation.DependsOn("messagePipelineSchemaInitializer")
 @RequiredArgsConstructor
 public class MessageRevisionService {
     private final JdbcTemplate jdbc;
