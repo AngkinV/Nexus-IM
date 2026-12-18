@@ -199,9 +199,17 @@
         :model-value="props.welcomeDraft"
         :busy="props.welcomeBusy"
         :error="props.welcomeError"
+        :channels="props.welcomeChannels"
+        :active-provider-id="props.welcomeActiveProviderId"
+        :model-label="props.welcomeModelLabel"
+        :model-configuration="props.welcomeModelConfiguration"
+        :effort-label="props.welcomeEffortLabel"
+        :effort-short="props.welcomeEffortShort"
         @update:model-value="emit('update:welcomeDraft', $event)"
         @submit="emit('submitAiPrompt', $event)"
         @open-ai="emit('openAi')"
+        @select-provider="emit('welcomeSelectProvider', $event)"
+        @manage-providers="emit('welcomeManageProviders')"
       />
       <div v-if="showDirectoryActions" class="welcome-context-actions">
         <button
@@ -278,6 +286,12 @@ const props = defineProps({
   welcomeDraft: { type: String, default: '' },
   welcomeBusy: Boolean,
   welcomeError: { type: String, default: '' },
+  welcomeChannels: { type: Array, default: () => [] },
+  welcomeActiveProviderId: { type: [Number, String], default: null },
+  welcomeModelLabel: { type: String, default: '' },
+  welcomeModelConfiguration: { type: Object, default: null },
+  welcomeEffortLabel: { type: String, default: '' },
+  welcomeEffortShort: { type: String, default: '' },
   handoffBusy: Boolean
 })
 const chatStore = useChatStore()
@@ -465,7 +479,7 @@ async function startVideoCall() {
 }
 
 // Emit event to open new chat modal (will be handled by parent)
-const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi', 'handoffToWorkbench'])
+const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi', 'handoffToWorkbench', 'welcomeSelectProvider', 'welcomeManageProviders'])
 defineExpose({
   openWorkbenchAction,
   prepareAgentHandoff: payload => isAiAssistant.value && panelAlive

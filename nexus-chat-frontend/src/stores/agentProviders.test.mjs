@@ -15,7 +15,7 @@ const catalog = (fields = {}) => wrap({ providerId: 4, purpose: 'chat', revision
 
 before(async () => {
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
-  server = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
+  server = await createServer({ envDir: process.env.NEXUS_TEST_ENV_DIR, cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
     configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
     resolve: { alias: { '@': fileURLToPath(new URL('../', import.meta.url)) } },
     server: { ws: false, middlewareMode: true, hmr: false, watch: null }, logLevel: 'error'
@@ -222,7 +222,8 @@ test('a channel that cannot answer says why; only a local server may lack a key'
   assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false }), 'key')
   assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, keyOptional: true }), null)
   assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, keyOptional: false, provider: 'ollama' }), 'key', 'the backend decides when it says')
-  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, provider: 'Ollama' }), null, 'older backend: the id is all there is')
+  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, provider: 'Ollama' }), 'key', 'a vendor id does not prove the backend accepts keyless requests')
+  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: 'false' }), 'key', 'only the actual backend boolean proves credential presence')
   assert.equal(channels.channelIssue(null), 'model')
 })
 
@@ -462,4 +463,90 @@ test('feedback uses a check or cross, typed details and known translations only,
     const values = JSON.parse(readFileSync(new URL(`../locales/${locale}.json`, import.meta.url))).agent.providers
     for (const key of ['testStarted', 'testSucceeded', 'testSuccessTitle', 'testFailureTitle', 'testRequestFailed', 'testEmbeddingDimension']) assert.ok(values[key])
   }
+})
+
+// Model configuration is backend metadata, never a synthetic connection result.
+test('configuration uses the actual provider and String IDs, including the server default', async () => {
+  rows = [{ id: 4, purpose: 'chat', default: true, defaultModel: 'configured-model', hasApiKey: true, keyOptional: false }, { id: 5, purpose: 'embedding', defaultModel: 'vector', hasApiKey: true }]
+  await store.fetchAll()
+  assert.equal(store.loaded, true)
+  assert.equal(store.configurationFor('4').state, 'configured')
+  assert.equal(store.configurationFor(null).provider.id, 4)
+  assert.equal(store.configurationFor(5).state, 'unconfigured', 'embedding cannot be chosen for a chat request')
+  assert.equal(store.configurationFor(99).provider, null, 'an explicit missing ID must not pretend to be the default')
+})
+
+test('configuration distinguishes an in-flight list, complete configuration and a successful empty list', async () => {
+  const pending = Promise.withResolvers()
+  api.listProviders = () => pending.promise
+  const request = store.fetchAll()
+  assert.equal(store.configurationFor(4).state, 'loading')
+  pending.resolve(wrap([{ id: 4, default: true, defaultModel: 'configured-model', hasApiKey: true }]))
+  await request
+  assert.equal(store.configurationFor('4').state, 'configured')
+  api.listProviders = async () => wrap([])
+  await store.fetchAll()
+  assert.equal(store.configurationFor(null).state, 'unconfigured')
+  assert.equal(store.configurationFor(null).provider, null)
+})
+
+test('failed refresh preserves authoritative rows and reports failure/stale rather than no configuration', async () => {
+  rows = [{ id: 4, default: true, defaultModel: 'configured-model', hasApiKey: true }]
+  await store.fetchAll()
+  const before = JSON.parse(JSON.stringify(store.providers))
+  api.listProviders = async () => { throw new Error('synthetic listing failure') }
+  assert.equal(await store.fetchAll(), false)
+  assert.deepEqual(store.providers, before)
+  assert.equal(store.configurationFor('4').state, 'failed')
+  assert.equal(store.configurationFor('4').stale, true)
+  assert.equal(store.configurationFor('4').provider.id, 4)
+})
+
+test('first-list failure and a failed application envelope are never mistaken for an empty account', async () => {
+  user.currentUser = { id: 8 }
+  assert.equal(store.configurationFor(null).state, 'loading')
+  api.listProviders = async () => ({ data: { code: 'AGENT_PARAM_40001', data: [] } })
+  assert.equal(await store.fetchAll(), false)
+  assert.equal(store.loaded, false)
+  assert.equal(store.configurationFor(null).state, 'failed')
+  assert.equal(store.configurationFor(null).stale, false)
+})
+
+test('configuration readiness requires the backend model and actual boolean credential flags', async () => {
+  for (const [fields, expected] of [[{ defaultModel: '', hasApiKey: true }, 'unconfigured'], [{ defaultModel: 'm', hasApiKey: 'false' }, 'unconfigured'], [{ defaultModel: 'm', hasApiKey: false, provider: 'ollama' }, 'unconfigured'], [{ defaultModel: 'm', hasApiKey: false, keyOptional: true }, 'configured']]) {
+    rows = [{ id: 4, default: true, ...fields }]
+    await store.fetchAll()
+    assert.equal(store.configurationFor(4).state, expected)
+  }
+})
+
+test('a replaced account rejects a delayed successful listing without retaining its model', async () => {
+  const delayed = Promise.withResolvers()
+  api.listProviders = () => delayed.promise
+  const request = store.fetchAll()
+  user.currentUser = { id: 8 }
+  api.listProviders = async () => wrap([{ id: 44, default: true, defaultModel: 'new-account-model', hasApiKey: true }])
+  await store.fetchAll()
+  delayed.resolve(wrap([{ id: 4, default: true, defaultModel: 'old-account-model', hasApiKey: true }]))
+  await request
+  assert.deepEqual(store.chatProviders.map(p => p.id), [44])
+  assert.equal(store.configurationFor(null).provider.id, 44)
+  assert.equal(store.configurationFor(4).state, 'unconfigured')
+})
+
+test('deletion rejects a pre-delete listing, but does not hide a subsequent authoritative restored row', async () => {
+  const delayed = Promise.withResolvers()
+  const old = [{ id: 4, default: true, defaultModel: 'old-model', hasApiKey: true }]
+  api.listProviders = () => delayed.promise
+  const request = store.fetchAll()
+  api.deleteProvider = async () => wrap({ deleted: true })
+  api.listProviders = async () => wrap([])
+  await store.remove(4)
+  delayed.resolve(wrap(old)); await request
+  assert.deepEqual(store.providers, [])
+  assert.equal(store.configurationFor(4).state, 'unconfigured')
+  api.listProviders = async () => wrap([{ ...old[0], revision: 'restored-authoritative-row' }])
+  await store.fetchAll()
+  assert.equal(store.configurationFor('4').state, 'configured')
+  assert.equal(store.getById(4).revision, 'restored-authoritative-row')
 })

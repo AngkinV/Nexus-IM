@@ -1255,6 +1255,14 @@
     },
     "providers": {
       "title": "AI Model Settings",
+      "configuration": {
+        "loading": "Loading",
+        "configured": "Configured",
+        "unconfigured": "Not configured",
+        "failed": "Could not load",
+        "stale": "Showing the last confirmed configuration.",
+        "hint": "Configuration is complete; connection tests are reported separately."
+      },
       "help": "Add as many providers as you need: official APIs, aggregators, local servers or custom relays, each with its own address, API key and default model.",
       "add": "Add provider",
       "edit": "Edit",
