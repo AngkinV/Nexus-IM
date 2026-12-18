@@ -130,3 +130,56 @@ test('the panel is drawn in the workbench greys only', () => {
   assert.equal((panel.match(/class="nx-field"/g) || []).length, 3)
   assert.doesNotMatch(style, /\.nx-field/)
 })
+
+test('the scope prompt action keeps a readable paired foreground in both themes and on hover', () => {
+  const composerStyle = composer.slice(composer.indexOf('<style scoped>'))
+  for (const selector of ['.scope-primary-btn', '.scope-primary-btn:hover:not(:disabled)']) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rule = composerStyle.match(new RegExp(`^${escaped}\\{[^}]*\\}`, 'm'))?.[0]
+    assert.ok(rule, `${selector} exists as a standalone overriding rule`)
+    assert.match(rule, /color:var\(--wb-on-solid,var\(--nx-on-primary,#2f3131\)\)/, 'foreground follows the solid background rather than fixed white')
+    assert.doesNotMatch(rule, /color:\s*#(?:fff|ffffff)\b/i)
+  }
+  const reference = source('../../styles/workbench-reference.css')
+  const palette = marker => {
+    const start = reference.indexOf(marker)
+    assert.ok(start >= 0, `palette ${marker} exists`)
+    const block = reference.slice(reference.indexOf('{', start) + 1, reference.indexOf('}', start))
+    return Object.fromEntries([...block.matchAll(/(--wb-[\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(match => [match[1], match[2]]))
+  }
+  const luminance = hex => hex.slice(1).match(/../g).map(pair => {
+    const value = parseInt(pair, 16) / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0)
+  for (const [name, marker] of [['light', '.workbench-theme,'], ['dark', '[data-theme="dark"] .workbench-theme,']]) {
+    const tokens = palette(marker)
+    const a = luminance(tokens['--wb-solid']), b = luminance(tokens['--wb-on-solid'])
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+    assert.ok(ratio >= 4.5, `${name} solid/text contrast is ${ratio.toFixed(2)}:1`)
+  }
+})
+
+test('typing keeps a single outer prompt card and no inner textarea frame in any focus state', () => {
+  const template = composer.slice(0, composer.indexOf('</template>'))
+  const composerStyle = composer.slice(composer.indexOf('<style scoped>'))
+  const normal = composerStyle.match(/(?:^|\n)textarea\{([^}]*)\}/)?.[1]
+  assert.ok(normal, 'the normal textarea style exists')
+  const states = ['hover', 'focus', 'focus-visible'].map(state => {
+    const selector = `.wb-prompt-card .prompt-row textarea:${state}`
+    const start = composerStyle.indexOf(selector)
+    assert.ok(start >= 0, `${state} is explicitly borderless`)
+    const brace = composerStyle.indexOf('{', start)
+    return composerStyle.slice(brace + 1, composerStyle.indexOf('}', brace))
+  })
+  for (const rule of [normal, ...states]) {
+    assert.match(rule, /(?:^|;)background:transparent(?:;|$)/)
+    assert.match(rule, /(?:^|;)border:0(?:;|$)/)
+    assert.match(rule, /(?:^|;)outline:0(?:;|$)/)
+    assert.match(rule, /(?:^|;)box-shadow:none(?:;|$)/)
+  }
+  assert.equal((composer.match(/<textarea\b/g) || []).length, 1)
+  assert.equal((composer.match(/<div class="prompt-box"/g) || []).length, 1)
+  assert.doesNotMatch(template, /class="horizon-glow-arc"/)
+  assert.match(composerStyle, /\.prompt-box:focus-within\{box-shadow:0 0 0 1px var\(--field-ring-focus\) inset\}/, 'the only field focus ring remains on the outer shell')
+  assert.match(composer, /v-if="starsVisible" class="wb-dock-stars"/, 'ambient stars are preserved')
+})

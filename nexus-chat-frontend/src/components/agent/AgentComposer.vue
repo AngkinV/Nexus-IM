@@ -8,9 +8,8 @@
         <span aria-hidden="true">{{ starsEnabled ? '×' : '+' }}</span>
       </button>
     </div>
-    <!-- One input card: horizon glow edge, textarea above, strictly 2 left + 2 right controls below. -->
+    <!-- One input card: textarea above, with controls contained in the same outer shell. -->
     <div class="prompt-box" :class="{ 'wb-prompt-card': isWorkbench }">
-      <div v-if="isWorkbench" class="horizon-glow-arc" aria-hidden="true"></div>
       <!-- Always-mounted zero-footprint scope anchor so openScope() measures valid coordinates from any entry -->
       <div v-if="isWorkbench" class="wb-scope-host">
         <AgentScopePanel ref="scopePanel" :submitting="submitting" workbench />
@@ -535,7 +534,9 @@ async function useSyncedContextOnly() {
 .prompt-box:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}
 .prompt-box:focus-within{box-shadow:0 0 0 1px var(--field-ring-focus) inset}
 .prompt-row{display:flex;align-items:flex-end;gap:8px}
-textarea{display:block;flex:1;min-width:0;resize:none;background:transparent;border:0;outline:0;color:var(--field-text);caret-color:var(--field-caret);font:inherit;font-size:13.5px;line-height:20px;min-height:32px;max-height:132px;padding:6px 2px;overflow-y:auto}
+textarea{display:block;flex:1;min-width:0;resize:none;background:transparent;border:0;outline:0;box-shadow:none;color:var(--field-text);caret-color:var(--field-caret);font:inherit;font-size:13.5px;line-height:20px;min-height:32px;max-height:132px;padding:6px 2px;overflow-y:auto}
+/* The outer prompt card owns the field surface and focus ring, never the text area. */
+.wb-prompt-card .prompt-row textarea:hover,.wb-prompt-card .prompt-row textarea:focus,.wb-prompt-card .prompt-row textarea:focus-visible{background:transparent;border:0;outline:0;box-shadow:none}
 textarea::placeholder{color:var(--field-placeholder)}
 .control-line,.tools,.send-tools,.selected-files{display:flex;align-items:center;gap:4px}
 .control-line{justify-content:space-between;min-height:26px;margin-top:6px;padding:0 4px}
@@ -572,8 +573,8 @@ textarea::placeholder{color:var(--field-placeholder)}
 .scope-reason-banner{justify-content:flex-start;color:var(--nx-text-secondary)}
 .scope-guide-btn,.scope-primary-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11.5px;font-weight:500;cursor:pointer}
 .scope-guide-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
-.scope-primary-btn{border-color:var(--nx-chat-accent,var(--nx-primary));background:var(--nx-chat-accent,var(--nx-primary));color:#ffffff}
-.scope-primary-btn:hover:not(:disabled){opacity:.92;color:#ffffff}
+.scope-primary-btn{border-color:var(--nx-chat-accent,var(--nx-primary));background:var(--nx-chat-accent,var(--nx-primary));color:var(--wb-on-solid,var(--nx-on-primary,#2f3131))}
+.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-on-solid,var(--nx-on-primary,#2f3131))}
 .scope-guide-close{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;color:var(--nx-text-secondary)}
 .scope-guide-close:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}
 .workspace h4{font-weight:600;margin:14px 0 6px}
