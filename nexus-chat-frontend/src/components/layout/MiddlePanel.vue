@@ -1,8 +1,9 @@
 <template>
   <div class="middle-panel" :class="{ 'module-middle': !isAiAssistant }">
-    <!-- AI Assistant view (Mode A) -->
-    <template v-if="isAiAssistant">
-      <AgentChatView ref="agentChatRef" />
+    <!-- External terminal selection has its own view while the internal session stays mounted. -->
+    <template v-if="isAiAssistant || (activeView === 'ai' && externalTerminal.selected)">
+      <ExternalTerminalDetail v-if="activeView === 'ai' && externalTerminal.selected" />
+      <AgentChatView v-if="isAiAssistant" v-show="!(activeView === 'ai' && externalTerminal.selected)" ref="agentChatRef" />
     </template>
 
     <!-- Prism c2 / c3: directory detail cards for the selected contact / group -->
@@ -275,6 +276,8 @@ import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import HomeWelcome from '@/components/standby/HomeWelcome.vue'
 import '@/styles/chat-reference.css'
 import AgentChatView from '@/components/agent/AgentChatView.vue'
+import ExternalTerminalDetail from '@/components/agent/ExternalTerminalDetail.vue'
+import { useExternalTerminalStore } from '@/stores/externalTerminal'
 import ContactDetail from '@/components/contact/ContactDetail.vue'
 import GroupDetail from '@/components/chat/GroupDetail.vue'
 import { useContactStore } from '@/stores/contact'
@@ -295,6 +298,7 @@ const props = defineProps({
   handoffBusy: Boolean
 })
 const chatStore = useChatStore()
+const externalTerminal = useExternalTerminalStore()
 const messageStore = useMessageStore()
 const userStore = useUserStore()
 const callStore = useCallStore(), agentStore = useAgentStore()
@@ -366,7 +370,7 @@ const selectedContactId = inject('selectedContactId', ref(null))
 const selectedGroupId = inject('selectedGroupId', ref(null))
 
 function openWorkbenchAction(action) {
-  if (activeView.value !== 'ai' || !isAiAssistant.value || !userStore.isLoggedIn) return false
+  if (activeView.value !== 'ai' || !isAiAssistant.value || externalTerminal.selected || !userStore.isLoggedIn) return false
   return agentChatRef.value?.openWorkbenchAction(action) ?? false
 }
 
