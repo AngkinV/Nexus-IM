@@ -151,13 +151,7 @@
           </div>
 
           <div class="wb-card-group wb-terminal-slot">
-            <div class="wb-card-group-head">
-              <span class="wb-card-group-name"><span class="wb-sq-dot" aria-hidden="true"></span><span>{{ t('terminal') }}</span></span>
-              <span class="wb-card-group-stat">{{ t('unwired') }}</span>
-            </div>
-            <button type="button" class="wb-terminal-pill" disabled :title="t('terminalBoundary')">
-              <span>{{ t('terminalBoundary') }}</span>
-            </button>
+            <ExternalTerminalList :query="searchQuery" />
           </div>
         </section>
       </div>
@@ -200,6 +194,8 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useUserStore } from '@/stores/user'
 import { buildRunView } from './runView.js'
+import ExternalTerminalList from './ExternalTerminalList.vue'
+import { useExternalTerminalStore } from '@/stores/externalTerminal'
 
 const { t: globalT } = useI18n({ useScope: 'global' })
 const { t } = useI18n({ messages: {
@@ -219,6 +215,7 @@ const { t } = useI18n({ messages: {
   }
 } })
 const agentStore = useAgentStore()
+const externalTerminal = useExternalTerminalStore()
 const settings = useSettingsStore()
 const providersStore = useAgentProvidersStore()
 const chatStore = useChatStore()
@@ -354,6 +351,7 @@ const telemetrySub = computed(() => {
 let selectionRequest = 0
 async function onSelect(sid) {
   if (!listAlive || activeView.value !== 'ai' || !user.isLoggedIn || creating.value || agentStore.switching || !sid) return
+  externalTerminal.select(null)
   const request = ++selectionRequest, account = user.captureSession(), previous = agentStore.sessionId
   // The owned list is an explicit target even when the sid is unchanged. Main commits
   // the AI route first, then mounts the sole new canvas and preserves cache-first history.
