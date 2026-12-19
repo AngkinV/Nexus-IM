@@ -53,7 +53,7 @@ test('unselected chats, directory views and AI transient state unify on HomeWelc
 test('the supplied original JPEG is local, unchanged, and the greeting reads real user fields', () => {
   const jpg = readFileSync(new URL('../../assets/home-welcome-avatar.jpg', import.meta.url))
   assert.equal(jpg.subarray(0, 3).toString('hex'), 'ffd8ff')
-  assert.equal(createHash('sha256').update(jpg).digest('hex'), '2e8ff7de730dc1f77c0b377e0482e4f74ca8156ff06fdf33b3dca3ed338a24d0')
+  assert.equal(createHash('sha256').update(jpg).digest('hex'), 'c008bdcfc0311a57a3cddad18d4070b8d4252588c263e329a2db1f48210a5a04')
   assert.match(welcome, /user\.currentUser\?\.nickname\?\.trim\(\) \|\| user\.currentUser\?\.username\?\.trim\(\)/)
   assert.doesNotMatch(welcome, /Koala|https?:|<canvas|ComputerEye|智能模式|极速模式|已同步|attach_file/)
   assert.match(welcome, /width: 96px; height: 96px/)

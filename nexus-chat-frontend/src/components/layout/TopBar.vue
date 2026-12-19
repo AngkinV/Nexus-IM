@@ -1,7 +1,7 @@
 <template>
   <!-- Shared window chrome; module actions stay separate from AI session actions. -->
   <header
-    class="top-bar workbench-app-bar drag-region shrink-0 h-14 bg-surface/90 backdrop-blur-md border-b border-outline-variant/30 flex items-center justify-between px-space-lg select-none"
+    class="top-bar workbench-app-bar drag-region shrink-0 h-14 bg-surface/90 backdrop-blur-md flex items-center justify-between px-space-lg select-none"
     :class="{ 'module-bar': activeView !== 'ai', 'wb-mac': isElectron && isMac }"
   >
     <div class="wb-titlebar-left flex items-center gap-space-sm font-label-md text-label-md text-on-surface-variant min-w-0">
@@ -32,7 +32,7 @@
           <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ brandActionIcon }}</span>
         </button>
       </div>
-      <div class="wb-brand-divider" aria-hidden="true"></div>
+      <div v-if="activeView !== 'ai'" class="wb-brand-divider" aria-hidden="true"></div>
       <button
         v-if="!isMobile && (navCollapsed || listCollapsed)"
         class="no-drag quick-expand-btn"
@@ -73,7 +73,7 @@
     <div class="top-actions flex items-center gap-space-sm no-drag shrink-0">
       <!-- No health contract exists here: the workbench reports unknown, without an online light. -->
       <div
-        class="workspace-status flex items-center gap-space-xs px-2 py-1 rounded bg-surface-container-low border border-outline-variant/30 text-on-surface-variant font-code text-code"
+        class="workspace-status flex items-center gap-space-xs px-2 py-1 rounded bg-surface-container-low text-on-surface-variant font-code text-code"
         :role="activeView === 'ai' ? 'status' : undefined"
         :title="activeView === 'ai' ? wb('healthUnknownHint') : undefined"
       >

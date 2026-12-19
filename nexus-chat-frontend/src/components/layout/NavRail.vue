@@ -1,7 +1,7 @@
 <template>
   <aside
     id="primary-navigation"
-    class="nav-rail workbench-nav shrink-0 h-full bg-surface-container-lowest border-r border-outline-variant/30 flex flex-col select-none"
+    class="nav-rail workbench-nav shrink-0 h-full bg-surface-container-lowest flex flex-col select-none"
     :class="{ 'is-collapsed': collapsed }"
   >
     <div class="rail-middle flex-1 w-full min-h-0">

@@ -227,7 +227,8 @@ function restoredRun(run, cached, binding) {
             userMessageId: cached?.userMessageId, input: run.input ?? cached?.input,
             scopeSelection: selection, expectedBindingVersion: run.expectedBindingVersion ?? cached?.expectedBindingVersion ?? null,
             operationType: run.operationType, sessionId: run.sessionId,
-            createdAt: run.startedAt ?? cached?.createdAt ?? null, finishedAt: run.finishedAt ?? null,
+            startedAt: run.startedAt ?? null, createdAt: run.startedAt ?? cached?.createdAt ?? null, finishedAt: run.finishedAt ?? null,
+            recordSource: 'durable',
             retryOfRunId: run.retryOfRunId ?? cached?.retryOfRunId ?? null,
             status: run.status, scopeState: 'unavailable', receiptState: 'unknown', actualScope: null,
             reasoning: '', resumable: false })
@@ -237,6 +238,8 @@ function restoredRun(run, cached, binding) {
         scopeSelection: selection, expectedBindingVersion: run.expectedBindingVersion ?? cached?.expectedBindingVersion ?? null,
         options: run.options ?? cached?.options ?? null, linkedKbId: run.linkedKbId ?? cached?.linkedKbId ?? null,
         attachmentIds: run.attachmentIds ?? run.attachmentRefs?.map(a => a.id) ?? cached?.attachmentIds ?? [],
+        startedAt: run.startedAt ?? cached?.startedAt ?? null, finishedAt: run.finishedAt ?? cached?.finishedAt ?? null,
+        recordSource: 'durable',
         createdAt: run.startedAt ?? cached?.createdAt ?? null, retryOfRunId: run.retryOfRunId ?? cached?.retryOfRunId ?? null })
     if (run.trace?.length) {
         Object.assign(msg, { trace: [], toolCalls: [], content: '', finishReason: null, error: null, usage: null, artifacts: [], sources: [] })

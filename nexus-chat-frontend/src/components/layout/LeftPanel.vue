@@ -535,6 +535,11 @@ const handleGroupSelect = (group) => {
   transition: width 360ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.blade-shell.wb-blade {
+  border-right: 0;
+  box-shadow: none;
+}
+
 .blade-shell.is-collapsed {
   width: var(--wb-list-folded-width, 44px);
 }
