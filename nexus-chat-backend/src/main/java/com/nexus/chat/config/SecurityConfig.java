@@ -38,6 +38,7 @@ public class SecurityConfig {
             .headers(headers -> headers.frameOptions(frame -> frame.disable()))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/terminal-connector/connect", "/api/terminal-connector/exchange", "/api/terminal-connector/claim").permitAll() // Dedicated per-host credentials checked by TerminalAgentService on every request.
                 .requestMatchers("/api/auth/**", "/ws/**", "/ws-native/**", "/error").permitAll()
                 .requestMatchers("/api/files/preview/**", "/api/files/download/**").permitAll()
                 .requestMatchers("/uploads/**").permitAll() // 静态上传文件访问
