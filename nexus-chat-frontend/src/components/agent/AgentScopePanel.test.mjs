@@ -49,6 +49,15 @@ test('every scope message exists in both languages, is used, and every key the c
   assert.equal(zh.agentScope.unconfirmed, '尚未确认')
 })
 
+test('continuous reading consent uses local contract copy without changing global locales or permissions', () => {
+  assert.match(panel, /useScope: 'local'/)
+  assert.match(panel, /Confirm once to keep using this scope in this conversation/)
+  assert.match(panel, /Saving an unchanged confirmed scope does not consume its confirmation/)
+  assert.match(composer, /sameScopeSelection\(run.scopeSelection, workspace.scopeSelection\)/)
+  const failure = composer.slice(composer.indexOf('const lastTurnFailed'), composer.indexOf('const scopePendingSummary'))
+  assert.doesNotMatch(failure, /errorText|lastError/)
+})
+
 test('the one scope anchor and KB selector remain in the new two-control composer; the old inline block is gone', () => {
   // The retired inline pair was a second presentation of the same capabilities.
   // The frozen new geometry uses a zero-footprint Scope host and the '+' KB menu.

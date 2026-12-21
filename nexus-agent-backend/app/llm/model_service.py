@@ -90,7 +90,28 @@ def _headers(cfg: ProviderConfig) -> dict:
     return headers
 
 
-async def catalog(provider: dict | None) -> dict:
+def _runtime_capacities(row: dict, *, gemini: bool) -> dict:
+    """Only explicit positive-integer fields in this supplier row are evidence.
+    Do not infer a combined window from independent input/output limits or from
+    caller-supplied provider/config values. Conflicting limits only tighten.
+    """
+    top = row.get('top_provider')
+    top = top if isinstance(top, dict) else {}
+    def limit(*values):
+        known = [value for value in values if type(value) is int and value > 0]
+        return min(known) if known else None
+    return {
+        'contextWindowTokens': limit(row.get('context_window'), row.get('context_length'),
+            row.get('contextWindowTokens'), top.get('context_length')),
+        'maxOutputTokens': limit(row.get('outputTokenLimit' if gemini else 'max_tokens'),
+            row.get('max_output_tokens'), row.get('max_completion_tokens'),
+            row.get('maxOutputTokens'), top.get('max_completion_tokens')),
+    }
+
+
+async def catalog(provider: dict | None, *, projection: str = 'picker') -> dict:
+    if projection not in ('picker', 'runtime'):
+        raise ValueError('Invalid model catalog projection')
     result = {'status':'error', 'models':[], 'truncated':False, 'fetchedAt':datetime.now(timezone.utc).isoformat(), 'error':None}
     try:
         cfg = explicit_channel(provider, needs_model=False)
@@ -120,9 +141,12 @@ async def catalog(provider: dict | None) -> dict:
                     embed = 'embedContent' in methods if isinstance(methods, list) else None
                     input_limit = row.get('inputTokenLimit' if gemini else 'max_input_tokens')
                     output_limit = row.get('outputTokenLimit' if gemini else 'max_tokens')
-                    result['models'].append({'id':model,'chat':chat,'embedding':embed,
+                    entry = {'id':model,'chat':chat,'embedding':embed,
                         'maxInputTokens': input_limit if type(input_limit) is int and input_limit > 0 else None,
-                        'maxOutputTokens': output_limit if type(output_limit) is int and output_limit > 0 else None})
+                        'maxOutputTokens': output_limit if type(output_limit) is int and output_limit > 0 else None}
+                    if projection == 'runtime':
+                        entry.update(_runtime_capacities(row, gemini=gemini))
+                    result['models'].append(entry)
                 cursor = data.get('nextPageToken') if gemini else data.get('last_id') if data.get('has_more') else None
                 if data.get('has_more') and not gemini and not cursor and rows:
                     cursor = rows[-1]['id']

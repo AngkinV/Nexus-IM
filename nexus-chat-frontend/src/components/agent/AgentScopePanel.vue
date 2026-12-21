@@ -143,7 +143,10 @@ import { sameAccountSession } from '@/router/navigation'
 import { canonicalZone, lastDay, utcToWall, wallRange, weekToDate } from './scopeTime.mjs'
 
 const props = defineProps({ submitting: { type: Boolean, default: false }, workbench: Boolean })
-const { t } = useI18n({ useScope: 'global' })
+const { t } = useI18n({ useScope: 'local', messages: {
+  en: { agentScope: { about: 'Choose chats and a time range. Confirm once to keep using this scope in this conversation; changing scope requires confirmation.', state: { confirmed: '{n} selected · scope confirmed' }, status: { confirmed: 'This scope is confirmed. Keep chatting without confirming every message; changes to the scope require confirmation.' }, reloadNote: 'Reload reads the saved scope. An unchanged scope keeps its confirmation.', confirmNext: 'Confirm reading scope', saveNote: 'Save this scope for the conversation. Saving an unchanged confirmed scope does not consume its confirmation.', saved: 'Default scope saved. The unchanged reading scope remains confirmed.', saveFailed: 'The default scope was not saved. Authorization failures require confirmation again.', confirm: 'Confirm reading scope', confirmed: 'Confirmed for this conversation while the reading scope stays unchanged' } },
+  zh: { agentScope: { about: '选择聊天和时间范围，确认后可在当前会话连续使用；修改范围后重新确认。', state: { confirmed: '{n} 个对象 · 范围已确认' }, status: { confirmed: '当前范围已确认，可连续问答；修改范围后需重新确认。' }, reloadNote: '重新加载读取已保存范围；同一范围保留确认，范围改变后需重新确认。', confirmNext: '确认当前读取范围', saveNote: '保存为当前会话的默认范围；保存同一范围不会消耗已有确认。', saved: '默认范围已保存，同一读取范围仍可连续使用。', saveFailed: '默认范围未保存；真实授权失效时需重新确认。', confirm: '确认当前读取范围', confirmed: '当前会话的同一读取范围可持续使用' } }
+} })
 const agent = useAgentStore(), workspace = useAgentWorkspaceStore(), chatStore = useChatStore(), user = useUserStore()
 const activeView = inject('activeView', ref('ai')), navigationGeneration = inject('navigationGeneration', ref(0))
 const openMainTarget = inject('openMainTarget', async () => false)
@@ -255,12 +258,12 @@ async function load() {
 watch(() => workspace.scopeLoading, started => { if (started) loadError.value = '' }, { flush: 'sync' })
 const selectionKey = computed(() => JSON.stringify(workspace.scopeSelection))
 // "Saved" describes the selection that was saved, not whatever is edited afterwards.
-const saved = computed(() => savedKey.value === selectionKey.value && !workspace.scopeConfirmed)
+const saved = computed(() => savedKey.value === selectionKey.value)
 async function save() {
   const current = scopeContext(), sid = agent.sessionId, key = selectionKey.value
   if (!current() || !sid) return
   saving.value = true; saveError.value = ''; savedKey.value = ''
-  // Only this explicit save spends confirmation. Leaving the view never saves scope.
+  // Saving the same reading scope preserves consent; leaving the view never saves scope.
   try { await workspace.saveScope(sid); if (current() && sid === agent.sessionId && key === selectionKey.value) savedKey.value = key }
   catch (error) { if (current() && sid === agent.sessionId) saveError.value = messageOf(error) }
   finally { if (current()) saving.value = false }

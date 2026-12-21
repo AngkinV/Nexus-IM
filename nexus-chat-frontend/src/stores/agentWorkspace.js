@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { useUserStore } from './user'
-import { emptyScope, normalizeScope, scopeRequest } from '@/components/agent/scopeSelection.mjs'
+import { emptyScope, normalizeScope, sameScopeSelection, scopeFailure, scopeRequest } from '@/components/agent/scopeSelection.mjs'
 import { agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
 import { sameAccountSession } from '@/router/navigation'
 
@@ -46,17 +46,23 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     function setScope(value) { scopeSelection.value = normalizeScope(value); scopeConfirmed.value = false }
     function confirmScope() { scopeSelection.value = normalizeScope(scopeSelection.value); scopeConfirmed.value = true }
     function takeScope(fresh = false) {
-        if (fresh && !scopeConfirmed.value) throw new Error('Confirm this new authorization request')
-        const request = scopeRequest(scopeSelection.value, scopeConfirmed.value, bindingVersion.value)
-        scopeConfirmed.value = false
-        return request
+        if (fresh && !scopeConfirmed.value) throw new Error('Confirm the current reading scope')
+        // Consent belongs to this account/session's current selection, not one
+        // message. Editing the selection or invalidating its binding still
+        // clears it; Java creates and checks a fresh grant for every request.
+        return scopeRequest(scopeSelection.value, scopeConfirmed.value, bindingVersion.value)
     }
-    async function loadScope(sid, callerCurrent = () => true) {
+    async function loadScope(sid, callerCurrent = () => true, mode = 'selection') {
+        if (!['selection', 'binding'].includes(mode)) throw new TypeError('Invalid scope load mode')
         if (!callerCurrent()) return
         select(sid || null)
         const version = generation, read = ++scopeRead, edit = scopeEdit, account = auth.captureSession()
+        const selected = normalizeScope(scopeSelection.value), confirmed = scopeConfirmed.value === true
+        const previousGeneration = sessionGeneration.value
         const valid = () => current(version) && read === scopeRead && sameAccountSession(account, auth.captureSession()) && callerCurrent()
-        scopeLoading.value = true; scopeError.value = ''; invalidateScope()
+        // Refreshing authority is not withdrawing the user's unchanged reading
+        // intent. No request can leave while the binding version is unknown.
+        scopeLoading.value = true; scopeError.value = ''; bindingVersion.value = null
         try {
             const resources = agentData(await agentAPI.scopeResources())
             if (!valid()) return
@@ -66,26 +72,43 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
             const binding = agentData(await agentAPI.getScope(sid))
             if (!valid() || edit !== scopeEdit) return
             if (!Number.isInteger(binding.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
+            if (!Number.isInteger(binding.sessionGeneration) || binding.sessionGeneration < 1) throw new Error('Load the current session generation')
             const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
-            setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
+            // A send/retry refresh reads server authority without selecting the
+            // saved default over the currently chosen chats.
+            const next = mode === 'binding' ? selected : normalizeScope(binding.selection)
+            setScope(next); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
+            const sameGeneration = previousGeneration == null || previousGeneration === binding.sessionGeneration
+            scopeConfirmed.value = confirmed && sameGeneration && sameScopeSelection(selected, next)
             if (intent) intent.edit = scopeEdit
         } catch (error) {
-            if (valid() && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
+            if (valid() && edit === scopeEdit) {
+                bindingVersion.value = null
+                if (scopeFailure(error)) scopeConfirmed.value = false
+                scopeError.value = error?.response?.data?.message || error.message
+            }
             throw error
         } finally { if (current(version) && read === scopeRead) scopeLoading.value = false }
     }
     async function saveScope(sid) {
         if (!sid || sessionId.value !== sid || owner !== agentOwnerId()) throw new Error('The workspace has changed')
         const request = takeScope(true), version = generation, read = ++scopeRead, edit = scopeEdit
+        const confirmed = scopeConfirmed.value === true, previousGeneration = sessionGeneration.value
         try {
             const binding = agentData(await agentAPI.putScope(sid, request.expectedBindingVersion, request.scopeSelection))
             if (!current(version) || read !== scopeRead || edit !== scopeEdit) throw new Error('The workspace has changed')
             if (!Number.isInteger(binding.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
+            if (!Number.isInteger(binding.sessionGeneration) || binding.sessionGeneration < 1) throw new Error('Load the current session generation')
             const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
             setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
+            scopeConfirmed.value = confirmed && (previousGeneration == null || previousGeneration === binding.sessionGeneration) && sameScopeSelection(request.scopeSelection, binding.selection)
             if (intent) intent.edit = scopeEdit
         } catch (error) {
-            if (current(version) && read === scopeRead && edit === scopeEdit) { invalidateScope(); scopeError.value = error?.response?.data?.message || error.message }
+            if (current(version) && read === scopeRead && edit === scopeEdit) {
+                bindingVersion.value = null
+                if (scopeFailure(error)) scopeConfirmed.value = false
+                scopeError.value = error?.response?.data?.message || error.message
+            }
             throw error
         }
     }
@@ -93,6 +116,8 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     async function saveScopeSelection(sid, nextSelection) {
         if (!sid || sessionId.value !== sid || owner !== agentOwnerId()) throw new Error('The workspace has changed')
         const normalized = normalizeScope(nextSelection)
+        const selected = normalizeScope(scopeSelection.value), confirmed = scopeConfirmed.value === true
+        const previousGeneration = sessionGeneration.value
         const version = generation, read = ++scopeRead, edit = scopeEdit
         try {
             let expectedVersion = bindingVersion.value
@@ -105,8 +130,10 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
             const binding = agentData(await agentAPI.putScope(sid, expectedVersion, normalized))
             if (!current(version) || read !== scopeRead || edit !== scopeEdit) throw new Error('The workspace has changed')
             if (!Number.isInteger(binding?.bindingVersion) || binding.bindingVersion < 1) throw new Error('Load the current binding version')
+            if (!Number.isInteger(binding?.sessionGeneration) || binding.sessionGeneration < 1) throw new Error('Load the current session generation')
             const intent = firstIntent?.session === sid && firstIntent.edit === scopeEdit ? firstIntent : null
             setScope(binding.selection); bindingVersion.value = binding.bindingVersion; sessionGeneration.value = binding.sessionGeneration
+            scopeConfirmed.value = confirmed && (previousGeneration == null || previousGeneration === binding.sessionGeneration) && sameScopeSelection(selected, binding.selection)
             if (intent) intent.edit = scopeEdit
             return binding
         } catch (error) {

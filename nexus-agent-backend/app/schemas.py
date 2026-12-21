@@ -4,8 +4,8 @@ See `agent开发文档/Java 网关与 Python Agent 接口契约.md` §6.
 """
 from __future__ import annotations
 
-from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
+from typing import Annotated, Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_serializer, model_validator
 from .scope import AuthorizedScope
 
 
@@ -217,6 +217,39 @@ class ReplySuggestOutput(BaseModel):
         return trimmed
 
 
+class ModeBReadEvidence(BaseModel):
+    """Engine-produced reading evidence, never model/user declared content.
+
+    None at InvokeResult means unknown. A valid evidence object with no message
+    IDs and a successful call means a real empty read, not missing evidence.
+    """
+    model_config = ConfigDict(strict=True, extra="forbid")
+    operationType: Literal["CHAT_SUMMARY", "TODO_EXTRACT", "REPLY_SUGGEST"]
+    actorUserId: int = Field(gt=0)
+    chatId: int = Field(gt=0)
+    sessionId: str = Field(min_length=1, max_length=128)
+    runId: str = Field(pattern=RUN_ID_PATTERN)
+    scopeKey: str = Field(pattern=r"^[a-f0-9]{64}$")
+    sessionGeneration: int = Field(gt=0)
+    targetMessageId: int | None = Field(default=None, gt=0)
+    messageIds: list[Annotated[int, Field(strict=True, gt=0)]] = Field(max_length=200)
+    successfulCallIds: list[Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(min_length=1, max_length=32)
+
+    @field_validator("messageIds", "successfulCallIds")
+    @classmethod
+    def distinct_ids(cls, values):
+        return list(dict.fromkeys(values))
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if self.operationType == "REPLY_SUGGEST":
+            if self.targetMessageId is None or self.messageIds != [self.targetMessageId]:
+                raise ValueError("Reply evidence must read exactly the requested target")
+        elif self.targetMessageId is not None:
+            raise ValueError("Only reply evidence has a target message")
+        return self
+
+
 class InvokeResult(BaseModel):
     scope: AuthorizedScope | None = None
     answer: str
@@ -229,6 +262,8 @@ class InvokeResult(BaseModel):
     toolCallCount: int = 0
     reusedToolCallCount: int = 0
     producerAttemptId: str | None = None
+    # Mode B reading evidence is optional and absent for ordinary turns.
+    readEvidence: ModeBReadEvidence | None = None
     # Mode B structured outputs
     todos: list[dict[str, Any]] | None = None
     draft: str | None = None
@@ -238,6 +273,13 @@ class InvokeResult(BaseModel):
     resumable: bool = False
     # Set when finishReason is "invalid_output".
     outputError: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_result(self, handler):
+        data = handler(self)
+        if self.readEvidence is None:
+            data.pop("readEvidence", None)
+        return data
 
 
 class InvokeResponse(BaseModel):

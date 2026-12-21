@@ -39,6 +39,62 @@ async def _collect(client, messages=None, **kwargs):
     return [c async for c in client.complete(messages or [{"role": "user", "content": "hi"}], **kwargs)]
 
 
+# 2026-12-18: synthetic scripted-SDK cases, written without running a server.
+async def test_thinking_and_body_use_only_the_final_cumulative_sdk_snapshot():
+    early = {'promptTokenCount': 9, 'candidatesTokenCount': 2, 'thoughtsTokenCount': 3, 'totalTokenCount': 14}
+    final = {'promptTokenCount': 9, 'candidatesTokenCount': 4, 'thoughtsTokenCount': 7, 'totalTokenCount': 20}
+    events = [_part([{'text': 'thought', 'thought': True}], usage=early),
+              _part([{'text': 'body'}], finish='STOP', usage=final)]
+    async with FakeProvider([{'body': sse(*events)}]) as server:
+        chunks = await _collect(_client(server), tools=None)
+    usage = [c.usage for c in chunks if c.kind == 'usage']
+    assert len(usage) == 1
+    assert (usage[0].input_tokens, usage[0].output_tokens, usage[0].total_tokens) == (9, 11, 20)
+    assert [c.text for c in chunks if c.kind == 'reasoning'] == ['thought']
+    assert [c.text for c in chunks if c.kind == 'text'] == ['body']
+    assert 'thinkingConfig' not in server.requests[0]['json'].get('generationConfig', {})
+
+
+async def test_missing_body_count_is_not_inferred_from_total_tokens():
+    usage = {'promptTokenCount': 9, 'candidatesTokenCount': None, 'thoughtsTokenCount': 5, 'totalTokenCount': 99}
+    async with FakeProvider([{'body': sse(_part([{'text': 'body'}], finish='STOP', usage=usage))}]) as server:
+        chunks = await _collect(_client(server), tools=None)
+    reported = next(c.usage for c in chunks if c.kind == 'usage')
+    assert (reported.input_tokens, reported.output_tokens, reported.total_tokens) == (9, 5, 99)
+
+
+async def test_empty_sdk_metadata_stays_unknown_without_erasing_last_reported_snapshot():
+    empty = {'promptTokenCount': None, 'candidatesTokenCount': None,
+             'thoughtsTokenCount': None, 'totalTokenCount': None}
+    async with FakeProvider([{'body': sse(_part([{'text': 'body'}], finish='STOP', usage=empty))}]) as server:
+        chunks = await _collect(_client(server), tools=None)
+    assert not any(c.kind == 'usage' for c in chunks)
+    final = {'promptTokenCount': 9, 'candidatesTokenCount': 4, 'thoughtsTokenCount': 7, 'totalTokenCount': 20}
+    async with FakeProvider([{'body': sse(_part([{'text': 'body'}], usage=final),
+                                        _part([], finish='STOP', usage=empty))}]) as server:
+        chunks = await _collect(_client(server), tools=None)
+    usage = [c.usage for c in chunks if c.kind == 'usage']
+    assert len(usage) == 1 and usage[0].output_tokens == 11 and usage[0].total_tokens == 20
+
+
+async def test_absent_sdk_usage_stays_unknown_not_fabricated():
+    async with FakeProvider([{'body': sse(_part([{'text': 'body'}], finish='STOP'))}]) as server:
+        chunks = await _collect(_client(server), tools=None)
+    assert not any(c.kind == 'usage' for c in chunks)
+    assert chunks[-1].finish_reason == 'stop'
+
+
+async def test_max_tokens_drops_function_call_without_changing_finish_or_signature():
+    signature = base64.b64encode(b'synthetic-signature').decode()
+    event = _part([{'functionCall': {'name': 'get_recent_messages', 'args': {'chat_id': 42}},
+                   'thoughtSignature': signature}], finish='MAX_TOKENS', usage=USAGE)
+    async with FakeProvider([{'body': sse(event)}]) as server:
+        chunks = await _collect(_client(server), tools=TOOLS)
+    assert not any(c.kind == 'tool_call' for c in chunks)
+    assert chunks[-1].finish_reason == 'length'
+    assert len(server.requests) == 1
+
+
 async def test_text_is_streamed_and_usage_reported():
     async with FakeProvider([{"body": sse(*TEXT_TURN)}]) as server:
         chunks = await _collect(_client(server), [{"role": "system", "content": "be brief"},

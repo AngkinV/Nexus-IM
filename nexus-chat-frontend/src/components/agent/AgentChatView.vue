@@ -7,7 +7,7 @@
           <svg class="wb-hdr-blob" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C7.2 2.5 4 6.2 4 11.2c0 3.2 1.2 6.8 2.8 8.3.9.8 2-.2 2.9-.8.7-.5 1.5-.5 2.3 0 .8.5 1.6.5 2.3 0 .9.6 2 1.6 2.9.8 1.6-1.5 2.8-5.1 2.8-8.3 0-5-3.2-8.7-8-8.7Z" fill="url(#nxChatHdrGrad)" /><circle cx="9.6" cy="10.8" class="wb-blob-eye" r="1.1" /><circle cx="14.4" cy="10.8" class="wb-blob-eye" r="1.1" /><defs><linearGradient id="nxChatHdrGrad" gradientUnits="userSpaceOnUse" x1="4" x2="20" y1="2.5" y2="20"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs></svg>
           <h2 class="wb-hdr-name" :title="sessionTitle">{{ sessionTitle }}</h2>
           <span class="wb-hdr-slash" aria-hidden="true">/</span>
-          <button ref="scopeTrigger" type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="`${scopeLabel} · ${g('agentScope.about')}`" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
+          <button ref="scopeTrigger" type="button" class="wb-hdr-scope" :class="{ pending: workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed, confirmed: workspace.scopeSelection.targets.length > 0 && workspace.scopeConfirmed }" :title="scopeTitle" :aria-label="scopeLabel" :disabled="agent.switching" aria-haspopup="dialog" aria-controls="agent-scope-panel" @click="openWorkbenchAction('scope')">
             <span class="wb-scope-tag is-hash" aria-hidden="true">#</span>
             <span class="wb-scope-tag is-at" aria-hidden="true">@</span>
             <span class="wb-scope-text">{{ scopeLabel }}</span>
@@ -69,6 +69,7 @@
               <AgentTrace v-if="isWorkbench && msg.scopeState !== 'unavailable' && hasWorkbenchTrace(msg)" workbench :default-expanded="msg.id === lastReply?.id" :trace="msg.trace || []" :run-id="msg.runId" :live="msg.status === 'streaming'" :elapsed-ms="msg.elapsedMs" :usage="msg.usage" :status="msg.status" :run="msg" @preview="openArtifact" />
               <p v-if="msg.scopeState === 'unavailable'" class="diagnostic" role="status">{{ g('agentScope.resultUnavailable') }}</p>
               <p v-else-if="msg.error" class="diagnostic" role="alert">{{ errorText(msg.error) }}<small>{{ describeModelError(msg.error).detail }}</small></p>
+              <p v-else-if="transportDiagnosticOf(msg)" class="diagnostic" role="alert">{{ t('state.interrupted') }}<template v-if="transportDiagnosticOf(msg).message"> · {{ transportDiagnosticOf(msg).message }}</template><small v-if="transportDetail(transportDiagnosticOf(msg))">{{ transportDetail(transportDiagnosticOf(msg)) }}</small></p>
               <p v-else-if="['interrupted','cancelled','limited','failed','partial','stop_requested'].includes(stateOfRun(msg))" class="diagnostic">{{ t('state.' + stateOfRun(msg)) }}<span v-if="msg.finishReason && stateOfRun(msg) !== 'stop_requested'"> · {{ msg.finishReason }}</span></p>
               <CompanionContextNote v-if="msg.scopeState !== 'unavailable'" :show-skills="false" :receipt="msg.trace?.findLast(s => s.kind === 'context') || null" />
               <div v-if="msg.artifacts?.length" class="reply-files"><button v-for="f in msg.artifacts" :key="f.id" type="button" @click="openArtifact(f)"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ f.name }}</button></div>
@@ -123,11 +124,12 @@ import ModelChannelSwitcher from './ModelChannelSwitcher.vue'
 import KnowledgeBaseManager from './KnowledgeBaseManager.vue'
 import { buildRunPresentation } from './runPresentation.js'
 import { processMessages } from './processMessages.js'
+import { sameScopeSelection } from './scopeSelection.mjs'
 
 const { t: g } = useI18n({ useScope:'global' })
 const { t } = useI18n({ useScope:'local', messages: {
-  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',scopeNone:'No scope selected',scopePending:'Confirm · {n} scope',scopeConfirmed:'Confirmed · {n} scope',board:'Execution board',hideBoard:'Hide execution board'},
-  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',scopeNone:'未选读取范围',scopePending:'待确认 · {n} 个范围',scopeConfirmed:'已确认 · {n} 个范围',board:'执行看板',hideBoard:'收起执行看板'}
+  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',scopeNone:'No scope selected',scopePending:'Selected {n} · confirm scope',scopePendingAfterFail:'Selected {n} · scope unconfirmed',scopeConfirmed:'Selected {n} · confirmed',scopeLastFailedNote:'The previous request failed, not the chat selection. An unchanged confirmed scope can keep being used.',scopeAbout:'Confirm once for this conversation and reading scope; changes require confirmation.',board:'Execution board',hideBoard:'Hide execution board'},
+  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',scopeNone:'未选读取范围',scopePending:'已选 {n} 个 · 范围待确认',scopePendingAfterFail:'已选 {n} 个 · 范围待确认',scopeConfirmed:'已选 {n} 个 · 范围已确认',scopeLastFailedNote:'本次请求失败不代表没有选择聊天；已确认的同一范围可继续使用。',scopeAbout:'确认当前聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。',board:'执行看板',hideBoard:'收起执行看板'}
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
@@ -179,9 +181,46 @@ const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p
 watch(() => [providers.loaded, providers.loading, providers.lastError, providers.chatProviders, agent.activeProviderId], () => {
   if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null && !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
 }, { immediate: true, flush: 'sync' })
-const scopeLabel = computed(() => { const n = workspace.scopeSelection.targets.length; return n ? t(workspace.scopeConfirmed ? 'scopeConfirmed' : 'scopePending', { n }) : t('scopeNone') })
 const sessionTitle = computed(() => agent.activeSession?.title || g('agent.title'))
 const stateOfRun = run => buildRunPresentation(run.trace || [], { runId: run.runId, status: run.status, live: agent.streaming && run.status === 'streaming' }).summary.state
+function transportDiagnosticOf(msg) {
+  if (!msg || msg.scopeState === 'unavailable' || msg.error || stateOfRun(msg) !== 'interrupted') return null
+  const direct = msg.transportError
+  if (direct && (direct.message || direct.code || direct.status != null)) return direct
+  const trace = Array.isArray(msg.trace) ? msg.trace : []
+  let lastMeta = -1
+  for (let i = trace.length - 1; i >= 0; i--) {
+    if (trace[i]?.kind === 'meta') { lastMeta = i; break }
+  }
+  for (let i = trace.length - 1; i > lastMeta; i--) {
+    const step = trace[i]
+    if (step?.kind === 'error' && (step.transport || step.scope === 'transport') && (step.message || step.code || step.status != null)) {
+      return { code: step.code || null, message: step.message || '', status: step.status ?? null }
+    }
+  }
+  return null
+}
+function transportDetail(diag) {
+  const http = diag?.status != null ? `HTTP ${diag.status}` : null
+  const code = diag?.code && diag.code !== `HTTP_${diag.status}` ? diag.code : null
+  return [code, http].filter(Boolean).join(' · ')
+}
+const lastReplyFailed = computed(() => {
+  if (agent.streaming) return false
+  const run = lastReply.value
+  if (!run || run.scopeState === 'unavailable' || !run.scopeSelection) return false
+  try { if (!sameScopeSelection(run.scopeSelection, workspace.scopeSelection)) return false } catch { return false }
+  return Boolean(run.error || transportDiagnosticOf(run) || ['failed', 'interrupted'].includes(stateOfRun(run)))
+})
+const scopeLabel = computed(() => {
+  const n = workspace.scopeSelection.targets.length
+  if (!n) return t('scopeNone')
+  if (workspace.scopeConfirmed) return t('scopeConfirmed', { n })
+  return t(lastReplyFailed.value ? 'scopePendingAfterFail' : 'scopePending', { n })
+})
+const scopeTitle = computed(() => workspace.scopeSelection.targets.length && !workspace.scopeConfirmed && lastReplyFailed.value
+  ? `${scopeLabel.value} · ${t('scopeLastFailedNote')} · ${t('scopeAbout')}`
+  : `${scopeLabel.value} · ${t('scopeAbout')}`)
 const currentState = computed(() => { const run = lastReply.value; return run ? stateOfRun(run) : agent.streaming ? 'unknown' : 'idle' })
 const isLivePendingReply = msg => isLivePendingAgentReply(msg, {
   lastReplyId: lastReply.value?.id,

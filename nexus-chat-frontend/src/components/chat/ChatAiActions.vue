@@ -74,7 +74,13 @@
 
     <div v-else-if="status === 'error'" class="chat-ai-feedback chat-ai-feedback--error" role="alert">
       <span class="material-symbols-outlined" aria-hidden="true">error_outline</span>
-      <span>{{ $t(errorKey) }}</span>
+      <span>
+        <span>{{ t(errorKey) }}</span>
+        <span v-if="errorDiagnostic?.message"> · {{ errorDiagnostic.message }}</span>
+        <span v-if="errorDiagnostic?.outputError && errorDiagnostic.outputError !== errorDiagnostic.message"> · {{ errorDiagnostic.outputError }}</span>
+        <small v-if="errorDiagnostic?.detail"> ({{ errorDiagnostic.detail }})</small>
+      </span>
+      <button v-if="canRetryRequest" type="button" class="chat-ai-inline-link" :disabled="Boolean(busy) || syncing" @click="retryRequest">{{ t('runtime.retry') }}</button>
     </div>
 
     <div v-else-if="status === 'empty'" class="chat-ai-feedback" role="status">
@@ -221,6 +227,9 @@
         </ul>
       </div>
     </template>
+    <p v-if="!busy && !syncing && ['ready', 'empty'].includes(status) && result?.messageCount != null" class="chat-ai-sync-note" role="status">
+      {{ t('runtime.readCount', { n: result.messageCount }) }}
+    </p>
   </section>
 </template>
 
@@ -232,11 +241,15 @@ import { ElMessage } from 'element-plus'
 import { AGENT_OP, agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
+import { useAgentStore } from '@/stores/agent'
+import { useAgentProvidersStore } from '@/stores/agentProviders'
 import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import {
-  SUMMARY_REQUEST,
-  TODO_EXTRACT_REQUEST,
-  buildReplySuggestRequest,
+  captureChatAiRequest,
+  describeChatAiError,
+  isChatAiRetryCurrent,
+  resolveChatAiProvider,
+  verifyChatAiReadEvidence,
   buildSyncSourceKey,
   buildWorkbenchHandoff,
   copyToClipboard,
@@ -247,7 +260,6 @@ import {
   isTaskScheduleConfirmed,
   isValidTaskDueAt,
   localInputToIsoInstant,
-  mapChatAiErrorKey,
   parseReplySuggestResult,
   parseSummaryResult,
   parseTodoExtractResult,
@@ -262,10 +274,15 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['handoff', 'update:busy', 'prefillInput'])
-const { t } = useI18n()
+const { t } = useI18n({ useScope: 'local', messages: {
+  en: { runtime: { retry: 'Retry this request', readCount: 'Actually read {n} messages from this chat.', changed: 'The chat or model settings changed. Start a new request.', wait: 'The provider asked to wait {n} seconds before retrying.' } },
+  zh: { runtime: { retry: '重试本次请求', readCount: '本次实际读取当前聊天 {n} 条消息。', changed: '聊天或模型设置已改变，请重新发起请求。', wait: '服务商要求等待 {n} 秒后再重试。' } }
+} })
 const route = useRoute()
 const userStore = useUserStore()
 const workspace = useAgentWorkspaceStore()
+const agent = useAgentStore()
+const providers = useAgentProvidersStore()
 const navigationGeneration = inject('navigationGeneration', ref(0))
 
 const open = ref(false)
@@ -275,6 +292,9 @@ const syncing = ref(false)
 const status = ref('idle')
 const result = ref(null)
 const errorKey = ref('')
+const errorDiagnostic = ref(null)
+const lastRequest = ref(null)
+let retryNotBefore = 0
 const syncState = ref(null)
 const syncErrorStep = ref(null)
 const taskBusyIds = ref(new Set())
@@ -369,6 +389,9 @@ const resetPanel = () => {
   status.value = 'idle'
   result.value = null
   errorKey.value = ''
+  errorDiagnostic.value = null
+  lastRequest.value = null
+  retryNotBefore = 0
   syncState.value = null
   syncErrorStep.value = null
   taskBusyIds.value = new Set()
@@ -382,6 +405,8 @@ const closePanel = () => {
 watch(
   [
     () => props.chat?.id,
+    () => props.chat?.type,
+    () => agent.activeProviderId,
     () => userStore.currentUser?.id,
     () => userStore.token,
     () => route.fullPath,
@@ -406,6 +431,9 @@ const captureGuard = (seq) => {
   return {
     owner,
     chatId,
+    sessionRevision: sessionRev,
+    path: startPath,
+    navigation,
     isCurrent: () =>
       alive &&
       owner != null &&
@@ -418,15 +446,27 @@ const captureGuard = (seq) => {
   }
 }
 
-const trigger = async (targetMode, options = {}) => {
+const isRetrySnapshotCurrent = snapshot => {
+  try {
+    return isChatAiRetryCurrent(snapshot, {
+      owner: agentOwnerId(), chatId: props.chat?.id,
+      sessionRevision: userStore.captureSession().revision,
+      path: route.fullPath, navigation: navigationGeneration.value,
+      selectedProviderId: agent.activeProviderId,
+      provider: resolveChatAiProvider(providers.chatProviders, agent.activeProviderId)
+    })
+  } catch { return false }
+}
+const canRetryRequest = computed(() => status.value === 'error' && !busy.value && !syncing.value
+  && isRetrySnapshotCurrent(lastRequest.value))
+
+const performRequest = async (targetMode, options = {}, retrySnapshot = null) => {
   if (busy.value || syncing.value || !props.chat?.id || !userStore.isLoggedIn) return
-  if (targetMode !== 'summary' && targetMode !== 'todos' && targetMode !== 'reply') return
-
+  if (!['summary', 'todos', 'reply'].includes(targetMode)) return
   const owner = agentOwnerId()
-  if (!owner) return
-  const replyPayload = targetMode === 'reply' ? buildReplySuggestRequest(options.targetMessageId) : null
-  if (targetMode === 'reply' && !replyPayload) return
+  if (!owner || (retrySnapshot && !isRetrySnapshotCurrent(retrySnapshot))) return
 
+  const selectedProviderId = agent.activeProviderId ?? null
   const seq = ++requestSeq
   const guard = captureGuard(seq)
   const controller = new AbortController()
@@ -437,19 +477,43 @@ const trigger = async (targetMode, options = {}) => {
   status.value = 'loading'
   result.value = null
   errorKey.value = ''
+  errorDiagnostic.value = null
+  lastRequest.value = retrySnapshot
+  retryNotBefore = 0
   syncState.value = null
   syncErrorStep.value = null
   closeScheduleEditor()
   setBusy(targetMode)
 
   try {
-    const response = targetMode === 'summary'
-      ? await agentAPI.summarize(guard.chatId, SUMMARY_REQUEST, { signal: controller.signal })
-      : targetMode === 'todos'
-        ? await agentAPI.todoExtract(guard.chatId, TODO_EXTRACT_REQUEST, { signal: controller.signal })
-        : await agentAPI.replySuggest(guard.chatId, replyPayload, { signal: controller.signal })
+    // List only current-account channel metadata. Model choice is captured before
+    // this first await; explicit choices never fall back to another model.
+    await providers.fetchAll()
     if (!guard.isCurrent()) return
+    if (providers.lastError) throw providers.lastError
+    const provider = resolveChatAiProvider(providers.chatProviders, selectedProviderId)
+    const current = { owner, chatId: guard.chatId, sessionRevision: guard.sessionRevision,
+      path: guard.path, navigation: guard.navigation, selectedProviderId, provider }
+    if (retrySnapshot && !isChatAiRetryCurrent(retrySnapshot, current)) {
+      throw Object.assign(new Error(t('runtime.changed')), { code: 'AGENT_PARAM_40001', reason: 'CONFIG_CHANGED' })
+    }
+    const snapshot = retrySnapshot || captureChatAiRequest({ ...current, mode: targetMode, options })
+    lastRequest.value = snapshot
+    const response = targetMode === 'summary'
+      ? await agentAPI.summarize(snapshot.chatId, snapshot.payload, { signal: controller.signal })
+      : targetMode === 'todos'
+        ? await agentAPI.todoExtract(snapshot.chatId, snapshot.payload, { signal: controller.signal })
+        : await agentAPI.replySuggest(snapshot.chatId, snapshot.payload, { signal: controller.signal })
+    if (!guard.isCurrent()) return
+    if (!isRetrySnapshotCurrent(snapshot)) {
+      throw Object.assign(new Error(t('runtime.changed')), { code: 'AGENT_PARAM_40001', reason: 'CONFIG_CHANGED' })
+    }
     const data = agentData(response)
+    const reading = verifyChatAiReadEvidence(data, snapshot)
+    if (!reading.ok) {
+      throw Object.assign(new Error('The response does not match the requested model or target'),
+        { code: 'AGENT_MODEL_50202', reason: 'INVALID_RESPONSE' })
+    }
     const parsed = targetMode === 'summary'
       ? parseSummaryResult(data)
       : targetMode === 'todos'
@@ -461,7 +525,7 @@ const trigger = async (targetMode, options = {}) => {
       return
     }
     status.value = parsed.status
-    result.value = parsed
+    result.value = { ...parsed, messageCount: reading.messageCount }
     if (parsed.status === 'ready' && (targetMode === 'summary' || targetMode === 'todos')) {
       const sourceKey = buildSyncSourceKey({ chatId: guard.chatId, mode: targetMode, result: parsed })
       const prior = workspace.getChatSyncRecord(sourceKey)
@@ -486,11 +550,26 @@ const trigger = async (targetMode, options = {}) => {
   } catch (error) {
     if (!guard.isCurrent() || isAbortError(error)) return
     status.value = 'error'
-    errorKey.value = mapChatAiErrorKey(error)
+    errorDiagnostic.value = describeChatAiError(error)
+    errorKey.value = errorDiagnostic.value.key
+    retryNotBefore = errorDiagnostic.value.retryAfterSeconds == null ? 0 : Date.now() + errorDiagnostic.value.retryAfterSeconds * 1000
   } finally {
     if (abortController === controller) abortController = null
     if (seq === requestSeq) setBusy(null)
   }
+}
+
+// A retry is an explicit user click and the very same immutable payload. Closing
+// the panel, changing account/chat/navigation/model invalidates the snapshot.
+const trigger = (targetMode, options = {}) => performRequest(targetMode, options)
+const retryRequest = () => {
+  if (!canRetryRequest.value) return
+  if (Date.now() < retryNotBefore) {
+    errorDiagnostic.value = { ...errorDiagnostic.value,
+      message: t('runtime.wait', { n: Math.ceil((retryNotBefore - Date.now()) / 1000) }) }
+    return
+  }
+  return performRequest(lastRequest.value.mode, {}, lastRequest.value)
 }
 
 const textLabels = () => ({

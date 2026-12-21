@@ -154,11 +154,15 @@ async def test_a_turn_without_a_model_reports_zero_calls(monkeypatch):
 
 
 @pytest.mark.parametrize("ending, reason", [("length", "length"), ("content_filter", "content_filter")])
-async def test_cut_off_synthesis_is_not_a_success_and_is_not_remembered(monkeypatch, ending, reason):
-    rig = install(collab_case([
+async def test_cut_off_synthesis_without_continuation_budget_is_not_success_or_memory(monkeypatch, ending, reason):
+    # 2026-12-18: length may now continue. This negative fixture explicitly
+    # exhausts its four-call budget; it must still keep a truthful partial result.
+    case = collab_case([
         analyst("a"), analyst("b"), analyst("c"),
         [{"text": "被截断的汇总"}, {"finish": ending}],
-    ]), monkeypatch)
+    ])
+    case["options"]["maxIterations"] = 4
+    rig = install(case, monkeypatch)
     events = await rig.run()
     assert final(events)["finishReason"] == reason
     assert final(events)["answer"] == "被截断的汇总"  # what was shown stays visible

@@ -65,6 +65,68 @@ class BudgetLimits:
 
 
 @dataclass(frozen=True)
+class ModelBudgetProjection:
+    """Business-model limits, separate from a generic efficiency default.
+
+    Capability values must come from a server-owned model directory projection
+    or explicit trusted configuration, never client tool arguments. Fallback
+    limits are labelled policy, not claims about a provider's real capacity.
+    """
+    limits: BudgetLimits
+    source: str
+    context_capacity_tokens: int | None = None
+    input_capacity_tokens: int | None = None
+    output_capacity_tokens: int | None = None
+
+
+def resolve_model_budget(capability: dict | None = None, *, source: str = "unknown",
+                         configured_context: int | None = None,
+                         configured_output: int | None = None,
+                         requested_output: int | None = None,
+                         fallback_context: int = 32_768,
+                         fallback_output: int = 8_192) -> ModelBudgetProjection:
+    """Resolve actual capacity plus explicit policy; do not silently clamp auto
+    output to the unrelated 1024-token efficiency reserve. Input and total
+    context limits are distinct, as are provider limits and user preferences.
+    """
+    capability = capability or {}
+    if not isinstance(capability, dict):
+        raise ValueError("model capability must be a mapping")
+    def capacity(name):
+        value = capability.get(name)
+        return None if value is None else _positive_int(value, name)
+    context_capacity = capacity("contextWindowTokens")
+    input_capacity = capacity("maxInputTokens")
+    output_capacity = capacity("maxOutputTokens")
+    for name, value in (("configured_context", configured_context),
+                        ("configured_output", configured_output),
+                        ("requested_output", requested_output),
+                        ("fallback_context", fallback_context),
+                        ("fallback_output", fallback_output)):
+        if value is not None:
+            _positive_int(value, name)
+    # A directory may describe an independent input limit instead of a combined
+    # window. Do not pretend maxInputTokens is already input plus output.
+    context = context_capacity or (
+        input_capacity + (output_capacity or configured_output or fallback_output)
+        if input_capacity is not None else configured_context or fallback_context)
+    if configured_context is not None:
+        context = min(context, configured_context)
+    desired = requested_output or configured_output or output_capacity or fallback_output
+    if configured_output is not None:
+        desired = min(desired, configured_output)
+    if output_capacity is not None:
+        desired = min(desired, output_capacity)
+    output = min(desired, context - 1)
+    if output < 1:
+        raise ValueError("model budget must leave input and output capacity")
+    known = any(value is not None for value in (context_capacity, input_capacity, output_capacity))
+    return ModelBudgetProjection(
+        BudgetLimits(context_total_tokens=context, output_reserve_tokens=output),
+        source if known else "fallback", context_capacity, input_capacity, output_capacity)
+
+
+@dataclass(frozen=True)
 class EfficiencySnapshot:
     deadline_at: str
     remaining_seconds: float

@@ -699,6 +699,62 @@ test('T1 reload after an analyst failed and the synthesis succeeded is still a s
   assert.equal(boot.messages.at(-1).status, 'done'); assert.equal(boot.messages.at(-1).error, null)
 })
 
+// Latest user contract: one consent for the same account/sid/scope, not one message.
+test('continuous A messages and unchanged retry retain consent; choosing B requires a new decision', async () => {
+  const workspace = useAgentWorkspaceStore()
+  await workspace.loadScope(store.sessionId)
+  const A = { targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } }
+  const B = { ...A, targets: [{ type: 'contact', id: 12 }, { type: 'group', id: 9 }],
+    timeRange: { fromInclusive: '2026-12-18T00:00:00.000Z', toExclusive: '2026-12-19T00:00:00.000Z', timeZone: 'Asia/Shanghai' } }
+  workspace.setScope(A); workspace.confirmScope()
+  responses.push(frames(['meta', { runId: 'continuous-A-1' }], stop), frames(['meta', { runId: 'continuous-A-2' }], stop))
+  await store.sendMessage('A one'); await store.sendMessage('A two')
+  assert.equal(workspace.scopeConfirmed, true)
+  assert.deepEqual(requests.slice(0, 2).map(r => r.body.scopeSelection), [A, A])
+  assert.deepEqual(requests.slice(0, 2).map(r => r.body.scopeConfirmed), [true, true])
+  responses.push(frames(['meta', { runId: 'continuous-A-retry' }], stop))
+  await store.retryMessage(store.messages.at(-1).id)
+  assert.equal(confirmations.length, 0)
+  assert.deepEqual(requests.at(-1).body.scopeSelection, A)
+  workspace.setScope(B)
+  const count = requests.length
+  await assert.rejects(store.sendMessage('B not confirmed'), /confirm/i)
+  assert.equal(requests.length, count)
+  workspace.confirmScope()
+  responses.push(frames(stop), frames(stop))
+  await store.sendMessage('B one'); await store.sendMessage('B two')
+  assert.equal(workspace.scopeConfirmed, true)
+  assert.deepEqual(requests.slice(-2).map(r => r.body.scopeSelection), [B, B])
+  for (const request of requests) {
+    assert.equal(Object.hasOwn(request.body, 'writeConfirmed'), false)
+    assert.equal(Object.hasOwn(request.body, 'agentAckAuthorized'), false)
+  }
+})
+test('late A authority error cannot revoke B or a newly reconfirmed A selection epoch', async () => {
+  for (const returnToA of [false, true]) {
+    const workspace = useAgentWorkspaceStore()
+    if (!workspace.bindingVersion) await workspace.loadScope(store.sessionId)
+    const A = { targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } }
+    const B = { ...A, targets: [{ type: 'contact', id: 12 }] }
+    workspace.setScope(A); workspace.confirmScope()
+    let controller
+    responses.push(new Response(new ReadableStream({ start(value) { controller = value } }),
+      { headers: { 'Content-Type': 'text/event-stream' } }))
+    const count = requests.length, sending = store.sendMessage('A before edit')
+    for (let tick = 0; tick < 30 && requests.length === count; tick++) await Promise.resolve()
+    assert.equal(requests.length, count + 1)
+    workspace.setScope(B); workspace.confirmScope()
+    if (returnToA) { workspace.setScope(A); workspace.confirmScope() }
+    controller.enqueue(new TextEncoder().encode(await frames(
+      ['meta', { runId: 'late-scope-error' }],
+      ['error', { code: 'AGENT_AUTHZ_40301', message: 'Old A denied', scope: 'run' }]).text()))
+    controller.close(); await sending
+    assert.equal(workspace.scopeConfirmed, true)
+    assert.deepEqual(workspace.scopeSelection, returnToA ? A : B)
+    assert.equal(workspace.scopeError, '')
+  }
+})
+
 // T2 contract regressions: fixture dialog is an explicit action, never production auto-consent.
 test('T2 unconfirmed nonempty scope executes zero requests; edits clear consent', async () => {
   const workspace = useAgentWorkspaceStore()
@@ -711,7 +767,7 @@ test('T2 unconfirmed nonempty scope executes zero requests; edits clear consent'
   await assert.rejects(store.sendMessage('read'), /confirm/i)
   assert.equal(requests.length, 0)
 })
-test('T2 explicit empty scope ignores legacy chatId; retry and resume ask anew', async () => {
+test('T2 unchanged empty scope ignores legacy chatId; retry and resume never widen or ask per turn', async () => {
   responses.push(frames(['meta', { runId: 'run_scope' }], ['delta', { text: 'partial' }]))
   await store.sendMessage('ordinary task', { chatId: 999 })
   assert.deepEqual(requests[0].body.scopeSelection.targets, [])
@@ -719,11 +775,11 @@ test('T2 explicit empty scope ignores legacy chatId; retry and resume ask anew',
   const live = store.messages.at(-1)
   responses.push(frames(['meta', { runId: 'run_scope', resumed: true }], stop))
   await store.resumeMessage(live.id)
-  assert.equal(confirmations.length, 1)
+  assert.equal(confirmations.length, 0)
   assert.equal(requests[1].body.scopeConfirmed, true)
   assert.equal(requests[1].body.expectedBindingVersion, 1)
   responses.push(frames(stop)); await store.retryMessage(live.id)
-  assert.equal(confirmations.length, 2)
+  assert.equal(confirmations.length, 0)
   assert.equal(requests[2].body.scopeConfirmed, true)
   assert.deepEqual(requests[2].body.scopeSelection, requests[0].body.scopeSelection)
 })
@@ -914,4 +970,87 @@ test('an unconfirmed selection is not sent as the empty saved binding after an i
   await assert.rejects(store.sendMessage('read the group'), /confirm/i)
   assert.equal(requests.length, 0)
   assert.deepEqual(workspace.scopeSelection.targets, [{ type: 'group', id: 8 }])
+})
+
+test('existing-session send fixes empty-scope intent before await and never adopts a saved default binding', async () => {
+  const workspace = useAgentWorkspaceStore()
+  api.getScope = async () => ok({
+    bindingVersion: 3, sessionGeneration: 1,
+    selection: { targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } }
+  })
+  workspace.select('session_001')
+  workspace.setScope({ targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
+  responses.push(frames(stop))
+  await store.sendMessage('ordinary question without chats')
+  assert.deepEqual(requests[0].body.scopeSelection.targets, [])
+  assert.equal(requests[0].body.scopeConfirmed, true)
+  assert.equal(requests[0].body.expectedBindingVersion, 3)
+})
+
+test('editing scope while binding auto-load is in flight rejects the send instead of sending stale or new choice as confirmed', async () => {
+  const workspace = useAgentWorkspaceStore()
+  const delayed = Promise.withResolvers()
+  api.getScope = () => delayed.promise
+  workspace.select('session_001')
+  workspace.setScope({ targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
+  workspace.confirmScope()
+  const sending = store.sendMessage('read group 8')
+  await nextTick()
+  workspace.setScope({ targets: [{ type: 'contact', id: 9 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
+  delayed.resolve(ok({ bindingVersion: 2, sessionGeneration: 1, selection: { targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } } }))
+  await assert.rejects(sending, /changed/)
+  assert.equal(requests.length, 0)
+  assert.equal(workspace.scopeConfirmed, false)
+  assert.deepEqual(workspace.scopeSelection.targets, [{ type: 'contact', id: 9 }])
+})
+
+test('switching session or account during binding auto-load rejects the send and does not leak old confirmation', async () => {
+  const workspace = useAgentWorkspaceStore()
+  const delayed = Promise.withResolvers()
+  api.getScope = () => delayed.promise
+  workspace.select('session_001')
+  workspace.setScope({ targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
+  workspace.confirmScope()
+  const sending = store.sendMessage('read group 8')
+  await nextTick()
+  await store.switchSession('session_002')
+  delayed.resolve(ok({ bindingVersion: 2, sessionGeneration: 1, selection: { targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } } }))
+  await assert.rejects(sending, /changed/)
+  assert.equal(requests.length, 0)
+  assert.equal(store.sessionId, 'session_002')
+})
+
+test('transport error projects diagnostic onto assistant message without masquerading as model error and clears on resumed done', async () => {
+  const workspace = useAgentWorkspaceStore()
+  await workspace.loadScope('session_001')
+  workspace.setScope({ targets: [{ type: 'group', id: 8 }], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
+  workspace.confirmScope()
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, body: JSON.parse(options.body), signal: options.signal })
+    return new Response(JSON.stringify({ code: 'AGENT_AUTHZ_40301', message: 'Scope denied by server' }), {
+      status: 403, headers: { 'Content-Type': 'application/json' }
+    })
+  }
+  try {
+    await store.sendMessage('check group 8')
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+  const failed = store.messages.at(-1)
+  assert.equal(failed.status, 'interrupted')
+  assert.equal(failed.error, null)
+  assert.deepEqual(failed.transportError, { code: 'AGENT_AUTHZ_40301', message: 'Scope denied by server', status: 403 })
+  assert.equal(failed.trace.at(-1).transport, true)
+  assert.equal(failed.trace.at(-1).code, 'AGENT_AUTHZ_40301')
+  assert.equal(workspace.scopeConfirmed, false)
+  assert.equal(workspace.bindingVersion, null)
+
+  // Resuming and reaching a real server done clears stale transportError.
+  failed.resumable = true
+  responses.push(frames(['meta', { runId: failed.runId, resumed: true }], ['delta', { text: 'recovered' }], stop))
+  await store.resumeMessage(failed.id)
+  assert.equal(failed.status, 'done')
+  assert.equal(failed.transportError, null)
+  assert.equal(failed.content, 'recovered')
 })

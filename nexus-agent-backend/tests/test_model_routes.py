@@ -45,6 +45,54 @@ async def post(op, base='', *, channel='custom', key='dummy', model='chosen', pa
         return await client.post('/v1/models/' + (path or op.replace('_', '/')), content=body, headers=auth)
 
 
+# The runtime projection is private; HTTP/picker shape stays unchanged.
+async def test_picker_does_not_add_runtime_fields_or_replace_existing_limits():
+    row = {'id': 'chosen', 'max_input_tokens': 20000, 'max_tokens': 8000,
+           'context_window': 64000, 'max_output_tokens': 12000}
+    async with FakeProvider([response({'data': [row]})]) as server:
+        result = (await post('catalog', server.base_url)).json()
+    assert set(result['models'][0]) == {'id', 'chat', 'embedding', 'maxInputTokens', 'maxOutputTokens'}
+    assert result['models'][0]['maxOutputTokens'] == 8000
+
+
+async def test_runtime_projects_explicit_window_not_input_plus_output():
+    from app.llm import model_service
+    row = {'id': 'chosen', 'max_input_tokens': 20000, 'max_tokens': 8000,
+           'context_window': 128000, 'context_length': 64000,
+           'top_provider': {'max_completion_tokens': 7000}}
+    async with FakeProvider([response({'data': [row]})]) as server:
+        result = await model_service.catalog({'name': 'custom', 'baseUrl': server.base_url,
+            'apiKey': 'dummy', 'model': 'chosen'}, projection='runtime')
+    item = result['models'][0]
+    assert item['contextWindowTokens'] == 64000  # conservative explicit conflict
+    assert item['contextWindowTokens'] != item['maxInputTokens'] + item['maxOutputTokens']
+    assert item['maxOutputTokens'] == 7000
+
+
+async def test_runtime_missing_window_is_none_not_caller_configuration_or_sum():
+    from app.llm import model_service
+    async with FakeProvider([response({'data': [{'id': 'chosen', 'max_input_tokens': 20000, 'max_tokens': 8000}]})]) as server:
+        result = await model_service.catalog({'name': 'custom', 'baseUrl': server.base_url,
+            'apiKey': 'dummy', 'model': 'chosen', 'contextWindowTokens': 999999}, projection='runtime')
+    assert result['models'][0]['contextWindowTokens'] is None
+
+
+@pytest.mark.parametrize('invalid', [True, False, 0, -1, 1.5, float('inf'), float('nan'), '128000', None])
+def test_runtime_capacity_rejects_non_positive_integer_metadata(invalid):
+    from app.llm.model_service import _runtime_capacities
+    result = _runtime_capacities({'context_window': invalid, 'max_tokens': invalid}, gemini=False)
+    assert result == {'contextWindowTokens': None, 'maxOutputTokens': None}
+
+
+async def test_invalid_private_projection_fails_before_any_catalog_fetch(monkeypatch):
+    from app.llm import model_service
+    async def forbidden(*args, **kwargs):
+        pytest.fail('invalid projection must not fetch')
+    monkeypatch.setattr(model_service, '_json', forbidden)
+    with pytest.raises(ValueError):
+        await model_service.catalog({}, projection='anything')
+
+
 @pytest.mark.parametrize('channel,data,expected', [
     ('custom', {'data':[{'id':'vendor/alpha'}]}, '/v1/models'),
     ('anthropic', {'data':[{'id':'claude-a'}],'has_more':False}, '/v1/models'),

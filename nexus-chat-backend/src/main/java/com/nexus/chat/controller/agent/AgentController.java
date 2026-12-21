@@ -538,9 +538,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.CHAT_SUMMARY,
-                "总结本会话最近 " + extra.get("rangeValue") + " 条消息", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "总结本会话最近 " + extra.get("rangeValue") + " 条消息", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Chat summary");
+        var evidence = requireOneShotEvidence(userId, chatId, null, AgentEnums.OperationType.CHAT_SUMMARY, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
         if (!(result.get("answer") instanceof String summary) || summary.isBlank()) {
             throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Chat summary returned empty content",
                     Map.of("finishReason", "invalid_output"));
@@ -548,8 +550,11 @@ public class AgentController {
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("summary", summary);
+        data.put("providerId", raw.get("providerId"));
+        data.put("providerRevision", raw.get("providerRevision"));
         data.put("participants", chatMemberRepository.findByChatId(chatId).stream().map(cm -> "u_" + cm.getUserId()).toList());
-        data.put("messageCount", messageRepository.countByChatId(chatId));
+        data.put("messageCount", (long) ((List<?>) evidence.get("messageIds")).size());
+        data.put("readEvidence", evidence);
         data.put("toolCalls", result.get("toolCalls"));
         data.put("usage", result.get("usage"));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
@@ -574,9 +579,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.TODO_EXTRACT,
-                "从最近的会话消息中提炼待办事项", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "从最近的会话消息中提炼待办事项", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Todo extraction");
+        var evidence = requireOneShotEvidence(userId, chatId, null, AgentEnums.OperationType.TODO_EXTRACT, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
         Object todos = result.get("todos");
         if (!(todos instanceof List<?>)) {
             String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
@@ -589,6 +596,10 @@ public class AgentController {
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("todos", todos);
+        data.put("providerId", raw.get("providerId"));
+        data.put("providerRevision", raw.get("providerRevision"));
+        data.put("messageCount", (long) ((List<?>) evidence.get("messageIds")).size());
+        data.put("readEvidence", evidence);
         data.put("rawAnswer", result.getOrDefault("answer", ""));
         data.put("toolCalls", result.get("toolCalls"));
         data.put("usage", result.get("usage"));
@@ -619,9 +630,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.REPLY_SUGGEST,
-                "请先调用 get_message_by_id 读取 messageId=" + request.getTargetMessageId() + " 的授权正文，再据此生成回复建议；无法读取则不要编造回复", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "请先调用 get_message_by_id 读取 messageId=" + request.getTargetMessageId() + " 的授权正文，再据此生成回复建议；无法读取则不要编造回复", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Reply suggestion");
+        var evidence = requireOneShotEvidence(userId, chatId, request.getTargetMessageId(), AgentEnums.OperationType.REPLY_SUGGEST, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
 
         String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
         Object rawDraft = result.get("draft");
@@ -647,6 +660,10 @@ public class AgentController {
         }
 
         AgentModeBDtos.ReplySuggestData data = new AgentModeBDtos.ReplySuggestData();
+        data.setProviderId(raw.get("providerId") instanceof Number n ? n.longValue() : null);
+        data.setProviderRevision(raw.get("providerRevision") instanceof String revision ? revision : null);
+        data.setTargetMessageId(request.getTargetMessageId());
+        data.setReadEvidence(evidence);
         data.setDraft(draft.trim());
         data.setAlternatives(alternatives);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
@@ -705,9 +722,66 @@ public class AgentController {
         if(failure != null) throw failure;
     }
 
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> oneShotResult(Map<String, Object> raw) {
+        if (raw == null || !(raw.get("result") instanceof Map<?, ?> result)) throw invalidOneShotEvidence();
+        return (Map<String, Object>) result;
+    }
+
+    /** Read counts come only from the typed Python evidence for this Java-issued
+     * one-shot scope. A full-chat count, missing metadata or a failed tool is not
+     * evidence, and an empty successful read is distinct from unknown. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> requireOneShotEvidence(Long actor, Long chatId, Long target,
+            AgentEnums.OperationType operation, Map<String, Object> raw, Map<String, Object> result) {
+        Object evidenceValue = result.get("readEvidence");
+        var scope = raw.get("scope") instanceof com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope s ? s : null;
+        if (!(evidenceValue instanceof Map<?, ?> evidence) || scope == null
+                || !Objects.equals(evidenceId(evidence.get("actorUserId")), actor)
+                || !Objects.equals(evidenceId(evidence.get("chatId")), chatId)
+                || !operation.name().equals(evidence.get("operationType"))
+                || !Objects.equals(scope.actorUserId(), actor) || !scope.chatIds().contains(chatId)
+                || !scope.sessionId().equals(evidence.get("sessionId"))
+                || !scope.runId().equals(evidence.get("runId"))
+                || !scope.scopeKey().equals(evidence.get("scopeKey"))
+                || !Objects.equals(evidenceId(evidence.get("sessionGeneration")), scope.sessionGeneration())
+                || (target == null ? evidence.get("targetMessageId") != null : !Objects.equals(evidenceId(evidence.get("targetMessageId")), target))
+                || !(evidence.get("messageIds") instanceof List<?> ids)
+                || !(evidence.get("successfulCallIds") instanceof List<?> calls) || calls.isEmpty()
+                || !(result.get("toolCalls") instanceof List<?> summaries)) {
+            throw invalidOneShotEvidence();
+        }
+        Set<Long> uniqueIds = new LinkedHashSet<>();
+        for (Object id : ids) {
+            Long messageId = evidenceId(id);
+            if (messageId == null || !uniqueIds.add(messageId)) throw invalidOneShotEvidence();
+        }
+        if (uniqueIds.size() > 200 || (target != null && !uniqueIds.equals(Set.of(target)))) throw invalidOneShotEvidence();
+        String expected = target == null ? "get_recent_messages" : "get_message_by_id";
+        Set<String> uniqueCalls = new LinkedHashSet<>();
+        for (Object call : calls) {
+            if (!(call instanceof String callId) || !callId.matches("[A-Za-z0-9_.:-]{1,128}") || !uniqueCalls.add(callId)
+                    || summaries.stream().noneMatch(item -> item instanceof Map<?, ?> summary
+                        && callId.equals(summary.get("callId")) && expected.equals(summary.get("toolName"))
+                        && "SUCCESS".equals(summary.get("status")))) throw invalidOneShotEvidence();
+        }
+        return (Map<String, Object>) evidence;
+    }
+
+    private Long evidenceId(Object value) {
+        if (!(value instanceof Integer) && !(value instanceof Long)) return null;
+        long id = ((Number) value).longValue();
+        return id > 0 ? id : null;
+    }
+
+    private AgentException invalidOneShotEvidence() {
+        return new AgentException(AgentErrorCode.AGENT_MODEL_50202, "The requested chat or target was not successfully read",
+                Map.of("finishReason", "invalid_output", "reason", "SOURCE_READ_REQUIRED"));
+    }
+
     private void requireOneShotSuccess(Map<String, Object> result, String operationLabel) {
         Object finishReason = result.get("finishReason");
-        if (finishReason == null || "stop".equals(finishReason)) {
+        if ("stop".equals(finishReason)) {
             return;
         }
         String finish = String.valueOf(finishReason);

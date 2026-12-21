@@ -136,8 +136,43 @@ public class AgentGatewayService {
                                              String input,
                                              Long chatId,
                                              Map<String, Object> extra) {
+        return invokeOneShot(actorUserId, username, operationType, input, chatId, null, extra);
+    }
+
+    public Map<String, Object> invokeOneShot(Long actorUserId,
+                                             String username,
+                                             AgentEnums.OperationType operationType,
+                                             String input,
+                                             Long chatId,
+                                             Long providerId,
+                                             Map<String, Object> extra) {
+        return invokeOneShot(actorUserId, username, operationType, input, chatId, providerId, null, extra);
+    }
+
+    public Map<String, Object> invokeOneShot(Long actorUserId,
+                                             String username,
+                                             AgentEnums.OperationType operationType,
+                                             String input,
+                                             Long chatId,
+                                             Long providerId,
+                                             String expectedProviderRevision,
+                                             Map<String, Object> extra) {
+        if (operationType != AgentEnums.OperationType.CHAT_SUMMARY
+                && operationType != AgentEnums.OperationType.TODO_EXTRACT
+                && operationType != AgentEnums.OperationType.REPLY_SUGGEST) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Unsupported one-shot operation");
+        }
+        if (expectedProviderRevision != null && (providerId == null || providerId < 1
+                || expectedProviderRevision.length() != 64
+                || !expectedProviderRevision.matches("^[a-fA-F0-9]{64}$"))) {
+            throw providerConfigurationChanged();
+        }
+        if (chatId == null || chatId < 1 || (providerId != null && providerId < 1)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Invalid chat or model channel");
+        }
         AgentSessionAndChatDtos.SessionChatRequest req = new AgentSessionAndChatDtos.SessionChatRequest();
         req.setOperationType(operationType);
+        req.setProviderId(providerId);
         req.setInput(input);
         AgentSessionAndChatDtos.ChatContext ctx = new AgentSessionAndChatDtos.ChatContext();
         ctx.setChatId(chatId);
@@ -147,12 +182,38 @@ public class AgentGatewayService {
         String traceId = "tr_" + UUID.randomUUID().toString().replace("-", "");
         String ephemeralSessionId = "as_oneshot_" + UUID.randomUUID().toString().replace("-", "");
 
-        if (scopeService == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+        if (expectedProviderRevision == null && scopeService == null)
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
         java.util.Set<String> allowedExtra = operationType == AgentEnums.OperationType.CHAT_SUMMARY
                 ? java.util.Set.of("summaryRangeType", "rangeValue", "outputStyle", "targetMessageId", "tone", "length")
                 : java.util.Set.of("summaryRangeType", "rangeValue", "targetMessageId", "tone", "length");
         if (extra != null && extra.keySet().stream().anyMatch(k -> !allowedExtra.contains(k)))
             throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Reserved one-shot input");
+        // Resolve the authenticated actor's channel before creating ephemeral
+        // authority. An absent default is configuration failure, not permission
+        // to borrow a Python environment key or a different user's model.
+        AgentProviderService.ResolvedProvider provider;
+        try {
+            provider = resolveChannel(actorUserId, providerId, expectedProviderRevision);
+        } catch (AgentException e) {
+            if (expectedProviderRevision != null && e.getCode() == AgentErrorCode.AGENT_PARAM_40001)
+                throw providerConfigurationChanged();
+            throw e;
+        }
+        // Compare the actual immutable selection, not a fresh lookup or echoed
+        // client version. This guard precedes every Scope/Python call in Mode B.
+        if (expectedProviderRevision != null && (provider == null || provider.revision() == null
+                || provider.revision().length() != 64
+                || !provider.revision().matches("^[a-fA-F0-9]{64}$")
+                || !expectedProviderRevision.equals(provider.revision()))) {
+            throw providerConfigurationChanged();
+        }
+        if (provider == null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                    "No chat model channel configured", Map.of("reason", "CONFIG"));
+        }
+        if (scopeService == null)
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
         req.setRunId("r_"+UUID.randomUUID().toString().replace("-", ""));
         req.setAuthorizedScope(scopeService.authorizeOneShotChat(actorUserId,ephemeralSessionId,req.getRunId(),chatId));
 
@@ -167,9 +228,6 @@ public class AgentGatewayService {
 
         try {
             String bodyJson = objectMapper.writeValueAsString(body);
-            AgentProviderService.ResolvedProvider provider = providerService
-                    .resolveForRequest(actorUserId, req.getProviderId())
-                    .orElse(null);
             HttpHeaders headers = buildInternalHeaders(actorUserId, traceId, bodyJson, provider);
             HttpEntity<String> entity = new HttpEntity<>(bodyJson, headers);
             ResponseEntity<Map> response = restTemplate().exchange(
@@ -181,9 +239,20 @@ public class AgentGatewayService {
             if (!response.getStatusCode().is2xxSuccessful()) {
                 throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Python agent returned non-2xx");
             }
-            return response.getBody() == null ? Map.of() : response.getBody();
+            // The result may quote chat content; revoke/late responses must not
+            // escape merely because the Python transport completed successfully.
+            scopeService.validate(actorUserId, ephemeralSessionId, req.getRunId(), req.getAuthorizedScope());
+            Map<String, Object> responseBody = response.getBody() == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(response.getBody());
+            responseBody.put("providerId", provider.id());
+            responseBody.put("providerRevision", provider.revision());
+            responseBody.put("scope", req.getAuthorizedScope());
+            return responseBody;
         } catch (org.springframework.web.client.HttpStatusCodeException e) {
-            throw translateOneShotHttpError(e);
+            throw translateOneShotHttpError(e, provider);
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301,
+                    "The one-shot reading authority is no longer available", Map.of("reason", "SCOPE_REVOKED"));
         } catch (AgentException e) {
             throw e;
         } catch (Exception e) {
@@ -206,7 +275,14 @@ public class AgentGatewayService {
         }
     }
 
-    private AgentException translateOneShotHttpError(org.springframework.web.client.HttpStatusCodeException ex) {
+    private AgentException providerConfigurationChanged() {
+        return new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                "The selected chat model configuration changed; review it before retrying",
+                Map.of("reason", "CONFIG_CHANGED"));
+    }
+
+    private AgentException translateOneShotHttpError(org.springframework.web.client.HttpStatusCodeException ex,
+                                                     AgentProviderService.ResolvedProvider provider) {
         int status = ex.getStatusCode().value();
         AgentErrorCode code = switch (status) {
             case 400 -> AgentErrorCode.AGENT_PARAM_40001;
@@ -216,31 +292,50 @@ public class AgentGatewayService {
         };
         String message = "Python agent returned " + status;
         Map<String, Object> details = new LinkedHashMap<>();
+        details.put("upstreamStatus", status);
         String raw = ex.getResponseBodyAsString();
         if (raw != null && !raw.isBlank()) {
             try {
                 Map<?, ?> parsed = objectMapper.readValue(raw, Map.class);
+                Map<?, ?> nested = parsed.get("details") instanceof Map<?, ?> map ? map : Map.of();
                 if (parsed.get("code") instanceof String rawCode) {
                     for (AgentErrorCode candidate : AgentErrorCode.values()) {
-                        if (candidate.name().equals(rawCode)) {
-                            code = candidate;
-                            break;
-                        }
+                        if (candidate.name().equals(rawCode)) { code = candidate; break; }
                     }
                 }
                 if (parsed.get("message") instanceof String rawMsg && !rawMsg.isBlank()) {
-                    message = rawMsg.length() > 200 ? rawMsg.substring(0, 200) : rawMsg;
+                    message = sanitizeOneShotDiagnostic(rawMsg, provider);
                 }
                 for (String key : java.util.List.of("reason", "finishReason", "outputError")) {
-                    if (parsed.get(key) instanceof String val && !val.isBlank()) {
-                        details.put(key, val.length() > 200 ? val.substring(0, 200) : val);
+                    Object value = nested.containsKey(key) ? nested.get(key) : parsed.get(key);
+                    if (value instanceof String val && !val.isBlank()) {
+                        details.put(key, sanitizeOneShotDiagnostic(val, provider));
                     }
                 }
+                Object retry = nested.containsKey("retryAfterSeconds")
+                        ? nested.get("retryAfterSeconds") : parsed.get("retryAfterSeconds");
+                if (retry instanceof Number n && n.doubleValue() > 0 && Double.isFinite(n.doubleValue())) {
+                    details.put("retryAfterSeconds", n.doubleValue());
+                }
             } catch (Exception ignored) {
-                // Non-JSON error body falls back to status-based code and generic message.
+                // Never expose an unstructured response body, headers or credentials.
             }
         }
         return new AgentException(code, message, details);
+    }
+
+    private String sanitizeOneShotDiagnostic(String text, AgentProviderService.ResolvedProvider provider) {
+        String safe = text;
+        if (provider != null && provider.apiKeyPlain() != null && !provider.apiKeyPlain().isBlank()) {
+            safe = safe.replace(provider.apiKeyPlain(), "[redacted]");
+        }
+        safe = safe.replaceAll("(?i)\\b(?:Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+", "[redacted]")
+                .replaceAll("(?i)\\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+)", "[redacted]")
+                .replaceAll("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[redacted]")
+                .replaceAll("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization)(?:[\\\"']\\s*)?\\s*[=:]\\s*)(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;&]+)", "$1[redacted]")
+                .replaceAll("(?i)https?://[^\\s<>]+", "[endpoint]")
+                .replaceAll("[\\p{Cntrl}]", " ").trim();
+        return safe.length() > 300 ? safe.substring(0, 300) : safe;
     }
 
     public Map<String, Object> pendingRuns(Long actorUserId, String traceId, String sessionId) {
@@ -503,6 +598,14 @@ public class AgentGatewayService {
      * dropping to the service's own default would answer with a different model than
      * the one on screen.
      */
+    private AgentProviderService.ResolvedProvider resolveChannel(Long actorUserId, Long providerId,
+                                                                 String expectedProviderRevision) {
+        if (expectedProviderRevision == null) return resolveChannel(actorUserId, providerId);
+        if (providerService == null) throw providerConfigurationChanged();
+        return providerService.resolveForRequest(actorUserId, providerId, expectedProviderRevision)
+                .orElseThrow(this::providerConfigurationChanged);
+    }
+
     private AgentProviderService.ResolvedProvider resolveChannel(Long actorUserId, Long providerId) {
         var resolved = providerService.resolveForRequest(actorUserId, providerId);
         if (resolved.isEmpty() && providerId != null) {

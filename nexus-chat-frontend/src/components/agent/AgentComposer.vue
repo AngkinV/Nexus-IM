@@ -17,7 +17,7 @@
       <div v-if="selected.length || (isWorkbench && hasActiveContextChips)" class="selected-files">
         <button v-for="file in selected" :key="file.id" type="button" :title="t('removeContext')" @click="toggle(file)"><span aria-hidden="true" class="material-symbols-outlined">draft</span>{{ file.fileName }} <span aria-hidden="true">×</span></button>
         <template v-if="isWorkbench">
-          <button v-if="workspace.scopeSelection.targets.length" type="button" class="wb-ctx-chip" :class="{ pending: scopePending }" :title="g('agentScope.about')" @click="openScope"><span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>{{ scopeChipText }}</button>
+          <button v-if="workspace.scopeSelection.targets.length" type="button" class="wb-ctx-chip" :class="{ pending: scopePending }" :title="t('scopeAbout')" @click="openScope"><span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>{{ scopeChipText }}</button>
           <button v-if="knowledge.activeKb" type="button" class="wb-ctx-chip" :title="t('clearKb')" @click="knowledge.setActiveKb(null)"><span class="material-symbols-outlined" aria-hidden="true">menu_book</span>{{ knowledge.activeKb.name }} <span aria-hidden="true">×</span></button>
           <button v-if="web" type="button" class="wb-ctx-chip" :title="t('webHint')" @click="web = false"><span class="material-symbols-outlined" aria-hidden="true">language</span>{{ t('web') }} <span aria-hidden="true">×</span></button>
           <button v-if="collaboration" type="button" class="wb-ctx-chip" :title="t('collaborationHint')" @click="collaboration = false"><span class="material-symbols-outlined" aria-hidden="true">hub</span>{{ t('collaboration') }} <span aria-hidden="true">×</span></button>
@@ -113,7 +113,7 @@
     </p>
     <div v-if="scopePending && !busy" class="scope-pending-banner" role="status">
       <span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>
-      <span class="scope-pending-text">{{ g('agentScope.confirmFirst') }}</span>
+      <span class="scope-pending-text">{{ scopePendingSummary }} {{ g('agentScope.confirmFirst') }}</span>
       <div class="scope-pending-actions"><button type="button" class="scope-primary-btn" @click="openScope">{{ g('agentScope.openPanel') }}</button>
         <button type="button" class="scope-guide-btn" :disabled="clearingScope || !agent.sessionId" @click="useSyncedContextOnly">{{ g('chat.ai.useSyncedOnly') }}</button>
       </div>
@@ -166,6 +166,7 @@ import { sameAccountSession } from '@/router/navigation'
 import ModelChannelSwitcher from './ModelChannelSwitcher.vue'
 import KnowledgeBaseSelector from './KnowledgeBaseSelector.vue'
 import AgentScopePanel from './AgentScopePanel.vue'
+import { sameScopeSelection } from './scopeSelection.mjs'
 import AgentMcpManager from './AgentMcpManager.vue'
 import { formatTaskDueAt, isTaskScheduleConfirmed, isValidTaskDueAt, localInputToIsoInstant, summarizeTaskProgress, toDateTimeLocalInput } from '../chat/chatAi.mjs'
 
@@ -178,8 +179,8 @@ const props = defineProps({
 const emit = defineEmits(['manage-kb', 'select-provider', 'manage-providers'])
 const { t: g } = useI18n({ useScope: 'global' })
 const { t } = useI18n({ useScope: 'local', messages: {
-  en: { prompt:'Message', attach:'Attach context files', attachAndTools:'Attachments & tools', menuAttachments:'Files & workspace', menuContext:'Context & knowledge', menuCapabilities:'Capabilities', on:'ON', off:'OFF', clearKb:'Unlink knowledge base', scopeNoneShort:'None', scopePendingShort:'Confirm ({n})', scopeConfirmedShort:'Confirmed ({n})', removeContext:'Remove from this prompt', web:'Web search', webHint:'Web search sends your question, not attachment contents, to the search service.', collaboration:'Collaboration', collaborationHint:'Collaboration runs three analyses and a synthesis using the selected model.', workspace:'Session files and tasks', mcp:'MCP services', uploading:'Uploading…', maxFiles:'Choose up to four files for this message.', fileSize:'Each attachment must be 5 MB or less.', files:'Context files', noFiles:'No files in this session.', tasks:'Session tasks', noTasks:'No tasks created from artifacts.', taskSaving:'Saving task…', taskSaveUnconfirmed:'Task save was not confirmed. The last known state is shown; refresh to check.', taskStateUnreported:'No authoritative task state was returned. Refresh to check.', retry:'Retry', deleteFile:'Remove this file from the session?', sendFailed:'Could not send the message.', voiceUnavailable:'Voice input is not connected.', hideStars:'Hide stars', showStars:'Show stars', starsDarkOnly:'Stars are shown only in dark mode.', starsHint:'Local to this account; shown only in dark mode. Reduced motion hides decoration. Cloud sync is not connected.', starsReadFailed:'Could not read the local preference; stars are off.', starsWriteFailed:'Changed for this page only; the local preference was not saved.' },
-  zh: { prompt:'消息', attach:'上传上下文附件', attachAndTools:'添加附件与工具', menuAttachments:'附件与工作区', menuContext:'上下文与知识库', menuCapabilities:'推理能力与工具', on:'已开启', off:'关闭', clearKb:'取消关联知识库', scopeNoneShort:'未选', scopePendingShort:'待确认 ({n})', scopeConfirmedShort:'已确认 ({n})', removeContext:'从本轮移除', web:'联网检索', webHint:'联网检索只向搜索服务发送问题，不发送附件内容。', collaboration:'多智能体协同', collaborationHint:'协同模式将使用所选模型分别执行三次分析，再汇总回答。', workspace:'会话文件与任务', mcp:'MCP 服务', uploading:'正在上传…', maxFiles:'每轮最多选择四个文件。', fileSize:'单个附件不能超过 5 MB。', files:'上下文文件', noFiles:'会话中暂无文件。', tasks:'会话任务', noTasks:'尚未从产物创建任务。', taskSaving:'正在保存任务…', taskSaveUnconfirmed:'任务保存未确认，已显示最近已知状态，请刷新核对。', taskStateUnreported:'未返回权威任务状态，请刷新核对。', retry:'重试', deleteFile:'从本会话移除这个文件？', sendFailed:'消息未发送。', voiceUnavailable:'语音输入未接入。', hideStars:'隐藏星光', showStars:'显示星光', starsDarkOnly:'星光仅在暗色主题显示。', starsHint:'仅本账号本地保存、暗色显示；减少动态效果时关闭装饰，云同步未接入。', starsReadFailed:'本地偏好读取失败，星光已关闭。', starsWriteFailed:'仅本页生效，本地偏好未保存。' }
+  en: { prompt:'Message', attach:'Attach context files', attachAndTools:'Attachments & tools', menuAttachments:'Files & workspace', menuContext:'Context & knowledge', menuCapabilities:'Capabilities', on:'ON', off:'OFF', clearKb:'Unlink knowledge base', scopeNoneShort:'None', scopePendingShort:'Selected {n} · confirm scope', scopeConfirmedShort:'Selected {n} · confirmed', scopeNextPending:'{n} selected; confirm this reading scope.', scopeAfterFailure:'Last request failed; {n} remain selected. This reading scope still needs confirmation.', scopeAbout:'Confirm selected chats and time once for this conversation; changing scope requires confirmation.', removeContext:'Remove from this prompt', web:'Web search', webHint:'Web search sends your question, not attachment contents, to the search service.', collaboration:'Collaboration', collaborationHint:'Collaboration runs three analyses and a synthesis using the selected model.', workspace:'Session files and tasks', mcp:'MCP services', uploading:'Uploading…', maxFiles:'Choose up to four files for this message.', fileSize:'Each attachment must be 5 MB or less.', files:'Context files', noFiles:'No files in this session.', tasks:'Session tasks', noTasks:'No tasks created from artifacts.', taskSaving:'Saving task…', taskSaveUnconfirmed:'Task save was not confirmed. The last known state is shown; refresh to check.', taskStateUnreported:'No authoritative task state was returned. Refresh to check.', retry:'Retry', deleteFile:'Remove this file from the session?', sendFailed:'Could not send the message.', voiceUnavailable:'Voice input is not connected.', hideStars:'Hide stars', showStars:'Show stars', starsDarkOnly:'Stars are shown only in dark mode.', starsHint:'Local to this account; shown only in dark mode. Reduced motion hides decoration. Cloud sync is not connected.', starsReadFailed:'Could not read the local preference; stars are off.', starsWriteFailed:'Changed for this page only; the local preference was not saved.' },
+  zh: { prompt:'消息', attach:'上传上下文附件', attachAndTools:'添加附件与工具', menuAttachments:'附件与工作区', menuContext:'上下文与知识库', menuCapabilities:'推理能力与工具', on:'已开启', off:'关闭', clearKb:'取消关联知识库', scopeNoneShort:'未选', scopePendingShort:'已选 {n} 个 · 范围待确认', scopeConfirmedShort:'已选 {n} 个 · 已确认', scopeNextPending:'已选 {n} 个对象，请确认当前读取范围。', scopeAfterFailure:'本次请求失败，已保留 {n} 个对象；当前读取范围尚未确认。', scopeAbout:'确认聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。', removeContext:'从本轮移除', web:'联网检索', webHint:'联网检索只向搜索服务发送问题，不发送附件内容。', collaboration:'多智能体协同', collaborationHint:'协同模式将使用所选模型分别执行三次分析，再汇总回答。', workspace:'会话文件与任务', mcp:'MCP 服务', uploading:'正在上传…', maxFiles:'每轮最多选择四个文件。', fileSize:'单个附件不能超过 5 MB。', files:'上下文文件', noFiles:'会话中暂无文件。', tasks:'会话任务', noTasks:'尚未从产物创建任务。', taskSaving:'正在保存任务…', taskSaveUnconfirmed:'任务保存未确认，已显示最近已知状态，请刷新核对。', taskStateUnreported:'未返回权威任务状态，请刷新核对。', retry:'重试', deleteFile:'从本会话移除这个文件？', sendFailed:'消息未发送。', voiceUnavailable:'语音输入未接入。', hideStars:'隐藏星光', showStars:'显示星光', starsDarkOnly:'星光仅在暗色主题显示。', starsHint:'仅本账号本地保存、暗色显示；减少动态效果时关闭装饰，云同步未接入。', starsReadFailed:'本地偏好读取失败，星光已关闭。', starsWriteFailed:'仅本页生效，本地偏好未保存。' }
 } })
 const agent = useAgentStore(), knowledge = useKnowledgeStore(), workspace = useAgentWorkspaceStore(), user = useUserStore(), settings = useSettingsStore()
 const activeView = inject('activeView', ref('ai'))
@@ -242,9 +243,17 @@ const busy = computed(() => agent.switching || submitting.value || agent.streami
 const selected = computed(() => workspace.attachments.filter(f => selection.value.includes(f.id)))
 const activeHandoff = computed(() => workspace.handoffNotice && workspace.handoffNotice.sid === agent.sessionId ? workspace.handoffNotice : null)
 const taskProgress = computed(() => summarizeTaskProgress(workspace.tasks))
-// Selecting chats to read is not consent to read them: with targets chosen, each
-// request waits for its own confirmation in the scope panel.
+// Confirmed reading intent survives consecutive messages in this conversation.
+// Choosing a different scope still requires an explicit confirmation.
 const scopePending = computed(() => workspace.scopeSelection.targets.length > 0 && !workspace.scopeConfirmed)
+const lastTurnFailed = computed(() => {
+  if (agent.streaming) return false
+  const run = agent.messages.findLast(m => m.role === 'assistant')
+  if (!run || run.scopeState === 'unavailable' || !run.scopeSelection) return false
+  try { if (!sameScopeSelection(run.scopeSelection, workspace.scopeSelection)) return false } catch { return false }
+  return Boolean(run.error || run.transportError || ['error', 'failed', 'interrupted'].includes(run.status))
+})
+const scopePendingSummary = computed(() => t(lastTurnFailed.value ? 'scopeAfterFailure' : 'scopeNextPending', { n: workspace.scopeSelection.targets.length }))
 const scopeChipText = computed(() => {
   const n = workspace.scopeSelection.targets.length
   return !n ? t('scopeNoneShort') : t(workspace.scopeConfirmed ? 'scopeConfirmedShort' : 'scopePendingShort', { n })

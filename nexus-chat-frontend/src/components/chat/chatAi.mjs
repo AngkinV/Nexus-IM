@@ -11,6 +11,90 @@ export const TODO_EXTRACT_REQUEST = Object.freeze({
   visibility: 'PRIVATE_ONLY'
 })
 
+const chatAiFailure = (message, reason = 'CONFIG') => Object.assign(new Error(message), {
+  code: 'AGENT_PARAM_40001', reason
+})
+
+const isProviderRevision = value => typeof value === 'string' && value.length === 64 && /^[a-fA-F0-9]{64}$/.test(value)
+
+/** Resolve only the current account's existing chat-channel list. Never substitute
+ * a different default for an explicitly selected channel, or copy credentials. */
+export function resolveChatAiProvider(channels, selectedProviderId = null) {
+  const rows = (Array.isArray(channels) ? channels : []).filter(p => p && (!p.purpose || p.purpose === 'chat'))
+  const explicit = selectedProviderId != null
+  if (explicit && !isValidServerMessageId(selectedProviderId)) throw chatAiFailure('Invalid selected model channel', 'INVALID_REQUEST')
+  const defaults = rows.filter(p => p.isDefault === true || p.default === true)
+  const channel = explicit ? rows.find(p => String(p.id) === String(selectedProviderId)) : defaults.length === 1 ? defaults[0] : null
+  if (!channel || !isValidServerMessageId(channel.id)) throw chatAiFailure(
+    explicit ? 'Selected chat model channel is unavailable' : 'No default chat model channel configured', explicit ? 'PERMISSION' : 'CONFIG')
+  const model = typeof channel.defaultModel === 'string' ? channel.defaultModel.trim() : ''
+  if (!model) throw chatAiFailure('Selected chat channel has no model', 'CONFIG')
+  const providerRevision = channel.revision
+  if (!isProviderRevision(providerRevision)) throw chatAiFailure('Selected chat channel has no valid public configuration revision', 'CONFIG')
+  return Object.freeze({
+    providerId: Number(channel.id), providerRevision,
+    key: JSON.stringify([Number(channel.id), channel.purpose || 'chat', channel.provider || '',
+      channel.apiFormat || '', channel.baseUrl || '', model, providerRevision])
+  })
+}
+
+export function buildChatAiRequest(mode, { providerId, expectedProviderRevision, targetMessageId, tone, length } = {}) {
+  if (!isValidServerMessageId(providerId)) throw chatAiFailure('A current chat model channel is required')
+  if (!isProviderRevision(expectedProviderRevision)) throw chatAiFailure('A public chat-model configuration revision is required', 'CONFIG')
+  const payload = mode === 'summary' ? { ...SUMMARY_REQUEST } : mode === 'todos' ? { ...TODO_EXTRACT_REQUEST }
+    : mode === 'reply' ? buildReplySuggestRequest(targetMessageId, { tone, length }) : null
+  if (!payload) throw chatAiFailure('Invalid chat action or reply target', 'INVALID_REQUEST')
+  return Object.freeze({ ...payload, providerId: Number(providerId), expectedProviderRevision })
+}
+
+/** Immutable send/retry intent. No scope consent, grant, write or publish fields. */
+export function captureChatAiRequest({ owner, chatId, mode, provider, options = {}, sessionRevision, path, navigation, selectedProviderId } = {}) {
+  if (!isValidServerMessageId(owner) || !isValidServerMessageId(chatId) || !provider?.key) throw chatAiFailure('Chat request identity is unavailable', 'INVALID_REQUEST')
+  if (!isProviderRevision(provider.providerRevision)) throw chatAiFailure('Captured chat-model configuration revision is unavailable', 'CONFIG')
+  return Object.freeze({ owner: String(owner), chatId: Number(chatId), mode,
+    providerId: provider.providerId, providerRevision: provider.providerRevision, providerKey: provider.key,
+    selectedProviderId: selectedProviderId == null ? null : String(selectedProviderId),
+    sessionRevision, path, navigation,
+    payload: buildChatAiRequest(mode, { ...options, providerId: provider.providerId, expectedProviderRevision: provider.providerRevision }) })
+}
+
+export function isChatAiRetryCurrent(snapshot, { owner, chatId, sessionRevision, path, navigation, selectedProviderId, provider } = {}) {
+  return Boolean(snapshot && isProviderRevision(snapshot.providerRevision)
+    && snapshot.payload?.expectedProviderRevision === snapshot.providerRevision
+    && String(owner) === snapshot.owner && String(chatId) === String(snapshot.chatId)
+    && sessionRevision === snapshot.sessionRevision && path === snapshot.path && navigation === snapshot.navigation
+    && (selectedProviderId == null ? null : String(selectedProviderId)) === snapshot.selectedProviderId
+    && provider?.providerId === snapshot.providerId && provider?.providerRevision === snapshot.providerRevision
+    && provider?.key === snapshot.providerKey)
+}
+
+/** Verify the server's Mode B projection against this exact local request.
+ * Derive counts from unique typed message IDs; null/missing is never zero. */
+export function verifyChatAiReadEvidence(data, snapshot) {
+  const evidence = data?.readEvidence
+  const operation = { summary: 'CHAT_SUMMARY', todos: 'TODO_EXTRACT', reply: 'REPLY_SUGGEST' }[snapshot?.mode]
+  if (!snapshot || !isProviderRevision(snapshot.providerRevision)
+    || snapshot.payload?.expectedProviderRevision !== snapshot.providerRevision
+    || data?.providerId !== snapshot.providerId || data?.providerRevision !== snapshot.providerRevision
+    || !evidence || typeof evidence !== 'object'
+    || evidence.operationType !== operation || String(evidence.actorUserId) !== snapshot.owner
+    || evidence.chatId !== snapshot.chatId || typeof evidence.actorUserId !== 'number' || !isValidServerMessageId(evidence.actorUserId)
+    || typeof evidence.sessionGeneration !== 'number' || !isValidServerMessageId(evidence.sessionGeneration) || typeof evidence.scopeKey !== 'string'
+    || !/^[a-f0-9]{64}$/.test(evidence.scopeKey) || typeof evidence.sessionId !== 'string' || !evidence.sessionId
+    || typeof evidence.runId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(evidence.runId)
+    || !Array.isArray(evidence.messageIds) || !Array.isArray(evidence.successfulCallIds) || !evidence.successfulCallIds.length
+    || evidence.messageIds.some(id => typeof id !== 'number' || !isValidServerMessageId(id))
+    || evidence.successfulCallIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id))) return { ok: false }
+  const ids = new Set(evidence.messageIds)
+  if (ids.size !== evidence.messageIds.length || ids.size > 200
+    || new Set(evidence.successfulCallIds).size !== evidence.successfulCallIds.length) return { ok: false }
+  if (snapshot.mode === 'reply') {
+    const target = snapshot.payload.targetMessageId
+    if (data.targetMessageId !== target || evidence.targetMessageId !== target || ids.size !== 1 || !ids.has(target)) return { ok: false }
+  } else if (evidence.targetMessageId != null || data.messageCount !== ids.size) return { ok: false }
+  return { ok: true, messageCount: ids.size, readEvidence: evidence }
+}
+
 export const MAX_WORKBENCH_DRAFT_CHARS = 4000
 const MAX_TASK_TITLE_CHARS = 240
 const MAX_TASK_DETAIL_CHARS = 1000
@@ -152,8 +236,9 @@ export function parseTodoExtractResult(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.todos)) {
     return { ok: false, errorKey: 'chat.ai.errorInvalidOutput' }
   }
+  const readCount = Number.isInteger(data.messageCount) && data.messageCount >= 0 ? { messageCount: data.messageCount } : {}
   if (data.todos.length === 0) {
-    return { ok: true, status: 'empty', todos: [] }
+    return { ok: true, status: 'empty', todos: [], ...readCount }
   }
   const todos = []
   for (const item of data.todos) {
@@ -167,7 +252,7 @@ export function parseTodoExtractResult(data) {
       confidence: typeof item.confidence === 'number' && Number.isFinite(item.confidence) ? item.confidence : null
     })
   }
-  return { ok: true, status: 'ready', todos }
+  return { ok: true, status: 'ready', todos, ...readCount }
 }
 
 export function mapChatAiErrorKey(error) {
@@ -187,6 +272,44 @@ export function mapChatAiErrorKey(error) {
     return 'chat.ai.errorModelFailed'
   }
   return 'chat.ai.errorFailed'
+}
+
+export function redactChatAiDiagnostic(value) {
+  if (typeof value !== 'string') return ''
+  return value
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+)/gi, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization)(?:["']\s*)?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
+    .replace(/https?:\/\/[^\s<>]+/gi, '[endpoint]')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300)
+}
+
+const CHAT_AI_MODEL_REASONS = new Set(['AUTH', 'PERMISSION', 'MODEL_NOT_FOUND', 'NOT_FOUND', 'CONFIG', 'CONFIG_CHANGED',
+  'TIMEOUT', 'RATE_LIMIT', 'CONTEXT_LENGTH', 'BAD_REQUEST', 'NETWORK', 'UPSTREAM', 'CONTENT_FILTER',
+  'OUTPUT_LIMIT', 'EMPTY_RESPONSE', 'INCOMPLETE', 'INVALID_RESPONSE'])
+
+/** Preserve structured server reasons with defense-in-depth redaction. Unknown
+ * local errors never display raw transport/stack text or credentials. */
+export function describeChatAiError(error) {
+  const body = error?.response?.data && typeof error.response.data === 'object' ? error.response.data : error || {}
+  const details = body.details && typeof body.details === 'object' ? body.details : {}
+  const code = typeof body.code === 'string' && /^[A-Z][A-Z0-9_]{0,80}$/.test(body.code) ? body.code : ''
+  const reason = typeof (details.reason ?? body.reason) === 'string' ? details.reason ?? body.reason : ''
+  const finish = typeof (details.finishReason ?? body.finishReason) === 'string' ? details.finishReason ?? body.finishReason : ''
+  const status = error?.response?.status ?? error?.status ?? details.upstreamStatus
+  const retry = details.retryAfterSeconds ?? body.retryAfterSeconds
+  const known = Boolean(code && (/^AGENT_[A-Z]+_[0-9]{5}$/.test(code) || CHAT_AI_MODEL_REASONS.has(code)))
+  const message = known ? redactChatAiDiagnostic(body.message) : ''
+  const outputError = known ? redactChatAiDiagnostic(details.outputError ?? body.outputError) : ''
+  return {
+    key: CHAT_AI_MODEL_REASONS.has(reason) ? 'modelError.' + reason : mapChatAiErrorKey(error),
+    message, outputError,
+    detail: [known ? code : '', CHAT_AI_MODEL_REASONS.has(reason) || ['SOURCE_READ_REQUIRED', 'SCOPE_REVOKED', 'INVALID_REQUEST'].includes(reason) ? reason : '',
+      Number.isInteger(status) && status >= 100 && status <= 599 ? 'HTTP ' + status : '',
+      ['stop', 'tool_calls', 'length', 'timeout', 'content_filter', 'max_iterations', 'invalid_output', 'error', 'cancelled', 'limited'].includes(finish) ? finish : ''].filter(Boolean).join(' · '),
+    retryAfterSeconds: typeof retry === 'number' && Number.isFinite(retry) && retry > 0 ? retry : null
+  }
 }
 
 export function isAbortError(error) {

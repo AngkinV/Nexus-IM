@@ -2,10 +2,13 @@ package com.nexus.chat.dto.agent;
 
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 public final class AgentModeBDtos {
 
@@ -13,6 +16,11 @@ public final class AgentModeBDtos {
 
     @Data
     public static class SummarizeRequest {
+        @Positive
+        private Long providerId;
+        @Size(min = 64, max = 64)
+        @Pattern(regexp = "^[a-fA-F0-9]{64}$")
+        private String expectedProviderRevision;
         @NotNull
         private AgentEnums.SummaryRangeType summaryRangeType;
         private Integer rangeValue;
@@ -22,6 +30,11 @@ public final class AgentModeBDtos {
 
     @Data
     public static class TodoExtractRequest {
+        @Positive
+        private Long providerId;
+        @Size(min = 64, max = 64)
+        @Pattern(regexp = "^[a-fA-F0-9]{64}$")
+        private String expectedProviderRevision;
         @NotNull
         private AgentEnums.SummaryRangeType summaryRangeType;
         private Integer rangeValue;
@@ -30,6 +43,12 @@ public final class AgentModeBDtos {
 
     @Data
     public static class ReplySuggestRequest {
+        @Positive
+        private Long providerId;
+        @Size(min = 64, max = 64)
+        @Pattern(regexp = "^[a-fA-F0-9]{64}$")
+        private String expectedProviderRevision;
+        @Positive
         @NotNull
         private Long targetMessageId;
         private String tone = "PROFESSIONAL";
@@ -58,6 +77,10 @@ public final class AgentModeBDtos {
 
     @Data
     public static class ReplySuggestData {
+        private Long providerId;
+        private String providerRevision;
+        private Long targetMessageId;
+        private Map<String, Object> readEvidence;
         private String draft;
         private List<String> alternatives;
     }
