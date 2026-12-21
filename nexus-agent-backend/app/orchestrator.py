@@ -789,6 +789,11 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     if request.session.operationType in _NO_MOCK_OPERATIONS:
         offered = [tool for tool in offered if tool.get("function", {}).get("name") == forced]
     text_parts: list[str] = []
+    # A text-only continuation may echo the already visible answer. Buffer only
+    # the ambiguous prefix, then stream novel text without replaying that prefix.
+    continuation_prefix = state.get("answer", "") if continuing else ""
+    echo_buffer = ""
+    checking_echo = bool(continuation_prefix)
     tool_calls: list[dict[str, Any]] = []
     usage_in = 0
     usage_out = 0
@@ -833,8 +838,20 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
             async with contextlib.aclosing(completion) as chunks:
                 async for chunk in chunks:
                     if chunk.kind == "text" and chunk.text:
-                        text_parts.append(chunk.text)
-                        await emit("delta", {"text": chunk.text})
+                        visible = chunk.text
+                        if checking_echo:
+                            echo_buffer += visible
+                            if echo_buffer.startswith(continuation_prefix):
+                                visible = echo_buffer[len(continuation_prefix):]
+                            elif continuation_prefix.startswith(echo_buffer):
+                                continue
+                            else:
+                                visible = echo_buffer
+                            echo_buffer = ""
+                            checking_echo = False
+                        if visible:
+                            text_parts.append(visible)
+                            await emit("delta", {"text": visible})
                     elif chunk.kind == "reasoning" and chunk.text:
                         await emit("reasoning", {"iteration": iteration, "nodeId": node_id, "text": chunk.text})
                     elif chunk.kind == "tool_call" and chunk.tool_call:

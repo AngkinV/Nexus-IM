@@ -78,7 +78,10 @@ class AgentPresetSchemaGateTest {
     void manuallyPreparedNullableColumnLetsActualHibernateSelectLegacyNullRow() throws Exception {
         var dataSource = memory(); legacySchema(dataSource, "");
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE agent_session ADD COLUMN preset_snapshot_json TEXT NULL");
+            // H2 2.1 reports MySQL-mode TEXT as JDBC CLOB; the String entity
+            // mapping expects VARCHAR. Keep the isolated fixture nullable and
+            // large enough for the gate, without changing the MySQL migration.
+            statement.execute("ALTER TABLE agent_session ADD COLUMN preset_snapshot_json VARCHAR(60000) NULL");
             statement.execute("ALTER TABLE agent_session ADD COLUMN scope_contract_version INT NULL DEFAULT NULL");
         }
         try (var factory = factory(dataSource, "validate", new AgentPresetSchemaGate(dataSource))) {
