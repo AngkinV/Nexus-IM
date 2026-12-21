@@ -301,7 +301,8 @@ class AgentPresetControllerTest {
                 new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "not owned"),
                 new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "binding conflict"),
                 new IllegalStateException("synthetic storage failure"))) {
-            when(scopes.get(7L, "as_old")).thenThrow(failure);
+            // Re-stubbing a throwing mock with when() invokes the previous exception.
+            doThrow(failure).when(scopes).get(7L, "as_old");
             var http = new org.springframework.mock.web.MockHttpServletRequest(); http.addHeader("Authorization", "Bearer owner-token");
             assertSame(failure, assertThrows(RuntimeException.class, () -> controller.listSessions(http)));
             assertSame(failure, assertThrows(RuntimeException.class, () -> controller.getSession("as_old", http)));

@@ -152,7 +152,7 @@ class AgentSessionScopeContractTest {
     void repositoryStorageFailurePropagatesThroughRealScopeServiceWithoutLegacyFallback() {
         try (var store = new Store()) {
             store.seed("as_old", null, false);
-            var failing = spy(store.bindings); var failure = new DataAccessResourceFailureException("synthetic repository failure");
+            var failing = mock(AgentScopeBindingRepository.class, org.mockito.AdditionalAnswers.delegatesTo(store.bindings)); var failure = new DataAccessResourceFailureException("synthetic repository failure");
             doThrow(failure).when(failing).lockBySessionId("as_old");
             ReflectionTestUtils.setField(store.scopeTarget, "bindings", failing);
             assertSame(failure, assertThrows(DataAccessResourceFailureException.class, () -> store.controller.listSessions(ownerRequest())));
@@ -164,7 +164,7 @@ class AgentSessionScopeContractTest {
     @Test
     void markerFlushFailureRollsBackBothNewSessionAndAlreadyFlushedRealBinding() {
         try (var store = new Store()) {
-            var failing = spy(store.sessions); var failure = new IllegalStateException("synthetic marker flush failure");
+            var failing = mock(AgentSessionRepository.class, org.mockito.AdditionalAnswers.delegatesTo(store.sessions)); var failure = new IllegalStateException("synthetic marker flush failure");
             doAnswer(call -> {
                 store.sessions.saveAndFlush(call.getArgument(0)); // Marker and binding really reached the isolated transaction.
                 throw failure;
@@ -180,7 +180,7 @@ class AgentSessionScopeContractTest {
     @Test
     void bindingFlushFailureAlsoRollsBackNewSessionInsteadOfLeavingAFakeLegacyRow() {
         try (var store = new Store()) {
-            var failing = spy(store.bindings); var failure = new IllegalStateException("synthetic binding flush failure");
+            var failing = mock(AgentScopeBindingRepository.class, org.mockito.AdditionalAnswers.delegatesTo(store.bindings)); var failure = new IllegalStateException("synthetic binding flush failure");
             doAnswer(call -> { store.bindings.saveAndFlush(call.getArgument(0)); throw failure; })
                     .when(failing).saveAndFlush(any(AgentScopeBinding.class));
             ReflectionTestUtils.setField(store.scopeTarget, "bindings", failing);
@@ -194,7 +194,7 @@ class AgentSessionScopeContractTest {
     void failedExistingRowInitializationKeepsOriginalNullFactAndContent() {
         try (var store = new Store()) {
             store.seed("as_old", null, false);
-            var failing = spy(store.sessions);
+            var failing = mock(AgentSessionRepository.class, org.mockito.AdditionalAnswers.delegatesTo(store.sessions));
             doAnswer(call -> { store.sessions.saveAndFlush(call.getArgument(0)); throw new IllegalStateException("synthetic marker failure"); })
                     .when(failing).saveAndFlush(any(AgentSession.class));
             ReflectionTestUtils.setField(store.scopeTarget, "scopeSessions", failing);

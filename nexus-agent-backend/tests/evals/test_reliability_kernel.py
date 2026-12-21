@@ -11,6 +11,7 @@ calls that ran again on resume.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -1041,6 +1042,13 @@ async def test_analysts_that_answered_under_one_authorization_answer_again_under
     rig = install(chat_case(turns, options={"collaborationEnabled": True, "maxIterations": 8}), monkeypatch)
     monkeypatch.setattr(orchestrator, "BudgetLimits", lambda: limits_type(max_model_calls=8))
     monkeypatch.setattr(get_settings(), "max_iterations", 8)
+    # The durable call policy now comes from the trusted model-budget projection,
+    # not the old metered-client fallback. Configure eight calls at that real seam.
+    projection = orchestrator._model_budget_projection
+    async def eight_call_projection(*args, **kwargs):
+        resolved = await projection(*args, **kwargs)
+        return dataclasses.replace(resolved, limits=dataclasses.replace(resolved.limits, max_model_calls=8))
+    monkeypatch.setattr(orchestrator, "_model_budget_projection", eight_call_projection)
     scope = {"key": "scope-1"}
     monkeypatch.setattr(orchestrator, "authorization_binding", lambda request: scope["key"])
     failed = await rig.run()
