@@ -2,6 +2,7 @@ package com.nexus.chat.service.agent;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nexus.chat.dto.agent.AgentSessionDtos;
 import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
@@ -70,7 +71,7 @@ class AgentPresetSessionTest {
         var role = role(7L, 0L); offer(role);
         var saved = new AtomicReference<AgentSession>();
         when(sessions.save(any())).thenAnswer(i -> { var row = (AgentSession) i.getArgument(0); row.setId(1L); saved.set(row); return row; });
-        var view = service.create(7L, "  文案  ", 41L, 0L);
+        var view = service.createWithPreset(7L, "  文案  ", 41L, 0L);
         var expected = new PresetSnapshot(41L, 0L, "写作助手", "严谨", null, "角色设定，不是用户事实");
         assertEquals(expected, view.getPresetSnapshot());
         assertEquals(expected, PresetSnapshot.fromJson(saved.get().getPresetSnapshotJson()));
@@ -118,7 +119,7 @@ class AgentPresetSessionTest {
     @MethodSource("invalidSelections")
     void rejectsBadIdOrMissingVersionBeforeReadingOrSaving(Long id, Long version) {
         assertEquals(AgentErrorCode.AGENT_PARAM_40001,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", id, version)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", id, version)).getCode());
         verifyNoInteractions(roles, sessions, em, memory);
     }
 
@@ -126,10 +127,10 @@ class AgentPresetSessionTest {
     void rejectsUnknownAndForeignPresetsWithoutLookingUpAnUnownedRow() {
         when(roles.findByIdAndUserId(41L, 7L)).thenReturn(Optional.empty());
         assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", 41L, 0L)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getCode());
         offer(role(8L, 0L));
         assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", 41L, 0L)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getCode());
         verify(roles, never()).findById(anyLong());
         verifyNoInteractions(sessions, em, memory);
     }
@@ -139,13 +140,13 @@ class AgentPresetSessionTest {
         var role = role(7L, 0L); offer(role);
         role.setActive(false);
         assertEquals(AgentErrorCode.AGENT_PARAM_40001,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", 41L, 0L)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getCode());
         role.setActive(true); role.setVersion(null);
         assertEquals(AgentErrorCode.AGENT_SYS_50001,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", 41L, 0L)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getCode());
         role.setVersion(1L);
         assertEquals(HttpStatus.CONFLICT,
-                assertThrows(ResponseStatusException.class, () -> service.create(7L, "title", 41L, 0L)).getStatusCode());
+                assertThrows(ResponseStatusException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getStatusCode());
         verifyNoInteractions(sessions, memory);
     }
 
@@ -154,7 +155,7 @@ class AgentPresetSessionTest {
         var role = role(7L, 0L); offer(role);
         doAnswer(i -> { role.setVersion(1L); return null; }).when(em).refresh(role, LockModeType.PESSIMISTIC_READ);
         assertEquals(HttpStatus.CONFLICT,
-                assertThrows(ResponseStatusException.class, () -> service.create(7L, "title", 41L, 0L)).getStatusCode());
+                assertThrows(ResponseStatusException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getStatusCode());
         verifyNoInteractions(sessions, memory);
     }
 
@@ -162,12 +163,39 @@ class AgentPresetSessionTest {
     void missingAuthorityCannotDowngradeBindingToLegacyButLegacyRemainsUnchanged() {
         ReflectionTestUtils.setField(service, "presetEntityManager", null);
         assertEquals(AgentErrorCode.AGENT_SYS_50001,
-                assertThrows(AgentException.class, () -> service.create(7L, "title", 41L, 0L)).getCode());
+                assertThrows(AgentException.class, () -> service.createWithPreset(7L, "title", 41L, 0L)).getCode());
         ReflectionTestUtils.setField(service, "presetRoleRepository", null);
         when(sessions.save(any())).thenAnswer(i -> i.getArgument(0));
-        var legacy = service.create(7L, "legacy", null, null);
+        var legacy = service.createWithPreset(7L, "legacy", null, null);
         assertNull(legacy.getPresetSnapshot());
         assertFalse(new ObjectMapper().valueToTree(legacy).has("presetSnapshot"));
+        verifyNoInteractions(roles, em, memory);
+    }
+
+    @Test
+    void createWithPresetCoexistsWithHierarchyStringOverloadForUntypedNullArguments() throws Exception {
+        class HierarchySessionService extends AgentSessionService {
+            HierarchySessionService(AgentSessionRepository repository, AgentMemoryService memoryService) {
+                super(repository, memoryService);
+            }
+
+            public AgentSessionDtos.SessionView create(Long userId, String title, String parentSessionId, String sessionType) {
+                throw new AssertionError("hierarchy overload must not be invoked by createWithPreset");
+            }
+        }
+        var hierarchyService = new HierarchySessionService(sessions, memory);
+        ReflectionTestUtils.setField(hierarchyService, "presetRoleRepository", roles);
+        ReflectionTestUtils.setField(hierarchyService, "presetEntityManager", em);
+        when(sessions.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        var legacy = hierarchyService.createWithPreset(7L, "legacy", null, null);
+        assertNull(legacy.getPresetSnapshot());
+        assertEquals("legacy", legacy.getTitle());
+        assertFalse(new ObjectMapper().valueToTree(legacy).has("presetSnapshot"));
+        assertThrows(NoSuchMethodException.class,
+                () -> AgentSessionService.class.getDeclaredMethod("create", Long.class, String.class, Long.class, Long.class));
+        assertNotNull(AgentSessionService.class.getDeclaredMethod("create", Long.class, String.class));
+        assertNotNull(AgentSessionService.class.getDeclaredMethod("createWithPreset", Long.class, String.class, Long.class, Long.class));
         verifyNoInteractions(roles, em, memory);
     }
 
@@ -233,7 +261,7 @@ class AgentPresetSessionTest {
         try (var h2 = new H2Store()) {
             var em = h2.em; em.getTransaction().begin();
             var role = role(7L, null); role.setId(null); em.persist(role); em.flush();
-            var view = h2.service.create(7L, "history", role.getId(), role.getVersion()); em.flush();
+            var view = h2.service.createWithPreset(7L, "history", role.getId(), role.getVersion()); em.flush();
             var expected = view.getPresetSnapshot();
             String sid = view.getSessionId(); em.getTransaction().commit();
 
@@ -274,11 +302,11 @@ class AgentPresetSessionTest {
                 other.close();
             }
             assertEquals(HttpStatus.CONFLICT,
-                    assertThrows(ResponseStatusException.class, () -> h2.service.create(7L, "stale", id, seenVersion)).getStatusCode());
+                    assertThrows(ResponseStatusException.class, () -> h2.service.createWithPreset(7L, "stale", id, seenVersion)).getStatusCode());
             em.getTransaction().rollback(); em.clear();
             assertEquals(0L, h2.sessions.count());
             em.getTransaction().begin();
-            var legacy = h2.service.create(7L, "legacy", null, null); em.flush(); em.getTransaction().commit(); em.clear();
+            var legacy = h2.service.createWithPreset(7L, "legacy", null, null); em.flush(); em.getTransaction().commit(); em.clear();
             var row = h2.sessions.findBySessionId(legacy.getSessionId()).orElseThrow();
             assertNull(row.getPresetSnapshotJson());
             assertNull(h2.service.presetSnapshotForUser(7L, legacy.getSessionId()));

@@ -74,7 +74,7 @@ public class AgentSessionService {
     }
 
     @Transactional
-    public AgentSessionDtos.SessionView create(Long userId, String title, Long presetId, Long expectedPresetVersion) {
+    public AgentSessionDtos.SessionView createWithPreset(Long userId, String title, Long presetId, Long expectedPresetVersion) {
         if (presetId == null && expectedPresetVersion == null) return create(userId, title);
         if (userId == null || userId < 1)
             throw new AgentException(AgentErrorCode.AGENT_AUTH_40101, "Authenticated user required");
@@ -165,7 +165,7 @@ public class AgentSessionService {
             Long expectedPresetVersion, Long chatId, com.nexus.chat.service.agent.scope.ScopeDtos.Selection selection) {
         if (scopeService == null)
             throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
-        var created = create(userId, title, presetId, expectedPresetVersion);
+        var created = createWithPreset(userId, title, presetId, expectedPresetVersion);
         bindEntryChat(userId, created.getSessionId(), chatId);
         var binding = scopeService.initializeSessionBinding(userId, created.getSessionId(), selection);
         var view = toView(mustOwn(userId, created.getSessionId()));
