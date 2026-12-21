@@ -41,6 +41,36 @@ public class AgentSession {
     @Column(name = "bound_chat_id")
     private Long boundChatId;
 
+    /**
+     * Durable lifecycle fact, not a scope grant: NULL means this row has not entered
+     * the session-binding protocol. Only successful binding initialization records V1.
+     * Once recorded it must never be cleared; a missing binding is then corruption.
+     */
+    @Column(name = "scope_contract_version", updatable = false)
+    @lombok.Setter(lombok.AccessLevel.NONE)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Integer scopeContractVersion;
+
+    public void initializeScopeContractV1() {
+        if (scopeContractVersion != null)
+            throw new IllegalStateException("Session scope contract is already initialized");
+        scopeContractVersion = 1;
+    }
+
+    /** Creation-time persona fact; never reloaded from the mutable role directory. */
+    @Column(name = "preset_snapshot_json", columnDefinition = "TEXT", updatable = false)
+    @lombok.Setter(lombok.AccessLevel.NONE)
+    @lombok.ToString.Exclude
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String presetSnapshotJson;
+
+    public void bindPresetSnapshotJson(String snapshot) {
+        if (snapshot == null || snapshot.isBlank() || presetSnapshotJson != null
+                || id != null || createdAt != null)
+            throw new IllegalStateException("Preset snapshot can only be bound before session creation");
+        presetSnapshotJson = snapshot;
+    }
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

@@ -6,7 +6,7 @@ import { retryAtOf } from '@/stores/agentProviders'
 import i18n from '@/locales/i18n'
 import { ElMessageBox } from 'element-plus'
 import { useAgentWorkspaceStore } from './agentWorkspace'
-import { normalizeScope, authorizedScope, observeScope, scopeFailure } from '@/components/agent/scopeSelection.mjs'
+import { normalizeScope, sameScopeSelection, authorizedScope, observeScope, scopeFailure } from '@/components/agent/scopeSelection.mjs'
 import { sameAccountSession } from '@/router/navigation'
 
 export const AI_ASSISTANT_CHAT_ID = 'ai-assistant'
@@ -44,7 +44,7 @@ function turnSettings(input) {
 function assistant(fields) {
     return { id: uid('m'), role: 'assistant', content: '', status: 'interrupted', createdAt: null,
         runId: null, providerId: null, elapsedMs: null, finishReason: null, usage: null, options: null,
-        attachmentIds: [], artifacts: [], sources: [], trace: [], toolCalls: [], error: null, retryAt: null, resumable: false, ...fields }
+        attachmentIds: [], artifacts: [], sources: [], trace: [], toolCalls: [], error: null, transportError: null, retryAt: null, resumable: false, ...fields }
 }
 function question(content, runId, createdAt) {
     return { id: uid('m'), role: 'user', content, runId, createdAt, status: 'sent' }
@@ -106,7 +106,7 @@ function eventReducer(msg, binding = {}) {
         const line = { ...data, ...(id != null && { id }), runId: msg.runId, at: data.at ?? fallbackAt }
         const step = (kind, fields) => msg.trace.push({ ...line, ...fields, kind })
         if (name === 'meta') {
-            if (data.resumed) { msg.content = ''; msg.error = null; msg.retryAt = null; msg.finishReason = null; msg.status = 'streaming' }
+            if (data.resumed) { msg.content = ''; msg.error = null; msg.transportError = null; msg.retryAt = null; msg.finishReason = null; msg.status = 'streaming' }
             observeScope(msg, data.scope, { ...binding, runId: msg.runId })
             if (data.providerId != null) msg.providerId = data.providerId
             step('meta')
@@ -165,6 +165,7 @@ function eventReducer(msg, binding = {}) {
         } else if (name === 'done') {
             msg.finishReason = data.finishReason ?? null
             msg.status = terminalStatus(msg.finishReason, msg.error)
+            msg.transportError = null
             msg.resumable = data.resumable === true && msg.status !== 'done'
             if (Number.isFinite(data.at)) msg.elapsedMs = data.at
             step(name)
@@ -275,6 +276,7 @@ function restoredRun(run, cached, binding) {
     msg.status = terminal && terminal !== 'done' ? terminal : status || terminal || msg.status
     if (!msg.finishReason && cached?.status === 'interrupted' && !run.finishReason) msg.status = 'interrupted'
     if (msg.error && msg.status === 'done') msg.status = msg.error.code === 'STREAM_INCOMPLETE' ? 'interrupted' : 'error'
+    if (msg.status === 'done' || msg.finishReason || msg.error) msg.transportError = null
     msg.usage = run.usage ?? msg.usage
     for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageComplete', 'producerAttemptId']) {
         if (Object.hasOwn(run, key)) msg[key] = run[key]
@@ -486,20 +488,28 @@ export const useAgentStore = defineStore('agent', () => {
     function executeStream(sid, live, start, user) {
         const version = ++streamVersion, started = performance.now(), reduce = eventReducer(live, { actorUserId: owner, sessionId: sid })
         const current = () => version === streamVersion && owned() && sessionId.value === sid
+        const workspace = useAgentWorkspaceStore(), readingIntent = workspace.scopeTicket()
+        const sameReadingIntent = () => current() && workspace.isScopeCurrent(readingIntent) && live.scopeSelection && sameScopeSelection(workspace.scopeSelection, live.scopeSelection)
         const elapsed = () => Math.round(performance.now() - started)
         let ended = false, announced = false, lastSave = 0
         streaming.value = true; ++historyVersion
         live.scopeState = 'unknown'
-        live.status = 'streaming'; live.error = null; live.retryAt = null; live.finishReason = null; live.elapsedMs = null
+        live.status = 'streaming'; live.error = null; live.transportError = null; live.retryAt = null; live.finishReason = null; live.elapsedMs = null
         lastError.value = null
         cacheMessages()
         const transportError = error => {
             if (!current()) return
             if (scopeFailure(error)) {
                 live.scopeState = 'unknown'
-                const workspace = useAgentWorkspaceStore(); workspace.invalidateScope(); workspace.scopeError = error.message
+                if (sameReadingIntent()) { workspace.invalidateScope(); workspace.scopeError = error.message }
+            }
+            const diagnostic = {
+                code: error?.code || 'STREAM',
+                message: error?.message || '',
+                ...(error?.status != null ? { status: error.status } : {})
             }
             lastError.value = error
+            live.transportError = diagnostic
             if (!live.finishReason) live.status = 'interrupted'
             live.trace.push({ kind: 'error', scope: 'transport', transport: true, ...error, runId: live.runId, at: elapsed() })
         }
@@ -513,7 +523,7 @@ export const useAgentStore = defineStore('agent', () => {
                 if (frame.name === 'done') ended = live.status !== 'streaming'
                 if (live.error) {
                     lastError.value = live.error
-                    if (scopeFailure(live.error)) { const workspace = useAgentWorkspaceStore(); workspace.invalidateScope(); workspace.scopeError = live.error.message }
+                    if (scopeFailure(live.error) && sameReadingIntent()) { workspace.invalidateScope(); workspace.scopeError = live.error.message }
                 }
                 const checkpoint = !['delta', 'reasoning', 'agent_output'].includes(frame.name) || (frame.name === 'delta' && !previousLength)
                 if (checkpoint || time - lastSave >= 500) { cacheMessages(); lastSave = time }
@@ -603,26 +613,48 @@ export const useAgentStore = defineStore('agent', () => {
         if (!input || streaming.value || switching.value || clearing.has(sessionId.value)) return
         if (input.length > 4000) throw new RangeError('Agent input exceeds 4000 characters')
         const workspace = useAgentWorkspaceStore()
-        const firstIntent = !sessionId.value ? workspace.captureFirstScope() : null
+        const initialSid = sessionId.value, account = auth.captureSession(), startOwner = owner, startSelection = selection
+        const firstIntent = !initialSid ? workspace.captureFirstScope() : null
+        let sendIntent = null
+        if (initialSid) {
+            const ticket = workspace.scopeTicket()
+            if (ticket.owner !== startOwner) throw changed()
+            if (workspace.sessionId === initialSid) {
+                const chosen = normalizeScope(workspace.scopeSelection)
+                const confirmed = workspace.scopeConfirmed === true
+                if (chosen.targets.length && !confirmed) throw new Error('Confirm the scope before sending')
+                sendIntent = { sid: initialSid, selection: chosen, confirmed, ticket }
+            } else if (workspace.sessionId == null && workspace.scopeSelection.targets.length) {
+                if (!workspace.scopeConfirmed) throw new Error('Confirm the scope before sending')
+                throw changed()
+            }
+        }
         const settings = turnSettings(options), providerId = activeProviderId.value
         const version = ++streamVersion
+        const isSendCurrent = sid => owned() && owner === startOwner && version === streamVersion &&
+            selection === startSelection && sid === sessionId.value && sameAccountSession(account, auth.captureSession())
         streaming.value = true; lastError.value = null
         try {
             const sid = await ensureSession()
-            if (!owned() || version !== streamVersion || sid !== sessionId.value) throw changed()
-            if (workspace.bindingVersion == null) {
+            if (!isSendCurrent(sid)) throw changed()
+            if (sendIntent && (!workspace.scopeCurrent(sendIntent.ticket) || (sendIntent.confirmed && !workspace.scopeConfirmed))) throw changed()
+            if (workspace.sessionId !== sid || workspace.bindingVersion == null) {
                 // Reloading the binding (after a clear or a refused turn) replaces the
-                // on-screen selection. What the user confirmed for this turn must be
-                // sent as confirmed or not at all — never swapped for the saved binding.
-                const mine = !firstIntent && workspace.sessionId === sid
-                const chosen = mine ? normalizeScope(workspace.scopeSelection) : null
-                const confirmed = mine && workspace.scopeConfirmed
-                if (chosen?.targets.length && !confirmed) throw new Error('Confirm the scope before sending')
-                await workspace.loadScope(sid)
-                if (!owned() || version !== streamVersion || sid !== sessionId.value) throw changed()
-                if (confirmed) { workspace.setScope(chosen); workspace.confirmScope() }
+                // on-screen selection. Restore only the intent captured before the first
+                // await — reject if the user edited, switched account/session, or arrived late.
+                await workspace.loadScope(sid, () => isSendCurrent(sid), 'binding')
+                if (!isSendCurrent(sid)) throw changed()
+                if (sendIntent) {
+                    const after = workspace.scopeTicket()
+                    if (after.owner !== sendIntent.ticket.owner || after.session !== sid || after.edit !== sendIntent.ticket.edit + 1 ||
+                        !Number.isInteger(workspace.bindingVersion) || workspace.bindingVersion < 1) throw changed()
+                    workspace.setScope(sendIntent.selection)
+                    if (sendIntent.confirmed) workspace.confirmScope()
+                } else if (!firstIntent) {
+                    if (workspace.sessionId !== sid || !Number.isInteger(workspace.bindingVersion) || workspace.bindingVersion < 1) throw changed()
+                }
             }
-            if (!owned() || version !== streamVersion || sid !== sessionId.value) throw changed()
+            if (!isSendCurrent(sid)) throw changed()
             if (firstIntent) workspace.restoreFirstScope(firstIntent, sid)
             Object.assign(settings, workspace.takeScope())
             return await startTurn(sid, question(input, null, now()), settings, providerId)
@@ -642,9 +674,12 @@ export const useAgentStore = defineStore('agent', () => {
         if (!current()) throw changed()
         if (!run.scopeSelection) throw new Error(i18n.global.t('agentScope.legacy'))
         const original = normalizeScope(run.scopeSelection)
-        await workspace.loadScope(sid)
+        await workspace.loadScope(sid, current, 'binding')
         if (!current()) throw changed()
-        // No new selection on retry/resume: the original scope is the maximum permitted range.
+        // The existing consent may serve a retry only for the unchanged reading
+        // scope. Java still checks the original run's ceiling and fresh grant.
+        if (sameScopeSelection(workspace.scopeSelection, original) && (workspace.scopeConfirmed || original.targets.length === 0)) return workspace.takeScope()
+        // A different/revoked scope needs an explicit decision; retry never widens it.
         const summary = original.targets.map(target => {
             const resource = [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups].find(item => item.type === target.type && String(item.id) === String(target.id))
             return `${i18n.global.t('agentScope.' + target.type)} · ${resource?.label || '#' + target.id} (ID: ${target.id})`
@@ -654,8 +689,8 @@ export const useAgentStore = defineStore('agent', () => {
         // Element Plus returns a promise in the browser; a non-promise here must still be
         // treated as a real user decision rather than awaited into undefined.
         const confirm = context.confirm || ((...args) => ElMessageBox.confirm(...args))
-        await Promise.resolve(confirm(`${summary}\n${i18n.global.t('agentScope.fromLabel')}: ${range.fromInclusive ?? '—'}\n${i18n.global.t('agentScope.toLabel')}: ${range.toExclusive ?? '—'}\n${i18n.global.t('agentScope.zone')}: ${range.timeZone}\n${i18n.global.t('agentScope.version')}: ${workspace.bindingVersion}`, i18n.global.t('agentScope.reauthorize'), {
-            confirmButtonText: i18n.global.t('agentScope.confirm'), cancelButtonText: i18n.global.t('common.cancel')
+        await Promise.resolve(confirm(`${summary}\n${i18n.global.t('agentScope.fromLabel')}: ${range.fromInclusive ?? '—'}\n${i18n.global.t('agentScope.toLabel')}: ${range.toExclusive ?? '—'}\n${i18n.global.t('agentScope.zone')}: ${range.timeZone}\n${i18n.global.t('agentScope.version')}: ${workspace.bindingVersion}`, i18n.global.t('agentScope.title'), {
+            confirmButtonText: i18n.global.t('common.confirm'), cancelButtonText: i18n.global.t('common.cancel')
         }))
         if (!current() || !workspace.scopeCurrent(ticket)) throw changed()
         workspace.setScope(original); workspace.confirmScope()

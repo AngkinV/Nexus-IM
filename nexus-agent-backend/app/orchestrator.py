@@ -30,7 +30,7 @@ from pydantic import BaseModel, ValidationError
 
 from .artifacts import ArtifactError, extract_artifacts
 from .checkpoint import open_run_store, thread_id_for
-from .efficiency.budgets import BudgetLimits
+from .efficiency.budgets import BudgetLimits, resolve_model_budget
 from .efficiency.context import ContextBudget
 from .efficiency.results import BudgetLimited
 from .collaboration import run_collaboration
@@ -47,6 +47,8 @@ from .web_search import WebSearchError, search_web
 from .schemas import (
     InvokeRequest,
     InvokeResult,
+    PresetSnapshot,
+    ModeBReadEvidence,
     ReplySuggestOutput,
     ResumeRequest,
     TodoExtractOutput,
@@ -110,9 +112,13 @@ class AgentState(TypedDict, total=False):
     usage_out: int
     finish_reason: str
     structured: dict[str, Any]
+    read_evidence: dict[str, Any] | None  # Mode B only; never a model-supplied claim
     output_error: str
     repairs: int
     repairing: bool
+    text_continuations: int
+    continuation_origin: int  # index of the original protected user prompt
+    output_action: str  # validate | continue_text | settle
     sources: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
     usage_reported: bool
@@ -266,11 +272,31 @@ class _MeteredClient:
 
     async def _complete(self, messages, **kwargs):
         start_event = kwargs.pop("_runtime_start", None)
-        output = min(kwargs.get("max_tokens") or self.policy["output"], self.policy["output"])
-        prepared = ContextBudget(self.policy["context"], self.policy["output"]).fit(
+        desired = min(kwargs.get("max_tokens") or self.policy["output"], self.policy["output"])
+        estimator = ContextBudget(self.policy["context"], self.policy["output"])
+        # Preserve the current user request plus every system/authorization
+        # instruction. Reduce output reservation before dropping whole old turns.
+        users = [i for i, message in enumerate(messages) if message.get("role") == "user"]
+        latest = users[-1] if users else 0
+        required = [message for i, message in enumerate(messages)
+                    if i >= latest or message.get("role") in ("system", "developer")]
+        output = min(desired, self.policy["context"] - estimator.estimate(required, kwargs.get("tools") or ()))
+        if output < 1:
+            raise BudgetLimited("context-required-input")
+        input_limit = self.policy.get("input_capacity")
+        total = min(self.policy["context"], input_limit + output) if input_limit is not None else self.policy["context"]
+        prepared = ContextBudget(total, min(self.policy["output"], total - 1)).fit(
             messages, kwargs.get("tools") or (), max_output_tokens=output)
         kwargs["max_tokens"] = output
         kwargs["tools"] = list(prepared.tools)
+        if start_event:
+            await start_event[0]("stage", {
+                "phase": "context_budget", "status": "ready",
+                "estimatedInputTokens": prepared.estimated_input_tokens,
+                "reservedOutputTokens": prepared.reserved_output_tokens,
+                "droppedHistoryTurns": prepared.dropped_history_turns,
+                "estimationMethod": prepared.estimation_method,
+                "capacitySource": self.policy.get("capacity_source", "persisted-policy")})
         # An unavailable catalog means an explicit empty tool set, not provider defaults.
         messages = list(prepared.messages)
         call_id = None
@@ -318,6 +344,62 @@ class _MeteredClient:
                     {"inputTokens": usage.input_tokens, "outputTokens": usage.output_tokens})
 
 
+async def _model_budget_projection(request, cfg, provider, settings):
+    """Only server-owned configuration / the existing authenticated catalog
+    can describe model capacity. Unknown capacity uses labelled finite policy.
+    """
+    capability, source = None, "fallback"
+    if cfg is not None:
+        identity = json.dumps([request.actor.userId, cfg.name,
+                               (cfg.base_url or "").rstrip("/"), cfg.model],
+                              ensure_ascii=False, separators=(",", ":"))
+        configured = getattr(settings, "model_capabilities", {}).get(identity)
+        if configured is not None:
+            capability, source = configured, "configuration"
+        elif getattr(settings, "model_capability_lookup_enabled", False):
+            # Opt-in existing directory path; no new transport or endpoint, and
+            # never a provider/model name guessed from the coding agent.
+            from .llm.model_service import catalog
+            from .llm.factory import is_gemini
+            result = await catalog({"name": cfg.name, "model": cfg.model,
+                                    "baseUrl": cfg.base_url, "apiKey": cfg.api_key}, projection="runtime")
+            wanted = (cfg.model or "").removeprefix("models/") if is_gemini(cfg.name) else cfg.model
+            if result.get("status") == "ready":
+                for row in result.get("models", []):
+                    model = row.get("id")
+                    if is_gemini(cfg.name) and isinstance(model, str):
+                        model = model.removeprefix("models/")
+                    if model == wanted:
+                        capability = {key: row.get(key) for key in ("contextWindowTokens", "maxInputTokens", "maxOutputTokens")}
+                        source = "directory"
+                        break
+    capability = capability or {}
+    if not isinstance(capability, dict):
+        raise ValueError("Invalid trusted model capability")
+    for key in ("contextWindowTokens", "maxInputTokens", "maxOutputTokens"):
+        value = capability.get(key)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError("Invalid trusted model capacity: " + key)
+    context_known = capability.get("contextWindowTokens") is not None
+    input_capacity = capability.get("maxInputTokens")
+    context_policy = getattr(settings, "context_max_tokens", None)
+    if not context_known and input_capacity is not None and context_policy is not None:
+        context_policy = min(context_policy, input_capacity)
+    # The frozen generic helper can construct an input+output policy envelope.
+    # That is not evidence of the model's combined window. This runtime seam
+    # uses labelled finite fallback when the actual total window is unknown.
+    resolved = resolve_model_budget(
+        capability if context_known else {**capability, "maxInputTokens": None}, source=source,
+        configured_context=context_policy,
+        configured_output=getattr(settings, "max_output_tokens", None),
+        requested_output=request.options.maxOutputTokens,
+        fallback_context=input_capacity or getattr(settings, "model_fallback_context_tokens", 32_768),
+        fallback_output=getattr(settings, "model_fallback_output_tokens", 8_192))
+    if not context_known and input_capacity is not None:
+        resolved = dataclasses.replace(resolved, input_capacity_tokens=input_capacity, source=source)
+    return resolved
+
+
 async def _call_stats(store, thread_id):
     stats = {"modelCalls": 0, "reportedCalls": 0, "inputTokens": 0, "outputTokens": 0}
     # Receipts are consecutive, run-local and cannot contain credentials.
@@ -340,7 +422,110 @@ def _needs_resource_authorization(request, values):
 def _operation_required_tool(op: str) -> str | None:
     if op in {"CHAT_SUMMARY", "TODO_EXTRACT"}:
         return "get_recent_messages"
+    if op == "REPLY_SUGGEST":
+        return "get_message_by_id"
     return None
+
+
+def _mode_b_bound_call(request: InvokeRequest, call: dict[str, Any]) -> dict[str, Any]:
+    """Mode B can read only its signed current chat/target. No write tool or
+    caller/model-selected different chat gets dispatched through this phase.
+    """
+    expected = _operation_required_tool(request.session.operationType)
+    if call.get("name") != expected or not isinstance(call.get("arguments"), dict):
+        raise ValueError("Mode B requested an unsupported tool")
+    arguments = call["arguments"]
+    if expected == "get_message_by_id":
+        target = request.input.targetMessageId
+        if type(target) is not int or target < 1 or arguments != {"message_id": target}:
+            raise ValueError("Reply must read its exact requested target message")
+        return call
+    if set(arguments) - {"chat_id", "limit"} or type(arguments.get("chat_id")) is not int or arguments["chat_id"] != request.input.chatId:
+        raise ValueError("Mode B requested a different chat")
+    limit = request.input.rangeValue
+    if limit is None:
+        limit = 80 if request.session.operationType == "CHAT_SUMMARY" else 24
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("Invalid requested message range")
+    asked = arguments.get("limit")
+    if asked is not None and (type(asked) is not int or not 1 <= asked <= 200):
+        raise ValueError("Invalid model message limit")
+    # The user/API's bounded range, not the model's chosen default, controls the
+    # read. This does not change the Java-issued scope or authorize another chat.
+    return {**call, "arguments": {"chat_id": request.input.chatId, "limit": limit}}
+
+
+def _mode_b_read_evidence(state: AgentState, request: InvokeRequest) -> ModeBReadEvidence | None:
+    """Only successful tool bodies corresponding to this run's actual assistant
+    calls are evidence. Model prose, previous turns and declared counts are not.
+    """
+    op = request.session.operationType
+    expected = _operation_required_tool(op)
+    if op not in _NO_MOCK_OPERATIONS or request.scope is None or type(request.input.chatId) is not int:
+        return None
+    scope = request.scope
+    try:
+        scope.bind(request.actor.userId, request.session.sessionId, request.runId)
+    except ScopeDenied:
+        return None
+    if request.input.chatId not in scope.chatIds:
+        return None
+    successful = {c.get("callId") for c in state.get("tool_calls", [])
+                  if isinstance(c, dict) and c.get("status") == "SUCCESS" and c.get("toolName") == expected and isinstance(c.get("callId"), str)}
+    actual = {}
+    for message in state.get("messages", []):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict) or not isinstance(call.get("id"), str) or call["id"] not in successful:
+                continue
+            fn = call.get("function") or {}
+            if not isinstance(fn, dict) or fn.get("name") != expected:
+                continue
+            try:
+                arguments = json.loads(fn.get("arguments", ""))
+                checked = _mode_b_bound_call(request, {"name": expected, "arguments": arguments})
+            except (ValueError, TypeError):
+                continue
+            # Reconstructed calls must be the actual signed resource, not merely
+            # a valid JSON body with a spoofed tool-result identifier.
+            actual[call["id"]] = checked
+    ids, call_ids = [], []
+    for message in state.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        call_id = message.get("tool_call_id")
+        if not isinstance(call_id, str) or message.get("role") != "tool" or call_id not in actual or message.get("name") != expected:
+            continue
+        try:
+            payload = json.loads(message.get("content", ""))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict) or "toolError" in payload or payload.get("chatId") != request.input.chatId or type(payload.get("chatId")) is not int:
+            continue
+        if "actorUserId" in payload and (type(payload["actorUserId"]) is not int or payload["actorUserId"] != request.actor.userId):
+            continue
+        if op == "REPLY_SUGGEST":
+            if type(payload.get("messageId")) is not int or payload["messageId"] != request.input.targetMessageId or not isinstance(payload.get("content"), str):
+                continue
+            read_ids = [payload["messageId"]]
+        else:
+            rows = payload.get("messages")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) or type(row.get("messageId")) is not int or row["messageId"] < 1 for row in rows):
+                continue
+            read_ids = [row["messageId"] for row in rows]
+        ids.extend(read_ids)
+        call_ids.append(call_id)
+    if not call_ids:
+        return None
+    try:
+        return ModeBReadEvidence(operationType=op, actorUserId=request.actor.userId,
+            chatId=request.input.chatId, sessionId=request.session.sessionId, runId=request.runId,
+            scopeKey=scope.scopeKey, sessionGeneration=scope.sessionGeneration,
+            targetMessageId=request.input.targetMessageId if op == "REPLY_SUGGEST" else None,
+            messageIds=list(dict.fromkeys(ids)), successfulCallIds=list(dict.fromkeys(call_ids)))
+    except ValidationError:
+        return None
 
 
 def _resolve_provider_config(provider: dict | None) -> ProviderConfig | None:
@@ -368,6 +553,28 @@ def _resolve_provider_config(provider: dict | None) -> ProviderConfig | None:
             api_key=settings.openai_api_key,
         )
     return None
+
+
+def _resolve_request_provider_config(request: InvokeRequest, provider: dict | None) -> ProviderConfig | None:
+    # A bound persona must actually run on the account channel Java forwarded. It cannot
+    # silently borrow the service's env model, or produce a deterministic mock success.
+    if request.session.presetSnapshot is not None and provider is None:
+        raise ValueError("A preset session requires a configured account model channel")
+    cfg = _resolve_provider_config(provider)
+    if request.session.presetSnapshot is not None and cfg is None:
+        raise ValueError("No model provider configured for this preset session")
+    return cfg
+
+
+def _validate_resume_persona(request: InvokeRequest, scope: AuthorizedScope, run_id: str,
+                             session_preset: PresetSnapshot | None) -> None:
+    scope.bind(request.actor.userId, request.session.sessionId, run_id)
+    if request.runId is not None and request.runId != run_id:
+        raise ScopeDenied()
+    # Full six-field equality, including nullable text. Same id/version is not enough.
+    # None means Java actually read an owned legacy row, not a failed storage read.
+    if request.session.presetSnapshot != session_preset:
+        raise ScopeDenied()
 
 
 def _public(event: Event, sequence: int, *, run_id: str | None = None,
@@ -576,9 +783,17 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         await emit("error", {"code": "AGENT_MODEL_50202", "message": "no model provider configured for this run"})
         raise _RunFailed("error")
 
-    forced = _operation_required_tool(request.session.operationType)
-    offered = await _offered_tools(ctx, forced if iteration == 1 else None)
+    continuing = state.get("output_action") == "continue_text"
+    forced = None if continuing else _operation_required_tool(request.session.operationType)
+    offered = [] if continuing else await _offered_tools(ctx, forced if iteration == 1 else None)
+    if request.session.operationType in _NO_MOCK_OPERATIONS:
+        offered = [tool for tool in offered if tool.get("function", {}).get("name") == forced]
     text_parts: list[str] = []
+    # A text-only continuation may echo the already visible answer. Buffer only
+    # the ambiguous prefix, then stream novel text without replaying that prefix.
+    continuation_prefix = state.get("answer", "") if continuing else ""
+    echo_buffer = ""
+    checking_echo = bool(continuation_prefix)
     tool_calls: list[dict[str, Any]] = []
     usage_in = 0
     usage_out = 0
@@ -613,7 +828,7 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
                 state["messages"],
                 _runtime_start=(emit, start_data),
                 tools=offered,
-                tool_choice="required" if (iteration == 1 and forced) else "auto",
+                tool_choice=("required" if iteration == 1 and forced else "auto") if offered else None,
                 temperature=request.options.temperature,
                 max_tokens=request.options.maxOutputTokens,
                 timeout_sec=settings.model_timeout_sec,
@@ -623,8 +838,20 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
             async with contextlib.aclosing(completion) as chunks:
                 async for chunk in chunks:
                     if chunk.kind == "text" and chunk.text:
-                        text_parts.append(chunk.text)
-                        await emit("delta", {"text": chunk.text})
+                        visible = chunk.text
+                        if checking_echo:
+                            echo_buffer += visible
+                            if echo_buffer.startswith(continuation_prefix):
+                                visible = echo_buffer[len(continuation_prefix):]
+                            elif continuation_prefix.startswith(echo_buffer):
+                                continue
+                            else:
+                                visible = echo_buffer
+                            echo_buffer = ""
+                            checking_echo = False
+                        if visible:
+                            text_parts.append(visible)
+                            await emit("delta", {"text": visible})
                     elif chunk.kind == "reasoning" and chunk.text:
                         await emit("reasoning", {"iteration": iteration, "nodeId": node_id, "text": chunk.text})
                     elif chunk.kind == "tool_call" and chunk.tool_call:
@@ -682,11 +909,18 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     if failed:
         raise _RunFailed(finish_reason, usage_in, usage_out)
 
+    if continuing and tool_calls:
+        await emit("error", {"code": "AGENT_CONTINUATION_TOOL_CALL", "message": "Text continuation cannot execute tools"})
+        raise _RunFailed("error", usage_in, usage_out)
     if finish_reason not in ("stop", "tool_calls"):
         tool_calls = []
     _own_call_ids(tool_calls, {c.get("callId") for c in state.get("tool_calls") or []}, iteration)
 
     text = "".join(text_parts)
+    empty_continuation = continuing and not text.strip() and finish_reason == "stop"
+    if empty_continuation:
+        await emit("stage", {"phase": "continuation", "status": "incomplete",
+            "finishReason": "stop", "message": "The provider ended a continuation without visible completion"})
     assistant: dict[str, Any] = {"role": "assistant", "content": text}
     if tool_calls:
         assistant["tool_calls"] = [{
@@ -705,8 +939,10 @@ async def _reason(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
         "usage_in": state.get("usage_in", 0) + usage_in,
         "usage_out": state.get("usage_out", 0) + usage_out,
         "usage_reported": True if (usage_in or usage_out) else state.get("usage_reported", False),
-        "finish_reason": "tool_calls" if tool_calls else finish_reason,
+        "finish_reason": "tool_calls" if tool_calls else "length" if empty_continuation else finish_reason,
+        "output_error": "Empty continuation; prior length-limited answer remains incomplete" if empty_continuation else "",
         "repairing": False,
+        "output_action": "validate",
     }
 
 
@@ -881,6 +1117,12 @@ async def _collaborate(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
 async def _tools(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     settings = get_settings()
     calls = state.get("pending_tool_calls") or []
+    if ctx.request.session.operationType in _NO_MOCK_OPERATIONS:
+        try:
+            calls = [_mode_b_bound_call(ctx.request, call) for call in calls]
+        except ValueError as exc:
+            await ctx.outbox.emit("error", {"code": "AGENT_MODEL_50202", "reason": "INVALID_RESPONSE", "message": str(exc)})
+            raise _RunFailed("invalid_output") from exc
     # The model step that asked for these calls.
     producer = f"model-{state.get('model_calls', 0)}"
     for call in calls:
@@ -932,7 +1174,7 @@ async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     """Deterministic answers when no provider is configured."""
     request = ctx.request
     emit = ctx.outbox.emit
-    if request.session.operationType in _NO_MOCK_OPERATIONS:
+    if request.session.operationType in _NO_MOCK_OPERATIONS or request.session.presetSnapshot is not None:
         await emit("error", {
             "code": "AGENT_PARAM_40001",
             "reason": "CONFIG",
@@ -978,10 +1220,58 @@ async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
 
 async def _validate_output(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     op = ctx.request.session.operationType
+    reading = {}
+    if op in _NO_MOCK_OPERATIONS and state.get("finish_reason") == "stop":
+        evidence = _mode_b_read_evidence(state, ctx.request)
+        if evidence is None:
+            reason = "TARGET_MESSAGE_NOT_READ" if op == "REPLY_SUGGEST" else "SOURCE_MESSAGES_NOT_READ"
+            return {"finish_reason": "invalid_output", "output_error": reason, "structured": {}, "read_evidence": None}
+        reading = {"read_evidence": evidence.model_dump()}
+    # A length-limited visible answer may continue as text only. No pending or
+    # half-formed tool call is replayed, and no tool is offered in this phase.
+    if op == "ASSISTANT_CHAT" and state.get("finish_reason") == "length":
+        continuations = state.get("text_continuations", 0)
+        maximum = getattr(get_settings(), "max_length_continuations", 3)
+        calls = getattr(ctx.client, "stats", {}).get("modelCalls", state.get("model_calls", 0))
+        policy = ctx.budget_policy or {}
+        safe = (ctx.client is not None and bool(state.get("last_text", "").strip())
+                and not state.get("pending_tool_calls") and continuations < maximum
+                and calls < min(ctx.max_model_calls, policy.get("calls", 0))
+                and time.time() < policy.get("deadline", 0))
+        if safe:
+            messages = state.get("messages", [])
+            origin = state.get("continuation_origin")
+            if origin is None:
+                origin = next((i for i in range(len(messages) - 1, -1, -1)
+                               if messages[i].get("role") == "user"), None)
+            if (not isinstance(origin, int) or isinstance(origin, bool)
+                    or origin < 0 or origin >= len(messages)
+                    or messages[origin].get("role") != "user"
+                    or not isinstance(messages[origin].get("content"), str)):
+                # Never replace an unknown/multimodal protected prompt with a
+                # fabricated or truncated text equivalent just to keep going.
+                return {"output_action": "settle"}
+            await ctx.outbox.emit("stage", {"phase": "continuation", "status": "start",
+                "segment": continuations + 1, "finishReason": "length", "textOnly": True})
+            # Preserve the complete original prompt (including authorized
+            # attachments/facts) and visible answer as the latest protected turn.
+            # Context fitting may drop duplicate old turns, never these contents.
+            # Settle persists only request.input.text, not this control turn.
+            return {"messages": [{"role": "user", "content":
+                "Internal continuation instruction (not a new user request): continue the unfinished answer "
+                "from the visible stopping point without repeating it. Do not call tools or claim new reads. "
+                "Original protected prompt:\n" + messages[origin]["content"]
+                + "\nVisible answer so far (preserve it; produce only the missing continuation):\n"
+                + state.get("answer", "")}],
+                "continuation_origin": origin, "text_continuations": continuations + 1,
+                "output_action": "continue_text", "repairing": False}
+        await ctx.outbox.emit("stage", {"phase": "continuation", "status": "limited",
+            "segment": continuations, "finishReason": "length", "textOnly": True})
+        return {"output_action": "settle"}
     if op not in _OUTPUT_MODELS or state.get("finish_reason") != "stop":
-        return {}
+        return {"output_action": "settle", **reading}
     try:
-        return {"structured": _parse_structured(op, state.get("last_text", ""))}
+        return {"structured": _parse_structured(op, state.get("last_text", "")), **reading}
     except ValueError as exc:
         reason = str(exc)
 
@@ -1009,8 +1299,9 @@ async def _validate_output(state: AgentState, ctx: _RunContext) -> dict[str, Any
             }],
             "repairs": 1,
             "repairing": True,
+            **reading,
         }
-    return {"finish_reason": "invalid_output", "output_error": reason}
+    return {"finish_reason": "invalid_output", "output_error": reason, **reading}
 
 
 async def _emit_artifacts(state: AgentState, ctx: _RunContext) -> list[dict[str, Any]]:
@@ -1140,7 +1431,7 @@ def _after_tools(state: AgentState) -> str:
 
 
 def _after_validate(state: AgentState) -> str:
-    return "reason" if state.get("repairing") else "settle"
+    return "reason" if state.get("repairing") or state.get("output_action") == "continue_text" else "settle"
 
 
 _builder: StateGraph | None = None
@@ -1212,6 +1503,7 @@ def resume_agent(resume: ResumeRequest, provider: dict | None = None) -> AsyncIt
         provider=provider,
         request=None,
         scope=resume.scope,
+        session_preset=resume.sessionPresetSnapshot,
         keep_failed=True,
     )
 
@@ -1293,6 +1585,7 @@ async def _drive_execution(
     scope: AuthorizedScope | None,
     keep_failed: bool,
     attempt_id: str,
+    session_preset: PresetSnapshot | None = None,
 ) -> AsyncIterator[Event]:
     settings = get_settings()
     thread_id = thread_id_for(actor_user_id, run_id)
@@ -1314,7 +1607,7 @@ async def _drive_execution(
             # Unproven preloaded message bodies cannot bypass Java projection gate.
             if request.input.targetMessageContent is not None:
                 raise ScopeDenied()
-            cfg = _resolve_provider_config(provider)
+            cfg = _resolve_request_provider_config(request, provider)
     except ScopeDenied:
         yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "scope authorization denied"})
         yield Event("done", rejected)
@@ -1348,11 +1641,29 @@ async def _drive_execution(
                     # A sealed outcome takes precedence over interrupted cleanup.
                     result = dict(finished["result"])
                     saved_request = result.pop("_request", None)
-                    if saved_request:
-                        # The outcome is released under the grant this fetch carries, not the one it was produced under.
-                        saved_request = {**saved_request, "scope": scope.model_dump()}
-                    if saved_request and _needs_resource_authorization(InvokeRequest(**saved_request), result):
-                        if reuse_authorizer is None or not await reuse_authorizer(InvokeRequest(**saved_request), "handover", {"runId": run_id}):
+                    saved_invocation = None
+                    try:
+                        if saved_request:
+                            # Validate all snapshot fields before releasing or rewriting the stored outcome.
+                            saved_invocation = InvokeRequest(**{**saved_request, "scope": scope.model_dump()})
+                            _validate_resume_persona(saved_invocation, scope, run_id, session_preset)
+                        elif session_preset is not None:
+                            raise ScopeDenied()
+                    except (ScopeDenied, ValidationError):
+                        done_sent = True
+                        yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "Stored preset does not match the owned session snapshot"})
+                        yield Event("done", {**rejected, "resumable": True})
+                        return
+                    if session_preset is not None:
+                        try:
+                            _resolve_request_provider_config(saved_invocation, provider)
+                        except ValueError as exc:
+                            done_sent = True
+                            yield Event("error", {"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": str(exc)})
+                            yield Event("done", {**rejected, "resumable": True})
+                            return
+                    if saved_invocation and _needs_resource_authorization(saved_invocation, result):
+                        if reuse_authorizer is None or not await reuse_authorizer(saved_invocation, "handover", {"runId": run_id}):
                             # Denied, not lost: the outcome stays stored for an authorized fetch.
                             done_sent = True
                             yield Event("error", {"code": "AGENT_AUTHZ_40301",
@@ -1395,6 +1706,13 @@ async def _drive_execution(
                     yield Event("done", rejected)
                     return
                 try:
+                    _validate_resume_persona(InvokeRequest(**saved), scope, run_id, session_preset)
+                except (ScopeDenied, ValidationError):
+                    done_sent = True
+                    yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "Stored preset does not match the owned session snapshot"})
+                    yield Event("done", {**rejected, "resumable": True})
+                    return
+                try:
                     saved, scope = await refresh_checkpoint_scope(graph, store.saver, config, scope)
                 except ScopeDenied:
                     stored = await store.saver.aget_tuple(config)
@@ -1414,7 +1732,7 @@ async def _drive_execution(
                         return
                 graph_input = None
                 try:
-                    cfg = _resolve_provider_config(provider)
+                    cfg = _resolve_request_provider_config(request, provider)
                 except ValueError as exc:
                     done_sent = True
                     yield Event("error", {"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": str(exc)})
@@ -1471,12 +1789,11 @@ async def _drive_execution(
             outbox = _Outbox(settings.stream_buffer_events, settings.stream_stall_timeout_sec)
 
             stats = await _call_stats(store, thread_id)
-            limits = BudgetLimits()
-            # A validated explicit output option is not a request for the 1024
-            # efficiency default. Persist it once; resume may only tighten it.
-            output_limit = (request.options.maxOutputTokens
-                            if request.options.maxOutputTokens is not None
-                            else min(settings.max_output_tokens, limits.output_reserve_tokens))
+            model_budget = await _model_budget_projection(request, cfg, provider, settings)
+            limits = model_budget.limits
+            # Real model capacity and explicit preferences define business output.
+            # Durable policies still only tighten on resume; no reset for more quota.
+            output_limit = limits.output_reserve_tokens
             policy = await store.committed(thread_id, "model_budget", "policy", "v1")
             if policy is None:
                 # Legacy attempts lack a durable deadline; never grant them a
@@ -1486,6 +1803,8 @@ async def _drive_execution(
                                  if request.options.collaborationEnabled else max_model_calls),
                     "output": output_limit,
                     "context": limits.context_total_tokens,
+                    "input_capacity": model_budget.input_capacity_tokens,
+                    "capacity_source": model_budget.source,
                     "deadline": time.time() + limits.run_timeout_seconds if not resumed else time.time(),
                 }
                 await store.commit(thread_id, "model_budget", "policy", "v1", policy)
@@ -1494,6 +1813,20 @@ async def _drive_execution(
                       "calls": min(policy["calls"], limits.max_model_calls),
                       "output": min(policy["output"], output_limit),
                       "context": min(policy["context"], limits.context_total_tokens)}
+            previous_input = policy.get("input_capacity")
+            current_input = model_budget.input_capacity_tokens
+            policy["input_capacity"] = (min(previous_input, current_input)
+                if previous_input is not None and current_input is not None else previous_input or current_input)
+            policy["capacity_source"] = model_budget.source
+            yield _public(Event("stage", {"phase": "model_budget", "status": "ready",
+                "capacitySource": model_budget.source,
+                "contextCapacityTokens": model_budget.context_capacity_tokens,
+                "inputCapacityTokens": model_budget.input_capacity_tokens,
+                "outputCapacityTokens": model_budget.output_capacity_tokens,
+                "policyContextTokens": policy["context"], "outputBudgetTokens": policy["output"],
+                "automaticOutput": request.options.maxOutputTokens is None}), sequence,
+                run_id=run_id, started=run_started)
+            sequence += 1
             # Startup installs management/probe policy only. No business authority,
             # run snapshot, journal or egress grants are provided by this entry path.
             # Never manufacture them from the client's options or service allowlist.
@@ -1606,6 +1939,7 @@ async def _drive_execution(
                 toolCalls=[ToolCallSummary(**summary) for summary in values.get("tool_calls", [])],
                 usage=usage,
                 finishReason=finish_reason,
+                readEvidence=values.get("read_evidence") if request.session.operationType in _NO_MOCK_OPERATIONS else None,
                 todos=structured.get("todos"),
                 draft=structured.get("draft"),
                 alternatives=structured.get("alternatives"),

@@ -70,6 +70,12 @@ class AgentRunGatewayTest {
         server.start();
         when(providers.resolveForRequest(anyLong(), any())).thenReturn(Optional.empty());
         gateway = new AgentGatewayService(mapper, new RestTemplateBuilder(), providers);
+        var owned = new com.nexus.chat.model.agent.AgentSession();
+        owned.setId(1L); owned.setUserId(7L); owned.setSessionId("session_001");
+        var sessions = mock(com.nexus.chat.repository.agent.AgentSessionRepository.class);
+        when(sessions.findBySessionId("session_001")).thenReturn(Optional.of(owned));
+        ReflectionTestUtils.setField(gateway, "sessionService", new AgentSessionService(sessions,
+                mock(com.nexus.chat.service.agent.memory.AgentMemoryService.class)));
         ReflectionTestUtils.setField(gateway, "pythonBaseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
         ReflectionTestUtils.setField(gateway, "signingSecret", "test-signing-secret");
         ReflectionTestUtils.setField(gateway, "connectTimeoutMs", 1000L);

@@ -17,6 +17,16 @@ export function normalizeScope(selection) {
   if (fromInclusive && toExclusive && fromInclusive >= toExclusive) throw new Error('Scope start must precede end')
   return { targets, timeRange: { fromInclusive, toExclusive, timeZone: range.timeZone } }
 }
+// Compare a reading intent, not a server grant. Order and numeric/string ID
+// presentation do not change its resources; time/zone changes do.
+export function sameScopeSelection(left, right) {
+  const canonical = value => {
+    const scope = normalizeScope(value)
+    const targets = [...new Set(scope.targets.map(target => JSON.stringify([target.type, String(target.id)])))].sort()
+    return JSON.stringify([targets, scope.timeRange])
+  }
+  return canonical(left) === canonical(right)
+}
 export function scopeRequest(selection, confirmed, version) {
   const scopeSelection = normalizeScope(selection)
   if (scopeSelection.targets.length && confirmed !== true) throw new Error('Confirm the scope before sending')
@@ -32,8 +42,8 @@ export function createScopeState() {
     select(value) { selected = normalizeScope(value); confirmed = false },
     confirm() { confirmed = true },
     request(version, fresh = false) {
-      if (fresh && !confirmed) throw new Error('Confirm this new authorization request')
-      const request = scopeRequest(selected, confirmed, version); confirmed = false; return request
+      if (fresh && !confirmed) throw new Error('Confirm the current reading scope')
+      return scopeRequest(selected, confirmed, version)
     }
   }
 }
@@ -80,5 +90,5 @@ export function scopeFailure(error) {
   const code = String(error?.response?.data?.code || error?.code || '')
   if (/AUTHZ|SCOPE/i.test(code)) return true
   if (code.startsWith('AGENT_')) return false
-  return [403, 409].includes(error?.status ?? error?.response?.status)
+  return [401, 403, 409].includes(error?.status ?? error?.response?.status)
 }

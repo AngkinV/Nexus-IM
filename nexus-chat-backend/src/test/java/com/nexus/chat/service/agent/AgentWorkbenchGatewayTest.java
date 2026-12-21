@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexus.chat.controller.agent.AgentController;
 import com.nexus.chat.dto.agent.AgentEnums;
+import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
+import com.nexus.chat.model.agent.AgentSession;
+import java.util.Optional;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos.ResumeRequest;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos.SessionChatRequest;
 import com.nexus.chat.exception.agent.AgentErrorCode;
@@ -52,11 +55,116 @@ class AgentWorkbenchGatewayTest {
     private final RestTemplate transport = new RestTemplate();
     private final MockRestServiceServer python = MockRestServiceServer.bindTo(transport).build();
     private final AgentGatewayService gateway = new AgentGatewayService(mapper, new RestTemplateBuilder(), providers);
+    private final AgentWorkbenchTestStore owned = new AgentWorkbenchTestStore();
 
     AgentWorkbenchGatewayTest() {
+        ReflectionTestUtils.setField(gateway, "sessionService", new AgentSessionService(owned.sessions, mock(AgentMemoryService.class)));
         ReflectionTestUtils.setField(gateway, "restTemplate", transport);
         ReflectionTestUtils.setField(gateway, "pythonBaseUrl", "http://python");
         ReflectionTestUtils.setField(gateway, "signingSecret", "test-key");
+    }
+
+    private SessionChatRequest presetRegressionRequest(String sid) {
+        var request = new SessionChatRequest(); request.setOperationType(AgentEnums.OperationType.ASSISTANT_CHAT);
+        request.setInput("hello"); request.setRunId("run_preset_reg01");
+        com.nexus.chat.agent.AgentScopeWireFixture.bind(request, 7L, sid);
+        return request;
+    }
+
+    @Test
+    void ownedLegacyNullComesFromSuccessfulSessionReadAndKeepsOriginalWireShape() {
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertFalse(body.get("session").has("presetSnapshot"));
+            assertEquals("as_test", body.at("/session/sessionId").textValue());
+        }).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"));
+        verify(owned.sessions).findBySessionId("as_test"); python.verify();
+    }
+
+    @Test
+    void ownedPresetFixtureUsesRealSessionServiceAndSendsCompleteSnapshot() {
+        var snapshot = new PresetSnapshot(41L, 0L, "fixture role", "careful", null, "fictional background");
+        var row = new AgentSession(); row.setUserId(7L); row.setSessionId("as_test");
+        row.bindPresetSnapshotJson(snapshot.toJson()); row.setId(1L);
+        when(owned.sessions.findBySessionId("as_test")).thenReturn(Optional.of(row));
+        when(providers.resolveForRequest(7L, null)).thenReturn(Optional.of(new AgentProviderService.ResolvedProvider(
+                91L, "ollama", "fixture", "http://model.invalid", "fixture-model", null)));
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertEquals(mapper.readTree(snapshot.toJson()), body.at("/session/presetSnapshot"));
+            assertEquals(6, body.at("/session/presetSnapshot").size());
+            assertTrue(body.at("/session/presetSnapshot/tone").isNull());
+        }).andRespond(withSuccess("{\"result\":{\"answer\":\"ok\",\"finishReason\":\"stop\"}}", MediaType.APPLICATION_JSON));
+        gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"));
+        verify(owned.sessions).findBySessionId("as_test"); python.verify();
+    }
+
+    @Test
+    void foreignAndMissingSessionAreNotNullPresetLegacyCases() {
+        assertEquals(AgentErrorCode.AGENT_AUTHZ_40301, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_foreign", presetRegressionRequest("as_foreign"))).getCode());
+        assertEquals(AgentErrorCode.AGENT_SESSION_40401, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_missing", presetRegressionRequest("as_missing"))).getCode());
+        verifyNoInteractions(providers); python.verify();
+    }
+
+    @Test
+    void storedSessionReadFailureCannotBeConvertedToNullPresetAndRpcSuccess() {
+        when(owned.sessions.findBySessionId("as_test")).thenThrow(new IllegalStateException("synthetic storage read failure"));
+        assertEquals(AgentErrorCode.AGENT_MODEL_50202, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"))).getCode());
+        verify(owned.sessions).findBySessionId("as_test"); verifyNoInteractions(providers); python.verify();
+    }
+
+    @Test
+    void corruptStoredPresetIsNotAQuietLegacyFallback() {
+        var row = new AgentSession(); row.setUserId(7L); row.setSessionId("as_test"); row.bindPresetSnapshotJson("{}"); row.setId(1L);
+        when(owned.sessions.findBySessionId("as_test")).thenReturn(Optional.of(row));
+        assertEquals(AgentErrorCode.AGENT_SYS_50001, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"))).getCode());
+        verifyNoInteractions(providers); python.verify();
+    }
+
+    /** Serialization-only fixture for the new Mode B contract; not model/DB evidence. */
+    private Map<String, Object> oneShotFixture(AgentEnums.OperationType operation, Long target,
+                                             List<Long> ids, Map<String, Object> fields) {
+        String session = "as_oneshot_fixture", run = "run_modeb_fixture";
+        var range = com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded();
+        var scope = new com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope(1, "fixture_grant", 7L,
+                session, run, 1, 1, 1, List.of(5L), List.of(), range,
+                com.nexus.chat.service.agent.scope.AgentScopeService.key(7L, session, 1, List.of(5L), List.of(), range));
+        Map<String, Object> evidence = new java.util.LinkedHashMap<>();
+        evidence.put("operationType", operation.name()); evidence.put("actorUserId", 7L); evidence.put("chatId", 5L);
+        evidence.put("sessionId", session); evidence.put("runId", run); evidence.put("scopeKey", scope.scopeKey());
+        evidence.put("sessionGeneration", 1L); evidence.put("targetMessageId", target);
+        evidence.put("messageIds", ids); evidence.put("successfulCallIds", List.of("read-1"));
+        Map<String, Object> result = new java.util.LinkedHashMap<>(fields);
+        result.putIfAbsent("finishReason", "stop"); result.put("readEvidence", evidence);
+        result.put("toolCalls", List.of(Map.of("callId", "read-1", "toolName",
+                target == null ? "get_recent_messages" : "get_message_by_id", "status", "SUCCESS", "latencyMs", 1)));
+        return Map.of("result", result, "scope", scope, "providerId", 19L);
+    }
+
+    private AgentProviderService.ResolvedProvider oneShotModelFixture() {
+        return new AgentProviderService.ResolvedProvider(19L, "openai", "fixture", "http://fixture-model",
+                "business-model", "fixture-model-key");
+    }
+
+    private static final String PROVIDER_REVISION_A = "a".repeat(64);
+    private static final String PROVIDER_REVISION_B = "b".repeat(64);
+
+    private AgentProviderService.ResolvedProvider oneShotRevisionModelFixture(String revision) {
+        var legacy = oneShotModelFixture();
+        return new AgentProviderService.ResolvedProvider(legacy.id(), legacy.provider(), legacy.displayName(),
+                legacy.baseUrl(), legacy.defaultModel(), legacy.apiKeyPlain(), revision);
+    }
+
+    private Map<String, Object> oneShotRevisionFixture(AgentEnums.OperationType operation, Long target,
+                                                    List<Long> ids, Map<String, Object> fields, String revision) {
+        var receipt = new java.util.LinkedHashMap<>(oneShotFixture(operation, target, ids, fields));
+        receipt.put("providerRevision", revision);
+        return receipt;
     }
 
     @Test
@@ -320,15 +428,15 @@ class AgentWorkbenchGatewayTest {
             var members=(ChatMemberRepository)ReflectionTestUtils.getField(controller,"chatMemberRepository");
             var messages=(MessageRepository)ReflectionTestUtils.getField(controller,"messageRepository");
             when(members.existsByChatIdAndUserId(5L,7L)).thenReturn(true);
-            var request=new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();request.setTargetMessageId(202L);
+            var request=new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();request.setTargetMessageId(202L);request.setProviderId(19L);
             var b=mock(MessageRepository.ScopeAttribution.class);when(b.getChatId()).thenReturn(6L);when(b.getCreatedAt()).thenReturn(java.time.LocalDateTime.of(2026,11,20,8,0));
             when(messages.findScopeAttribution(202L)).thenReturn(java.util.Optional.of(b));
             assertThrows(AgentException.class,()->controller.replySuggest(5L,request,http));
             verify(messages,never()).findById(any());verifyNoInteractions(rpc);
             var a=mock(MessageRepository.ScopeAttribution.class);when(a.getChatId()).thenReturn(5L);when(a.getCreatedAt()).thenReturn(java.time.LocalDateTime.of(2026,11,20,8,0));
             when(messages.findScopeAttribution(101L)).thenReturn(java.util.Optional.of(a));request.setTargetMessageId(101L);
-            when(rpc.invokeOneShot(eq(7L),eq("alice"),eq(AgentEnums.OperationType.REPLY_SUGGEST),anyString(),eq(5L),anyMap()))
-                .thenAnswer(i->{String input=i.getArgument(3);Map<?,?> extra=i.getArgument(5);assertTrue(input.contains("get_message_by_id"));assertTrue(input.contains("101"));assertFalse(extra.containsKey("targetMessageContent"));return Map.of("result",Map.of("draft","A_ONLY_REPLY"));});
+            when(rpc.invokeOneShot(eq(7L),eq("alice"),eq(AgentEnums.OperationType.REPLY_SUGGEST),anyString(),eq(5L),eq(19L),isNull(),anyMap()))
+                .thenAnswer(i->{String input=i.getArgument(3);Map<?,?> extra=i.getArgument(7);assertTrue(input.contains("get_message_by_id"));assertTrue(input.contains("101"));assertFalse(extra.containsKey("targetMessageContent"));return oneShotFixture(AgentEnums.OperationType.REPLY_SUGGEST,101L,List.of(101L),Map.of("draft","A_ONLY_REPLY"));});
             assertEquals("A_ONLY_REPLY",controller.replySuggest(5L,request,http).getBody().getData().getDraft());
             verify(messages,never()).findById(any());
         }
@@ -356,14 +464,16 @@ class AgentWorkbenchGatewayTest {
             var sumReq = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
             sumReq.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
             sumReq.setRangeValue(50);
-            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), anyMap()))
+            sumReq.setProviderId(19L);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
                     .thenReturn(Map.of("result", Map.of("finishReason", "error", "answer", "")))
-                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "answer", "- 主题：对齐排期", "toolCalls", List.of(), "usage", Map.of("totalTokens", 42))));
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(11L,12L,13L), Map.of("answer", "- 主题：对齐排期", "usage", Map.of("totalTokens", 42))));
             assertEquals(AgentErrorCode.AGENT_MODEL_50202,
                     assertThrows(AgentException.class, () -> controller.summarize(5L, sumReq, http)).getCode());
             var sumOk = controller.summarize(5L, sumReq, http).getBody().getData();
             assertEquals("- 主题：对齐排期", sumOk.get("summary"));
-            assertEquals(12L, sumOk.get("messageCount"));
+            assertEquals(3L, sumOk.get("messageCount"));
+            verify(messages, never()).countByChatId(5L);
 
             var todoBadVis = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
             todoBadVis.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_24H);
@@ -373,6 +483,7 @@ class AgentWorkbenchGatewayTest {
 
             var todoReq = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
             todoReq.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_24H);
+            todoReq.setProviderId(19L);
             var invalidTodoResult = new java.util.LinkedHashMap<String, Object>();
             invalidTodoResult.put("finishReason", "invalid_output");
             invalidTodoResult.put("outputError", "输出中没有合法的 JSON");
@@ -380,10 +491,10 @@ class AgentWorkbenchGatewayTest {
             var nullTodoResult = new java.util.LinkedHashMap<String, Object>();
             nullTodoResult.put("finishReason", "stop");
             nullTodoResult.put("todos", null);
-            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.TODO_EXTRACT), anyString(), eq(5L), anyMap()))
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.TODO_EXTRACT), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
                     .thenReturn(Map.of("result", invalidTodoResult))
-                    .thenReturn(Map.of("result", nullTodoResult))
-                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "todos", List.of(), "answer", "{\"todos\":[]}", "toolCalls", List.of(), "usage", Map.of("totalTokens", 18))));
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.TODO_EXTRACT, null, List.of(11L), nullTodoResult))
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.TODO_EXTRACT, null, List.of(), Map.of("todos", List.of(), "answer", "{\"todos\":[]}", "usage", Map.of("totalTokens", 18))));
             var invEx = assertThrows(AgentException.class, () -> controller.todoExtract(5L, todoReq, http));
             assertEquals(AgentErrorCode.AGENT_MODEL_50202, invEx.getCode());
             assertEquals("invalid_output", invEx.getDetails().get("finishReason"));
@@ -391,6 +502,8 @@ class AgentWorkbenchGatewayTest {
                     assertThrows(AgentException.class, () -> controller.todoExtract(5L, todoReq, http)).getCode());
             var emptyOk = controller.todoExtract(5L, todoReq, http).getBody().getData();
             assertEquals(List.of(), emptyOk.get("todos"));
+            assertEquals(0L, emptyOk.get("messageCount"));
+            verify(messages, never()).countByChatId(5L);
         }
 
         @Test
@@ -412,16 +525,17 @@ class AgentWorkbenchGatewayTest {
 
             var req = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
             req.setTargetMessageId(101L);
+            req.setProviderId(19L);
             var badAltResult = new java.util.LinkedHashMap<String, Object>();
             badAltResult.put("finishReason", "stop");
             badAltResult.put("draft", "收到");
             badAltResult.put("alternatives", List.of("好的", 123));
-            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.REPLY_SUGGEST), anyString(), eq(5L), anyMap()))
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.REPLY_SUGGEST), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
                     .thenReturn(Map.of("result", Map.of("finishReason", "error", "answer", "fallback should not pass")))
                     .thenReturn(Map.of("result", Map.of("finishReason", "timeout")))
-                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "draft", "   ", "answer", "fallback")))
-                    .thenReturn(Map.of("result", badAltResult))
-                    .thenReturn(Map.of("result", Map.of("finishReason", "stop", "draft", " 好的，稍后同步。 ", "alternatives", List.of(" 收到，晚点发你。 ", "  "))));
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.REPLY_SUGGEST, 101L, List.of(101L), Map.of("draft", "   ", "answer", "fallback")))
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.REPLY_SUGGEST, 101L, List.of(101L), badAltResult))
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.REPLY_SUGGEST, 101L, List.of(101L), Map.of("draft", " 好的，稍后同步。 ", "alternatives", List.of(" 收到，晚点发你。 ", "  "))));
 
             assertEquals(AgentErrorCode.AGENT_MODEL_50202,
                     assertThrows(AgentException.class, () -> controller.replySuggest(5L, req, http)).getCode());
@@ -436,6 +550,104 @@ class AgentWorkbenchGatewayTest {
             var ok = controller.replySuggest(5L, req, http).getBody().getData();
             assertEquals("好的，稍后同步。", ok.getDraft());
             assertEquals(List.of("收到，晚点发你。"), ok.getAlternatives());
+            assertEquals(19L, ok.getProviderId());
+            assertEquals(101L, ok.getTargetMessageId());
+            assertEquals(List.of(101L), ok.getReadEvidence().get("messageIds"));
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void modeBRejectsUnknownWrongActorFailedReadAndWrongTargetEvidence() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            var messages = (MessageRepository) ReflectionTestUtils.getField(controller, "messageRepository");
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            when(members.findByChatId(5L)).thenReturn(List.of());
+            var req = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            req.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES); req.setProviderId(19L);
+            var unknown = new java.util.LinkedHashMap<>(oneShotFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(11L), Map.of("answer", "claim")));
+            ((Map<String, Object>) unknown.get("result")).remove("readEvidence");
+            var wrongOwner = oneShotFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(11L), Map.of("answer", "claim"));
+            ((Map<String, Object>) ((Map<?, ?>) wrongOwner.get("result")).get("readEvidence")).put("actorUserId", 8L);
+            var failed = oneShotFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(11L), Map.of("answer", "claim"));
+            ((Map<String, Object>) failed.get("result")).put("toolCalls", List.of(Map.of("callId", "read-1", "toolName", "get_recent_messages", "status", "FAILED")));
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
+                    .thenReturn(unknown).thenReturn(wrongOwner).thenReturn(failed);
+            for (int i = 0; i < 3; i++) {
+                var error = assertThrows(AgentException.class, () -> controller.summarize(5L, req, http));
+                assertEquals(AgentErrorCode.AGENT_MODEL_50202, error.getCode());
+                assertEquals("invalid_output", error.getDetails().get("finishReason"));
+            }
+            verify(messages, never()).countByChatId(5L);
+            var target = mock(MessageRepository.ScopeAttribution.class);
+            when(target.getChatId()).thenReturn(5L); when(target.getCreatedAt()).thenReturn(java.time.LocalDateTime.of(2026, 12, 20, 10, 0));
+            when(messages.findScopeAttribution(101L)).thenReturn(java.util.Optional.of(target));
+            var reply = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
+            reply.setProviderId(19L); reply.setTargetMessageId(101L);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.REPLY_SUGGEST), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.REPLY_SUGGEST, 101L, List.of(102L), Map.of("draft", "wrong target")));
+            assertEquals(AgentErrorCode.AGENT_MODEL_50202, assertThrows(AgentException.class, () -> controller.replySuggest(5L, reply, http)).getCode());
+            verify(messages, never()).findById(any());
+        }
+
+        @Test
+        void modeBUnknownFinishNeverPassesAndRevocationBeforeReturnRefuses() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            var req = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            req.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES); req.setProviderId(19L);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
+                    .thenReturn(Map.of("result", Map.of("answer", "no finish")));
+            assertThrows(AgentException.class, () -> controller.summarize(5L, req, http));
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true, false);
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(), eq(5L), eq(19L), isNull(), anyMap()))
+                    .thenReturn(oneShotFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(), Map.of("answer", "No messages")));
+            assertEquals(AgentErrorCode.AGENT_AUTHZ_40301, assertThrows(AgentException.class, () -> controller.summarize(5L, req, http)).getCode());
+        }
+
+        @Test
+        void modeBForwardsExpectedRevisionAndProjectsActualGatewayRevisionForAllThreeEndpoints() {
+            var members = (ChatMemberRepository) ReflectionTestUtils.getField(controller, "chatMemberRepository");
+            var messages = (MessageRepository) ReflectionTestUtils.getField(controller, "messageRepository");
+            when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
+            when(members.findByChatId(5L)).thenReturn(List.of());
+            var target = mock(MessageRepository.ScopeAttribution.class);
+            when(target.getChatId()).thenReturn(5L);
+            when(target.getCreatedAt()).thenReturn(java.time.LocalDateTime.of(2026, 12, 21, 9, 0));
+            when(messages.findScopeAttribution(101L)).thenReturn(java.util.Optional.of(target));
+            var summary = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+            summary.setProviderId(19L); summary.setExpectedProviderRevision(PROVIDER_REVISION_A);
+            summary.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+            var todo = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
+            todo.setProviderId(19L); todo.setExpectedProviderRevision(PROVIDER_REVISION_A);
+            todo.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+            var reply = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
+            reply.setProviderId(19L); reply.setExpectedProviderRevision(PROVIDER_REVISION_A); reply.setTargetMessageId(101L);
+            // Deliberately different mocked metadata proves projection uses the
+            // actual Gateway receipt, not the client expectation. The frontend
+            // snapshot verifier must reject this mismatch; it is not an E2E success.
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.CHAT_SUMMARY), anyString(),
+                    eq(5L), eq(19L), eq(PROVIDER_REVISION_A), anyMap()))
+                    .thenReturn(oneShotRevisionFixture(AgentEnums.OperationType.CHAT_SUMMARY, null, List.of(11L),
+                            Map.of("answer", "summary"), PROVIDER_REVISION_B));
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.TODO_EXTRACT), anyString(),
+                    eq(5L), eq(19L), eq(PROVIDER_REVISION_A), anyMap()))
+                    .thenReturn(oneShotRevisionFixture(AgentEnums.OperationType.TODO_EXTRACT, null, List.of(),
+                            Map.of("todos", List.of()), PROVIDER_REVISION_B));
+            when(rpc.invokeOneShot(eq(7L), eq("alice"), eq(AgentEnums.OperationType.REPLY_SUGGEST), anyString(),
+                    eq(5L), eq(19L), eq(PROVIDER_REVISION_A), anyMap()))
+                    .thenReturn(oneShotRevisionFixture(AgentEnums.OperationType.REPLY_SUGGEST, 101L, List.of(101L),
+                            Map.of("draft", "reply"), PROVIDER_REVISION_B));
+            var summaryData = controller.summarize(5L, summary, http).getBody().getData();
+            var todoData = controller.todoExtract(5L, todo, http).getBody().getData();
+            var replyData = controller.replySuggest(5L, reply, http).getBody().getData();
+            assertEquals(19L, summaryData.get("providerId"));
+            assertEquals(PROVIDER_REVISION_B, summaryData.get("providerRevision"));
+            assertEquals(PROVIDER_REVISION_B, todoData.get("providerRevision"));
+            assertEquals(PROVIDER_REVISION_B, replyData.getProviderRevision());
+            assertNotEquals(summary.getExpectedProviderRevision(), summaryData.get("providerRevision"));
+            assertEquals(101L, replyData.getTargetMessageId());
+            verify(messages, never()).findById(any());
+            verify(messages, never()).countByChatId(anyLong());
         }
 
         @Test
@@ -462,18 +674,22 @@ class AgentWorkbenchGatewayTest {
             assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
                     assertThrows(AgentException.class, () -> controller.ensureSyncSession(req, http)).getCode());
             verify(sessions, never()).create(anyLong(), anyString());
+            verify(sessions, never()).createWithScope(anyLong(), anyString(), any(), any(), any(), any());
 
-            // Member creates once; repeat reuses same sessionId without creating a duplicate
+            // Member creates once through the atomic session+binding entry; repeat still reuses the same sessionId.
             when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
             when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
             var createdView = new com.nexus.chat.dto.agent.AgentSessionDtos.SessionView();
             createdView.setSessionId("as_sync_1");
             createdView.setTitle("研发群 · 待办提炼");
-            when(sessions.create(7L, "研发群 · 待办提炼")).thenReturn(createdView);
+            createdView.setScope(binding);
+            createdView.setScopeContractVersion(1);
+            when(sessions.createWithScope(7L, "研发群 · 待办提炼", null, null, null, emptySel)).thenReturn(createdView);
             var ownedEntity = new com.nexus.chat.model.agent.AgentSession();
             ownedEntity.setUserId(7L);
             ownedEntity.setSessionId("as_sync_1");
             ownedEntity.setTitle("研发群 · 待办提炼");
+            ownedEntity.initializeScopeContractV1();
             when(sessions.findOwned(7L, "as_sync_1")).thenReturn(java.util.Optional.of(ownedEntity));
             when(sessions.mustOwn(7L, "as_sync_1")).thenReturn(ownedEntity);
             when(workspace.findAttachmentBySourceKey(7L, "as_sync_1", "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
@@ -487,8 +703,13 @@ class AgentWorkbenchGatewayTest {
             var second = controller.ensureSyncSession(req, http).getBody().getData();
             assertEquals("as_sync_1", second.get("sessionId"));
             assertEquals(true, second.get("reused"));
-            verify(sessions, times(1)).create(7L, "研发群 · 待办提炼");
-            verify(sessions, times(1)).bindEntryChat(7L, "as_sync_1", null);
+            verify(sessions, times(1)).createWithScope(7L, "研发群 · 待办提炼", null, null, null, emptySel);
+            verify(sessions, never()).create(anyLong(), anyString());
+            verify(sessions, never()).bindEntryChat(anyLong(), anyString(), any()); // Binding is inside the service transaction, not a separate controller write.
+            assertEquals(binding, first.get("scope"));
+            assertEquals(binding, second.get("scope"));
+            assertEquals(1, ownedEntity.getScopeContractVersion());
+            verify(scopeService, never()).create(anyLong(), anyString(), any());
 
             // Persisted workspace lookup recovers across fresh reservation state
             when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.of("as_sync_1"));
@@ -536,6 +757,7 @@ class AgentWorkbenchGatewayTest {
 
     @Test
     void oneShotHasNonemptyInputMatchingScopeAndAlwaysRevokesWithoutMaskingFailure() {
+        when(providers.resolveForRequest(7L, null)).thenReturn(java.util.Optional.of(oneShotModelFixture()));
         var scopes=mock(com.nexus.chat.service.agent.scope.AgentScopeService.class);gateway.setScopeService(scopes);
         when(scopes.authorizeOneShotChat(eq(7L),anyString(),anyString(),eq(5L))).thenAnswer(i->{
             String session=i.getArgument(1),run=i.getArgument(2);var range=com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded();
@@ -560,6 +782,7 @@ class AgentWorkbenchGatewayTest {
 
     @Test
     void oneShotAllowsOutputStyleOnlyForChatSummaryAndTranslatesPythonErrors() {
+        when(providers.resolveForRequest(7L, null)).thenReturn(java.util.Optional.of(oneShotModelFixture()));
         var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class);
         gateway.setScopeService(scopes);
         when(scopes.authorizeOneShotChat(eq(7L), anyString(), anyString(), eq(5L))).thenAnswer(i -> {
@@ -593,6 +816,179 @@ class AgentWorkbenchGatewayTest {
         verify(scopes, times(1)).invalidate(eq(7L), anyString(), eq(true));
         verify(scopes, times(1)).revokeSession(eq(7L), anyString());
         python.verify();
+    }
+
+    @Test
+    void modeBRevisionIsOptionalForLegacyButStrictWhenPresentAndNeverGrantsScope() {
+        var summary = new com.nexus.chat.dto.agent.AgentModeBDtos.SummarizeRequest();
+        summary.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+        var todo = new com.nexus.chat.dto.agent.AgentModeBDtos.TodoExtractRequest();
+        todo.setSummaryRangeType(AgentEnums.SummaryRangeType.LAST_N_MESSAGES);
+        var reply = new com.nexus.chat.dto.agent.AgentModeBDtos.ReplySuggestRequest();
+        reply.setTargetMessageId(101L);
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            for (Object request : List.of(summary, todo, reply)) {
+                assertTrue(factory.getValidator().validate(request).isEmpty());
+                ReflectionTestUtils.setField(request, "expectedProviderRevision", PROVIDER_REVISION_A);
+                assertTrue(factory.getValidator().validate(request).isEmpty());
+                for (String invalid : List.of("bad", "g".repeat(64), PROVIDER_REVISION_A + "\n", "a".repeat(65))) {
+                    ReflectionTestUtils.setField(request, "expectedProviderRevision", invalid);
+                    assertEquals(Set.of("expectedProviderRevision"), factory.getValidator().validate(request).stream()
+                            .map(v -> v.getPropertyPath().toString()).collect(Collectors.toSet()));
+                }
+                var json = mapper.valueToTree(request);
+                for (String forbidden : List.of("scope", "scopeConfirmed", "authorizedScope", "writeConfirmed", "grantId")) {
+                    assertFalse(json.has(forbidden));
+                }
+            }
+        }
+    }
+
+    @Test
+    void oneShotRevisionMismatchMissingSnapshotAndExplicitDeletionRejectBeforeScopeOrPython() {
+        var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class);
+        gateway.setScopeService(scopes);
+        when(providers.resolveForRequest(7L, 19L, PROVIDER_REVISION_A))
+                .thenReturn(java.util.Optional.of(oneShotRevisionModelFixture(PROVIDER_REVISION_B)));
+        for (var operation : List.of(AgentEnums.OperationType.CHAT_SUMMARY, AgentEnums.OperationType.TODO_EXTRACT,
+                AgentEnums.OperationType.REPLY_SUGGEST)) {
+            var error = assertThrows(AgentException.class, () -> gateway.invokeOneShot(7L, "alice", operation,
+                    "read current chat", 5L, 19L, PROVIDER_REVISION_A, Map.of()));
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001, error.getCode());
+            assertEquals("CONFIG_CHANGED", error.getDetails().get("reason"));
+        }
+        for (var selected : List.of(java.util.Optional.<AgentProviderService.ResolvedProvider>empty(),
+                java.util.Optional.of(oneShotModelFixture()))) {
+            when(providers.resolveForRequest(7L, 19L, PROVIDER_REVISION_A)).thenReturn(selected);
+            var error = assertThrows(AgentException.class, () -> gateway.invokeOneShot(7L, "alice",
+                    AgentEnums.OperationType.CHAT_SUMMARY, "read", 5L, 19L, PROVIDER_REVISION_A, Map.of()));
+            assertEquals(AgentErrorCode.AGENT_PARAM_40001, error.getCode());
+            assertEquals("CONFIG_CHANGED", error.getDetails().get("reason"));
+        }
+        verify(providers, never()).resolveForRequest(anyLong(), any());
+        clearInvocations(providers);
+        for (String invalid : List.of("bad", PROVIDER_REVISION_A + "\n", "a".repeat(65))) {
+            var error = assertThrows(AgentException.class, () -> gateway.invokeOneShot(7L, "alice",
+                    AgentEnums.OperationType.CHAT_SUMMARY, "read", 5L, 19L, invalid, Map.of()));
+            assertEquals("CONFIG_CHANGED", error.getDetails().get("reason"));
+        }
+        var missingId = assertThrows(AgentException.class, () -> gateway.invokeOneShot(7L, "alice",
+                AgentEnums.OperationType.CHAT_SUMMARY, "read", 5L, null, PROVIDER_REVISION_A, Map.of()));
+        assertEquals("CONFIG_CHANGED", missingId.getDetails().get("reason"));
+        verifyNoInteractions(providers, scopes);
+        python.verify();
+    }
+
+    @Test
+    void oneShotReturnsActualSelectedRevisionWithoutAddingItToPythonInputOptionsOrScope() throws Exception {
+        when(providers.resolveForRequest(7L, 19L, PROVIDER_REVISION_A))
+                .thenReturn(java.util.Optional.of(oneShotRevisionModelFixture(PROVIDER_REVISION_A)));
+        var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class);
+        gateway.setScopeService(scopes);
+        when(scopes.authorizeOneShotChat(eq(7L), anyString(), anyString(), eq(5L))).thenAnswer(i -> {
+            String session = i.getArgument(1), run = i.getArgument(2);
+            var range = com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded();
+            return new com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope(1, "revision_grant", 7L, session, run,
+                    1, 1, 1, List.of(5L), List.of(), range,
+                    com.nexus.chat.service.agent.scope.AgentScopeService.key(7L, session, 1, List.of(5L), List.of(), range));
+        });
+        String response = mapper.writeValueAsString(Map.of("providerId", 999L, "providerRevision", PROVIDER_REVISION_B,
+                "result", Map.of("finishReason", "stop", "answer", "receipt")));
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertFalse(body.has("expectedProviderRevision"));
+            for (String part : List.of("input", "options", "scope")) {
+                assertFalse(body.path(part).has("expectedProviderRevision"));
+                assertFalse(body.path(part).has("providerRevision"));
+            }
+        }).andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+        python.expect(requestTo("http://python/v1/agent/runs/purge"))
+                .andRespond(withSuccess("{\"purged\":0}", MediaType.APPLICATION_JSON));
+        var receipt = gateway.invokeOneShot(7L, "alice", AgentEnums.OperationType.CHAT_SUMMARY, "read", 5L, 19L,
+                PROVIDER_REVISION_A, Map.of("summaryRangeType", "LAST_N_MESSAGES", "rangeValue", 2));
+        assertEquals(19L, receipt.get("providerId"));
+        assertEquals(PROVIDER_REVISION_A, receipt.get("providerRevision"));
+        verify(providers).resolveForRequest(7L, 19L, PROVIDER_REVISION_A);
+        verify(providers, never()).resolveForRequest(anyLong(), any());
+        verify(scopes).invalidate(eq(7L), anyString(), eq(true));
+        verify(scopes).revokeSession(eq(7L), anyString());
+        python.verify();
+    }
+
+    @Test
+    void actualProviderUsesPublicRowRevisionBeforeDecryptAndRetainsSnapshotAcrossCallback() {
+        var repository = mock(com.nexus.chat.repository.ModelCredentialRepository.class);
+        var crypto = mock(com.nexus.chat.service.CompanionCryptoService.class);
+        var modelGateway = mock(PythonModelGateway.class);
+        var endpointGuard = mock(com.nexus.chat.util.ModelEndpointGuard.class);
+        var addresses = mock(com.nexus.chat.util.CredentialAddressPolicy.class);
+        var resolver = new AgentProviderService(repository, crypto, mapper, endpointGuard, modelGateway, addresses);
+        var row = new com.nexus.chat.model.ModelCredential();
+        row.setId(19L); row.setUserId(7L); row.setProvider("openai");
+        row.setPurpose(com.nexus.chat.model.ModelCredential.PURPOSE_CHAT);
+        row.setDefaultModel("business-model"); row.setBaseUrl("http://fixture-model");
+        row.setApiKeyEncrypted("opaque-initial-fixture");
+        when(repository.findByIdAndUserId(19L, 7L)).thenReturn(java.util.Optional.of(row));
+        when(repository.findByUserIdOrderByIsDefaultDescUpdatedAtDesc(7L)).thenReturn(List.of(row));
+        when(crypto.decrypt(anyString())).thenReturn(oneShotModelFixture().apiKeyPlain());
+        String published = resolver.listForUser(7L).get(0).getRevision();
+        assertEquals(64, published.length());
+        clearInvocations(crypto);
+        row.setDefaultModel("configured-later-model"); row.setBaseUrl("http://changed-model");
+        row.setApiKeyEncrypted("opaque-changed-fixture");
+        var error = assertThrows(AgentException.class, () -> resolver.resolveForRequest(7L, 19L, published));
+        assertEquals(AgentErrorCode.AGENT_PARAM_40001, error.getCode());
+        assertEquals("CONFIG_CHANGED", error.getDetails().get("reason"));
+        verify(crypto, never()).decrypt(anyString());
+        String savedRevision = resolver.listForUser(7L).get(0).getRevision();
+        assertNotEquals(published, savedRevision);
+        clearInvocations(crypto);
+        when(crypto.decrypt("opaque-changed-fixture")).thenAnswer(i -> {
+            row.setDefaultModel("mutation-after-selection"); row.setBaseUrl("http://mutated-after-selection");
+            row.setApiKeyEncrypted("opaque-callback-fixture");
+            return oneShotModelFixture().apiKeyPlain();
+        });
+        var selected = resolver.resolveForRequest(7L, 19L, savedRevision).orElseThrow();
+        assertEquals(19L, selected.id());
+        assertEquals("configured-later-model", selected.defaultModel());
+        assertEquals("http://changed-model", selected.baseUrl());
+        assertEquals(savedRevision, selected.revision());
+        assertEquals(oneShotModelFixture().apiKeyPlain(), selected.apiKeyPlain());
+        verify(crypto).decrypt("opaque-changed-fixture");
+        verify(repository, never()).findFirstByUserIdAndPurposeAndIsDefaultTrue(anyLong(), anyString());
+        verifyNoInteractions(modelGateway, endpointGuard, addresses);
+        var legacy = oneShotModelFixture();
+        assertNull(legacy.revision());
+        assertFalse(mapper.valueToTree(legacy).has("revision"));
+        assertFalse(legacy.toString().contains(legacy.apiKeyPlain()));
+    }
+
+    @Test
+    void oneShotWithoutOwnedDefaultNeverBorrowsAnEnvironmentModel() {
+        var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class); gateway.setScopeService(scopes);
+        when(providers.resolveForRequest(7L, null)).thenReturn(java.util.Optional.empty());
+        var error = assertThrows(AgentException.class, () -> gateway.invokeOneShot(7L, "alice",
+                AgentEnums.OperationType.CHAT_SUMMARY, "read", 5L, Map.of()));
+        assertEquals(AgentErrorCode.AGENT_PARAM_40001, error.getCode());
+        assertEquals("CONFIG", error.getDetails().get("reason"));
+        verify(scopes, never()).authorizeOneShotChat(anyLong(), anyString(), anyString(), anyLong());
+        python.verify();
+    }
+
+    @Test
+    void oneShotDelegatesExactActorAndSelectedChannelAndSanitizesStructuredErrors() {
+        var scopes = mock(com.nexus.chat.service.agent.scope.AgentScopeService.class); gateway.setScopeService(scopes);
+        when(providers.resolveForRequest(7L, 19L)).thenReturn(java.util.Optional.of(oneShotModelFixture()));
+        when(providers.resolveForRequest(8L, 19L)).thenThrow(new AgentException(AgentErrorCode.AGENT_PARAM_40001, "not owned"));
+        assertThrows(AgentException.class, () -> gateway.invokeOneShot(8L, "other", AgentEnums.OperationType.CHAT_SUMMARY,
+                "read", 5L, 19L, Map.of()));
+        verify(scopes, never()).authorizeOneShotChat(eq(8L), anyString(), anyString(), anyLong());
+        var response = new org.springframework.web.client.HttpClientErrorException(HttpStatus.BAD_REQUEST, "bad",
+                "{\"code\":\"AGENT_PARAM_40001\",\"message\":\"Rejected fixture-model-key Bearer fixture-token\",\"details\":{\"reason\":\"CONFIG\",\"outputError\":\"Malformed structured output\"}}".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        AgentException error = ReflectionTestUtils.invokeMethod(gateway, "translateOneShotHttpError", response, oneShotModelFixture());
+        assertNotNull(error); assertEquals("CONFIG", error.getDetails().get("reason"));
+        assertFalse(error.getMessage().contains("fixture-model-key")); assertFalse(error.getMessage().contains("fixture-token"));
+        assertFalse(String.valueOf(error.getDetails()).contains("fixture-model-key"));
     }
 
     @Test

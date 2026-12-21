@@ -171,6 +171,15 @@ public class AgentProviderService {
     }
 
     public Optional<ResolvedProvider> resolveForRequest(Long userId, Long providerId) {
+        return resolveForRequest(userId, providerId, null);
+    }
+
+    public Optional<ResolvedProvider> resolveForRequest(Long userId, Long providerId, String expectedProviderRevision) {
+        if (expectedProviderRevision != null && (providerId == null || providerId < 1
+                || expectedProviderRevision.length() != 64 || !expectedProviderRevision.matches("^[a-fA-F0-9]{64}$"))) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Invalid chat-model configuration snapshot",
+                    Map.of("reason", "CONFIG_CHANGED"));
+        }
         Optional<ModelCredential> selected = providerId == null
                 ? repository.findFirstByUserIdAndPurposeAndIsDefaultTrue(userId, ModelCredential.PURPOSE_CHAT)
                 : Optional.of(owned(userId, providerId));
@@ -179,7 +188,7 @@ public class AgentProviderService {
             if (emptyToNull(c.getDefaultModel()) == null || (emptyToNull(c.getApiKeyEncrypted()) == null && !ModelChannels.keyOptional(c))) {
                 throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Selected channel has no configured chat model or credential");
             }
-            return toResolved(c);
+            return toResolved(c, expectedProviderRevision);
         });
     }
 
@@ -197,7 +206,12 @@ public class AgentProviderService {
      * A channel ready to be called. {@code provider} is the adapter name the Python
      * model service keys on ({@link ModelChannels#adapterName}), not the channel's id.
      */
-    public record ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel, String apiKeyPlain) {
+    public record ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel,
+                                   String apiKeyPlain, @com.fasterxml.jackson.annotation.JsonIgnore String revision) {
+        /** Older non-snapshot callers keep their six-argument construction and JSON shape. */
+        public ResolvedProvider(Long id, String provider, String displayName, String baseUrl, String defaultModel, String apiKeyPlain) {
+            this(id, provider, displayName, baseUrl, defaultModel, apiKeyPlain, null);
+        }
         @Override public String toString() { return "ResolvedProvider[id=" + id + ", provider=" + provider + "]"; }
     }
 
@@ -251,9 +265,31 @@ public class AgentProviderService {
     }
 
     private ResolvedProvider toResolved(ModelCredential m) {
-        String key = m.getApiKeyEncrypted() == null ? null : crypto.decrypt(m.getApiKeyEncrypted());
-        return new ResolvedProvider(m.getId(), ModelChannels.adapterName(m, key != null && !key.isBlank()),
-                m.getDisplayName(), m.getBaseUrl(), m.getDefaultModel(), key);
+        return toResolved(m, null);
+    }
+
+    private ResolvedProvider toResolved(ModelCredential m, String expectedProviderRevision) {
+        // Capture the selected row before decryption or any later callback. This
+        // object is only an in-memory value snapshot, never saved or logged.
+        ModelCredential snapshot = new ModelCredential();
+        snapshot.setId(m.getId());
+        snapshot.setProvider(m.getProvider());
+        snapshot.setPurpose(m.getPurpose());
+        snapshot.setVendor(m.getVendor());
+        snapshot.setApiFormat(m.getApiFormat());
+        snapshot.setDisplayName(m.getDisplayName());
+        snapshot.setBaseUrl(m.getBaseUrl());
+        snapshot.setDefaultModel(m.getDefaultModel());
+        snapshot.setApiKeyEncrypted(m.getApiKeyEncrypted());
+        String selectedRevision = revision(snapshot); // the existing public projection's only revision fact
+        if (expectedProviderRevision != null && !expectedProviderRevision.equals(selectedRevision)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "The selected chat-model configuration changed",
+                    Map.of("reason", "CONFIG_CHANGED"));
+        }
+        String encryptedKey = snapshot.getApiKeyEncrypted();
+        String key = encryptedKey == null ? null : crypto.decrypt(encryptedKey);
+        return new ResolvedProvider(snapshot.getId(), ModelChannels.adapterName(snapshot, key != null && !key.isBlank()),
+                snapshot.getDisplayName(), snapshot.getBaseUrl(), snapshot.getDefaultModel(), key, selectedRevision);
     }
 
     private static String revision(ModelCredential m) {

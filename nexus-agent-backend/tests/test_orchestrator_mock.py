@@ -54,10 +54,25 @@ class _FakeToolExecutor:
                         "required": ["chat_id"],
                     },
                 },
-            }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_message_by_id",
+                    "description": "Read an existing fixture message in the granted chat",
+                    "parameters": {"type": "object", "properties": {
+                        "message_id": {"type": "integer", "enum": [99]}},
+                        "required": ["message_id"]},
+                },
+            },
         ]
 
     async def execute(self, tool_name: str, args: dict, *, call_id=None):
+        if tool_name == "get_message_by_id":
+            if not self._scope or not self._scope.chatIds or args.get("message_id") != 99:
+                raise ValueError("Unknown or ungranted fixture message")
+            return {"actorUserId": self._scope.actorUserId, "chatId": self._scope.chatIds[0],
+                    "messageId": 99, "content": "Synthetic authorized fixture message"}, 12
         return {
             "chatId": args.get("chat_id"),
             "messages": [
@@ -124,7 +139,7 @@ async def test_todo_extract_fails_closed_without_real_model():
 async def test_invoke_route_fail_closed_for_summary_and_todo_and_keeps_empty_todos(monkeypatch):
     import json
     from app import routes
-    from app.llm import LLMChunk, ProviderConfig
+    from app.llm import LLMChunk, LLMToolCall, ProviderConfig
 
     # 1. No configured model -> HTTP 400 AGENT_PARAM_40001 (never fake 200)
     sum_req = InvokeRequest(
@@ -152,6 +167,14 @@ async def test_invoke_route_fail_closed_for_summary_and_todo_and_keeps_empty_tod
     def _install_fake(chunks):
         class _Client:
             async def complete(self, messages, tools=None, **kw):
+                if kw.get("tool_choice") == "required":
+                    name = tools[0]["function"]["name"]
+                    arguments = ({"message_id": 99} if name == "get_message_by_id"
+                                 else {"chat_id": 20001, "limit": 50})
+                    yield LLMChunk(kind="tool_call", tool_call=LLMToolCall(
+                        id="read_route_fixture", name=name, arguments=arguments))
+                    yield LLMChunk(kind="finish", finish_reason="tool_calls")
+                    return
                 for item in chunks:
                     if isinstance(item, Exception):
                         raise item
@@ -165,7 +188,7 @@ async def test_invoke_route_fail_closed_for_summary_and_todo_and_keeps_empty_tod
         actor=Actor(userId=1001, username="alice"),
         session=Session(sessionId="as_route_2", operationType="TODO_EXTRACT"),
         input=InputPayload(text="提取待办", chatId=20001),
-        options=Options(maxIterations=1),
+        options=Options(maxIterations=2),
         runId=(rid2 := next_run_id("run_route")),
         scope=make_scope(1001, session_id="as_route_2", run_id=rid2, chats=[20001]),
     )
@@ -235,7 +258,7 @@ async def test_reply_suggest_fails_closed_without_real_model():
 async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(monkeypatch):
     import json
     from app import routes
-    from app.llm import LLMChunk, ProviderConfig
+    from app.llm import LLMChunk, LLMToolCall, ProviderConfig
 
     # 1. No configured model -> HTTP 400 AGENT_PARAM_40001 (never mock draft)
     unconfigured_req = InvokeRequest(
@@ -262,6 +285,14 @@ async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(mo
     def _install_fake(chunks):
         class _Client:
             async def complete(self, messages, tools=None, **kw):
+                if kw.get("tool_choice") == "required":
+                    name = tools[0]["function"]["name"]
+                    arguments = ({"message_id": 99} if name == "get_message_by_id"
+                                 else {"chat_id": 20001, "limit": 50})
+                    yield LLMChunk(kind="tool_call", tool_call=LLMToolCall(
+                        id="read_route_fixture", name=name, arguments=arguments))
+                    yield LLMChunk(kind="finish", finish_reason="tool_calls")
+                    return
                 for item in chunks:
                     if isinstance(item, Exception):
                         raise item
@@ -276,7 +307,7 @@ async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(mo
         actor=Actor(userId=1001, username="alice"),
         session=Session(sessionId="as_reply_2", operationType="REPLY_SUGGEST"),
         input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
-        options=Options(maxIterations=1),
+        options=Options(maxIterations=2),
         runId=(rid2 := next_run_id("run_route")),
         scope=make_scope(1001, session_id="as_reply_2", run_id=rid2, chats=[20001]),
     )
@@ -293,7 +324,7 @@ async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(mo
         actor=Actor(userId=1001, username="alice"),
         session=Session(sessionId="as_reply_3", operationType="REPLY_SUGGEST"),
         input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
-        options=Options(maxIterations=1),
+        options=Options(maxIterations=2),
         runId=(rid3 := next_run_id("run_route")),
         scope=make_scope(1001, session_id="as_reply_3", run_id=rid3, chats=[20001]),
     )
@@ -308,7 +339,7 @@ async def test_invoke_route_fail_closed_for_reply_suggest_and_validates_draft(mo
         actor=Actor(userId=1001, username="alice"),
         session=Session(sessionId="as_reply_4", operationType="REPLY_SUGGEST"),
         input=InputPayload(text="生成回复", chatId=20001, targetMessageId=99),
-        options=Options(maxIterations=1),
+        options=Options(maxIterations=2),
         runId=(rid4 := next_run_id("run_route")),
         scope=make_scope(1001, session_id="as_reply_4", run_id=rid4, chats=[20001]),
     )

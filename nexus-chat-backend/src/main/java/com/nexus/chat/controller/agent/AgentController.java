@@ -120,6 +120,15 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeService.update(requireUserId(http), sessionId, update)));
     }
 
+    /** Existing owner role directory; this does not authorize reads or invoke a model. */
+    @GetMapping("/presets")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionService.PresetCatalogItem>>> listPresets(
+            HttpServletRequest httpRequest) {
+        Long userId = requireUserId(httpRequest);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
+                agentSessionService.listPresetsForUser(userId)));
+    }
+
     @PostMapping("/sessions")
     @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createSession(
@@ -129,18 +138,19 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var selection=scopeService.checkedSelection(userId,scopeResources.selectionForChat(userId,request.getBoundChatId()));
-        AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
-        agentSessionService.bindEntryChat(userId,created.getSessionId(),request.getBoundChatId());
+        AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
+                request.getPresetId(), request.getExpectedPresetVersion(), request.getBoundChatId(), selection);
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("sessionId", created.getSessionId());
         data.put("entryMode", request.getEntryMode().name());
         data.put("title", created.getTitle());
         data.put("boundChatId", request.getBoundChatId());
-        data.put("scope", scopeService.create(userId, created.getSessionId(), selection));
+        data.put("scope", created.getScope());
         data.put("createdAt", created.getCreatedAt());
         data.put("updatedAt", created.getUpdatedAt());
         data.put("ownerUserId", userId);
+        if (created.getPresetSnapshot() != null) data.put("presetSnapshot", created.getPresetSnapshot());
         return ResponseEntity.ok(AgentCommonResponse.ok(requestId, data));
     }
 
@@ -196,9 +206,10 @@ public class AgentController {
 
             // Never auto-authorize reading the source chat; initial scope stays empty until user confirms.
             var selection = scopeService.checkedSelection(userId, scopeResources.selectionForChat(userId, null));
-            AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
-            agentSessionService.bindEntryChat(userId, created.getSessionId(), null);
-            var scope = scopeService.create(userId, created.getSessionId(), selection);
+            // Service transaction commits inside the existing source-key lock, before reservation.
+            AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
+                    null, null, null, selection);
+            var scope = created.getScope();
             if (syncSessionReservations.size() >= MAX_SYNC_RESERVATIONS) {
                 syncSessionReservations.clear();
             }
@@ -224,15 +235,30 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         var sessions = agentSessionService.listForUser(userId);
-        sessions.forEach(s -> { try { s.setScope(scopeService.get(userId,s.getSessionId())); } catch(org.springframework.web.server.ResponseStatusException legacy) { s.setScope(null); } });
+        sessions.forEach(s -> s.setScope(readSessionBinding(userId, s.getSessionId(),
+                s.getPresetSnapshot(), s.getScopeContractVersion())));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), sessions));
+    }
+
+    /** Only the explicit NULL lifecycle fact plus NULL persona permits an absent historical binding. */
+    private com.nexus.chat.service.agent.scope.ScopeDtos.Binding readSessionBinding(Long actor, String session,
+            AgentSessionDtos.PresetSnapshot preset, Integer scopeContractVersion) {
+        requireScopeAuthority();
+        try { return scopeService.get(actor, session); }
+        catch (com.nexus.chat.service.agent.scope.AgentScopeService.MissingScopeBindingException missing) {
+            if (preset != null || scopeContractVersion != null) throw missing;
+            return null; // Display compatibility only; never creates a binding or authorizes a turn.
+        }
     }
 
     @GetMapping("/sessions/{sessionId}")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> getSession(@PathVariable String sessionId,HttpServletRequest http) {
         Long actor=requireUserId(http);var entity=agentSessionService.mustOwn(actor,sessionId);
         Map<String,Object> data=new LinkedHashMap<>();data.put("sessionId",sessionId);data.put("title",entity.getTitle());
-        data.put("boundChatId",entity.getBoundChatId());data.put("scope",scopeService.get(actor,sessionId));
+        data.put("boundChatId",entity.getBoundChatId());
+        var preset = agentSessionService.presetSnapshotForUser(actor, sessionId);
+        data.put("scope",readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()));
+        if (preset != null) data.put("presetSnapshot", preset);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),data));
     }
 
@@ -281,14 +307,17 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String username = getUsername(httpRequest);
         String requestId = ensureRequestId(httpRequest);
-        agentSessionService.mustOwn(userId, sessionId);
+        var ownedSession = agentSessionService.mustOwn(userId, sessionId);
         requireOwnedRetry(userId, sessionId, request);
         authorizeTurn(userId, sessionId, request);
         String traceId = "tr_" + UUID.randomUUID().toString().replace("-", "");
         checkChatMembershipIfPresent(userId, request.getChatContext() != null ? request.getChatContext().getChatId() : null);
         agentSessionService.touchAndAutoTitle(userId, sessionId, request.getInput());
 
-        Map<String, Object> raw = new LinkedHashMap<>(agentGatewayService.invokeNonStream(userId, username, traceId, sessionId, request));
+        Map<String, Object> received = agentGatewayService.invokeNonStream(userId, username, traceId, sessionId, request);
+        if (ownedSession.getPresetSnapshotJson() != null)
+            AgentGatewayService.requireValidPresetInvokeResponse(received);
+        Map<String, Object> raw = new LinkedHashMap<>(received);
         // The answer may quote chat content: confirm the grant is still live before releasing it.
         scopeService.validate(userId, sessionId, request.getRunId(), request.getAuthorizedScope());
         raw.put("scope",request.getAuthorizedScope());
@@ -509,9 +538,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.CHAT_SUMMARY,
-                "总结本会话最近 " + extra.get("rangeValue") + " 条消息", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "总结本会话最近 " + extra.get("rangeValue") + " 条消息", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Chat summary");
+        var evidence = requireOneShotEvidence(userId, chatId, null, AgentEnums.OperationType.CHAT_SUMMARY, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
         if (!(result.get("answer") instanceof String summary) || summary.isBlank()) {
             throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Chat summary returned empty content",
                     Map.of("finishReason", "invalid_output"));
@@ -519,8 +550,11 @@ public class AgentController {
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("summary", summary);
+        data.put("providerId", raw.get("providerId"));
+        data.put("providerRevision", raw.get("providerRevision"));
         data.put("participants", chatMemberRepository.findByChatId(chatId).stream().map(cm -> "u_" + cm.getUserId()).toList());
-        data.put("messageCount", messageRepository.countByChatId(chatId));
+        data.put("messageCount", (long) ((List<?>) evidence.get("messageIds")).size());
+        data.put("readEvidence", evidence);
         data.put("toolCalls", result.get("toolCalls"));
         data.put("usage", result.get("usage"));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
@@ -545,9 +579,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.TODO_EXTRACT,
-                "从最近的会话消息中提炼待办事项", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "从最近的会话消息中提炼待办事项", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Todo extraction");
+        var evidence = requireOneShotEvidence(userId, chatId, null, AgentEnums.OperationType.TODO_EXTRACT, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
         Object todos = result.get("todos");
         if (!(todos instanceof List<?>)) {
             String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
@@ -560,6 +596,10 @@ public class AgentController {
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("todos", todos);
+        data.put("providerId", raw.get("providerId"));
+        data.put("providerRevision", raw.get("providerRevision"));
+        data.put("messageCount", (long) ((List<?>) evidence.get("messageIds")).size());
+        data.put("readEvidence", evidence);
         data.put("rawAnswer", result.getOrDefault("answer", ""));
         data.put("toolCalls", result.get("toolCalls"));
         data.put("usage", result.get("usage"));
@@ -590,9 +630,11 @@ public class AgentController {
 
         Map<String, Object> raw = agentGatewayService.invokeOneShot(
                 userId, username, AgentEnums.OperationType.REPLY_SUGGEST,
-                "请先调用 get_message_by_id 读取 messageId=" + request.getTargetMessageId() + " 的授权正文，再据此生成回复建议；无法读取则不要编造回复", chatId, extra);
-        Map<String, Object> result = (Map<String, Object>) raw.getOrDefault("result", Map.of());
+                "请先调用 get_message_by_id 读取 messageId=" + request.getTargetMessageId() + " 的授权正文，再据此生成回复建议；无法读取则不要编造回复", chatId, request.getProviderId(), request.getExpectedProviderRevision(), extra);
+        Map<String, Object> result = oneShotResult(raw);
         requireOneShotSuccess(result, "Reply suggestion");
+        var evidence = requireOneShotEvidence(userId, chatId, request.getTargetMessageId(), AgentEnums.OperationType.REPLY_SUGGEST, raw, result);
+        checkChatMembershipIfPresent(userId, chatId);
 
         String outputError = result.get("outputError") instanceof String s && !s.isBlank() ? s : null;
         Object rawDraft = result.get("draft");
@@ -618,6 +660,10 @@ public class AgentController {
         }
 
         AgentModeBDtos.ReplySuggestData data = new AgentModeBDtos.ReplySuggestData();
+        data.setProviderId(raw.get("providerId") instanceof Number n ? n.longValue() : null);
+        data.setProviderRevision(raw.get("providerRevision") instanceof String revision ? revision : null);
+        data.setTargetMessageId(request.getTargetMessageId());
+        data.setReadEvidence(evidence);
         data.setDraft(draft.trim());
         data.setAlternatives(alternatives);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), data));
@@ -676,9 +722,66 @@ public class AgentController {
         if(failure != null) throw failure;
     }
 
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> oneShotResult(Map<String, Object> raw) {
+        if (raw == null || !(raw.get("result") instanceof Map<?, ?> result)) throw invalidOneShotEvidence();
+        return (Map<String, Object>) result;
+    }
+
+    /** Read counts come only from the typed Python evidence for this Java-issued
+     * one-shot scope. A full-chat count, missing metadata or a failed tool is not
+     * evidence, and an empty successful read is distinct from unknown. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> requireOneShotEvidence(Long actor, Long chatId, Long target,
+            AgentEnums.OperationType operation, Map<String, Object> raw, Map<String, Object> result) {
+        Object evidenceValue = result.get("readEvidence");
+        var scope = raw.get("scope") instanceof com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope s ? s : null;
+        if (!(evidenceValue instanceof Map<?, ?> evidence) || scope == null
+                || !Objects.equals(evidenceId(evidence.get("actorUserId")), actor)
+                || !Objects.equals(evidenceId(evidence.get("chatId")), chatId)
+                || !operation.name().equals(evidence.get("operationType"))
+                || !Objects.equals(scope.actorUserId(), actor) || !scope.chatIds().contains(chatId)
+                || !scope.sessionId().equals(evidence.get("sessionId"))
+                || !scope.runId().equals(evidence.get("runId"))
+                || !scope.scopeKey().equals(evidence.get("scopeKey"))
+                || !Objects.equals(evidenceId(evidence.get("sessionGeneration")), scope.sessionGeneration())
+                || (target == null ? evidence.get("targetMessageId") != null : !Objects.equals(evidenceId(evidence.get("targetMessageId")), target))
+                || !(evidence.get("messageIds") instanceof List<?> ids)
+                || !(evidence.get("successfulCallIds") instanceof List<?> calls) || calls.isEmpty()
+                || !(result.get("toolCalls") instanceof List<?> summaries)) {
+            throw invalidOneShotEvidence();
+        }
+        Set<Long> uniqueIds = new LinkedHashSet<>();
+        for (Object id : ids) {
+            Long messageId = evidenceId(id);
+            if (messageId == null || !uniqueIds.add(messageId)) throw invalidOneShotEvidence();
+        }
+        if (uniqueIds.size() > 200 || (target != null && !uniqueIds.equals(Set.of(target)))) throw invalidOneShotEvidence();
+        String expected = target == null ? "get_recent_messages" : "get_message_by_id";
+        Set<String> uniqueCalls = new LinkedHashSet<>();
+        for (Object call : calls) {
+            if (!(call instanceof String callId) || !callId.matches("[A-Za-z0-9_.:-]{1,128}") || !uniqueCalls.add(callId)
+                    || summaries.stream().noneMatch(item -> item instanceof Map<?, ?> summary
+                        && callId.equals(summary.get("callId")) && expected.equals(summary.get("toolName"))
+                        && "SUCCESS".equals(summary.get("status")))) throw invalidOneShotEvidence();
+        }
+        return (Map<String, Object>) evidence;
+    }
+
+    private Long evidenceId(Object value) {
+        if (!(value instanceof Integer) && !(value instanceof Long)) return null;
+        long id = ((Number) value).longValue();
+        return id > 0 ? id : null;
+    }
+
+    private AgentException invalidOneShotEvidence() {
+        return new AgentException(AgentErrorCode.AGENT_MODEL_50202, "The requested chat or target was not successfully read",
+                Map.of("finishReason", "invalid_output", "reason", "SOURCE_READ_REQUIRED"));
+    }
+
     private void requireOneShotSuccess(Map<String, Object> result, String operationLabel) {
         Object finishReason = result.get("finishReason");
-        if (finishReason == null || "stop".equals(finishReason)) {
+        if ("stop".equals(finishReason)) {
             return;
         }
         String finish = String.valueOf(finishReason);

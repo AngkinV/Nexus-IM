@@ -278,11 +278,11 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
       scopeConfirmed: false, bindingVersion: 1, sessionGeneration: 1,
       scopeResources: { contacts: [], groups: [] }, scopeError: '', scopeLoading: false,
       async loadScope(sid) { calls.push(['loadScope', sid]) },
-      // The store's own rules, with its real validation: an edit ends the confirmation, a save spends it.
+      // 2026-12-18 user contract: edits withdraw consent; an unchanged save preserves it.
       setScope(value) { calls.push(['setScope', value]); this.scopeSelection = normalizeScope(value); this.scopeConfirmed = false },
       confirmScope() { calls.push(['confirm']); this.scopeSelection = normalizeScope(this.scopeSelection); this.scopeConfirmed = true },
       takeScope() { return { scopeSelection: this.scopeSelection, scopeConfirmed: true, expectedBindingVersion: 1 } },
-      invalidateScope() {}, async saveScope(sid) { calls.push(['saveScope', sid]); this.scopeConfirmed = false },
+      invalidateScope() {}, async saveScope(sid) { calls.push(['saveScope', sid]) },
       async saveScopeSelection(sid, value) { calls.push(['saveScopeSelection', sid, value]); this.scopeSelection = normalizeScope(value); this.scopeConfirmed = false },
       handoffNotice: null,
       setHandoffNotice(notice) { calls.push(['handoffNotice', notice]); this.handoffNotice = notice },
@@ -730,7 +730,7 @@ test('a group the chat list does not contain reports why inside the panel instea
   assert.deepEqual(s.alerts().filter(a => /not available yet/i.test(a)).length, 1, 'reported in the panel, where the entry is')
 })
 
-test('chosen chats wait for a confirmation per request: send is held, the hint opens the panel, confirming is explicit', async () => {
+test('chosen chats require confirmation only for a changed scope; send stays held until explicit consent', async () => {
   const v = await mount(), s = scope(v)
   await v.type('Summarize today'); assert.doesNotMatch(v.text(), /Confirm the chat reading scope first/, 'an empty scope needs no confirmation')
   stores.agentWorkspace.scopeResources = people
@@ -742,28 +742,55 @@ test('chosen chats wait for a confirmation per request: send is held, the hint o
   await v.click(/open chat reading scope/i)
   assert.ok(s.panel(), 'the hint opens the panel')
   assert.match(s.text(), /Scope not confirmed yet/)
-  await s.press(/confirm for the next request/i)
+  await s.press(/confirm reading scope/i)
   assert.deepEqual(scopeCalls(v), ['confirm'])
   assert.ok(s.panel(), 'the panel stays open after confirming')
-  assert.match(s.text(), /Confirmed once\. After a request is sent or the default scope is saved, confirm again/)
-  assert.equal(s.labelled(/confirm for the next request/i).props.disabled, true, 'nothing to confirm twice')
+  assert.match(s.text(), /This scope is confirmed\. Keep chatting without confirming every message/)
+  assert.equal(s.labelled(/confirm reading scope/i).props.disabled, true, 'nothing to confirm twice')
   assert.equal(v.button(/^send$/i).props.disabled, false); assert.doesNotMatch(v.text(), /Confirm the chat reading scope first/)
 
   // Any edit ends it again, including one made after confirming.
   s.boxes()[0].props.onChange({}); await v.paint()
   assert.equal(stores.agentWorkspace.scopeConfirmed, false); assert.equal(v.button(/^send$/i).props.disabled, true)
-  await s.press(/confirm for the next request/i); await v.enter()
+  await s.press(/confirm reading scope/i); await v.enter()
   assert.equal(v.calls.filter(c => c[0] === 'send').length, 1)
 })
 
-test('saving the default is its own action: it needs a confirmed scope and a loaded binding, and it spends the confirmation', async () => {
+test('same confirmed scope accepts two messages, while a different scope is held until confirmed', async () => {
+  const v = await mount()
+  stores.agentWorkspace.scopeResources = people
+  stores.agentWorkspace.setScope(chosen([{ type: 'group', id: 77 }]))
+  stores.agentWorkspace.confirmScope()
+  await v.type('A one'); await v.enter()
+  await v.type('A two'); await v.enter()
+  assert.equal(v.calls.filter(c => c[0] === 'send').length, 2)
+  assert.equal(stores.agentWorkspace.scopeConfirmed, true)
+  stores.agentWorkspace.setScope(chosen([{ type: 'contact', id: 7 }]))
+  await v.type('B pending'); await v.enter()
+  assert.equal(v.calls.filter(c => c[0] === 'send').length, 2)
+  stores.agentWorkspace.confirmScope(); await v.enter()
+  await v.type('B two'); await v.enter()
+  assert.equal(v.calls.filter(c => c[0] === 'send').length, 4)
+})
+test('another scope failure and unrelated SESSION text never label the selected scope as a failed request', async () => {
+  const old = { ...message, status: 'interrupted', scopeSelection: chosen([{ type: 'group', id: 88 }]),
+    error: { code: 'AGENT_MODEL_50202', message: 'Old scope failed' } }
+  const v = await mount([old]), s = scope(v)
+  stores.agentWorkspace.setScope(chosen([{ type: 'group', id: 77 }]))
+  stores.agent.lastError = { code: 'SESSION', message: 'Unrelated list load failed' }
+  await v.paint()
+  assert.match(v.textOf(s.header()), /Selected 1 · confirm scope/)
+  assert.doesNotMatch(v.text(), /Last request failed; 1 remain selected/)
+})
+
+test('saving the default requires confirmed scope and a loaded binding, and preserves unchanged consent', async () => {
   const v = await mount(), s = scope(v), save = () => s.labelled(/save default scope|saving/i)
   stores.agentWorkspace.scopeResources = people
   stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }])
   await s.open()
-  assert.match(s.text(), /Saved to this session\. Saving uses up this confirmation; the next request must be confirmed again/)
+  assert.match(s.text(), /Saving an unchanged confirmed scope does not consume its confirmation/)
   assert.equal(save().props.disabled, true, 'not before the scope is confirmed')
-  await s.press(/confirm for the next request/i); assert.equal(save().props.disabled, false)
+  await s.press(/confirm reading scope/i); assert.equal(save().props.disabled, false)
   stores.agentWorkspace.bindingVersion = null; await v.paint()
   assert.equal(save().props.disabled, true); assert.match(s.text(), /binding needs to be reloaded/i)
   stores.agentWorkspace.bindingVersion = 1; stores.agent.sessionId = null; await v.paint(); await s.open()
@@ -773,17 +800,17 @@ test('saving the default is its own action: it needs a confirmed scope and a loa
 
   await s.press(/save default scope/i)
   assert.deepEqual(v.calls.filter(c => c[0] === 'saveScope'), [['saveScope', 'session-one']])
-  assert.equal(stores.agentWorkspace.scopeConfirmed, false, 'saving does not confirm again by itself')
-  assert.match(s.text(), /Default scope saved\. Confirm again before sending/)
-  assert.equal(s.labelled(/confirm for the next request/i).props.disabled, false); assert.equal(save().props.disabled, true)
+  assert.equal(stores.agentWorkspace.scopeConfirmed, true, 'saving preserves the same existing consent; it does not grant a different scope')
+  assert.match(s.text(), /Default scope saved\. The unchanged reading scope remains confirmed/)
+  assert.equal(s.labelled(/confirm reading scope/i).props.disabled, true); assert.equal(save().props.disabled, false)
   s.boxes()[0].props.onChange({}); await v.paint()
   assert.doesNotMatch(s.text(), /Default scope saved/, 'an edited selection is no longer the saved one')
 
-  // A refused save keeps the selection, reports once beside its button and does not hand the confirmation back.
-  await s.press(/confirm for the next request/i)
+  // Real authority refusal withdraws consent, keeps the selection, and reports once beside its button.
+  await s.press(/confirm reading scope/i)
   stores.agentWorkspace.saveScope = async function () { this.scopeConfirmed = false; this.bindingVersion = null; this.scopeError = 'Binding changed'; throw new Error('Binding changed') }
   await s.press(/save default scope/i)
-  assert.deepEqual(s.alerts(), ['The default scope was not saved, and this confirmation has been used up. Binding changed'])
+  assert.deepEqual(s.alerts(), ['The default scope was not saved. Authorization failures require confirmation again. Binding changed'])
   assert.equal(stores.agentWorkspace.scopeConfirmed, false); assert.equal(save().props.disabled, true)
   assert.match(s.text(), /binding needs to be reloaded/i)
   assert.equal(stores.agentWorkspace.scopeSelection.targets.length, 2, 'the selection is kept')
@@ -796,7 +823,7 @@ test('while loading, saving or running the scope cannot be changed, but can stil
   stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }], { fromInclusive: '2026-11-24T16:00:00.000Z', toExclusive: null, timeZone: 'Asia/Shanghai' })
   await s.open()
   const editing = () => [...s.boxes(), ...s.walls(), s.zone(), ...['day', 'week', 'all', 'custom'].map((_, i) => s.all('button').filter(n => /scope-chip/.test(n.props.class))[i]),
-    s.labelled(/\bReload$/), s.labelled(/clear selection/i), s.labelled(/confirm for the next request/i), s.labelled(/save default scope|saving/i)]
+    s.labelled(/\bReload$/), s.labelled(/clear selection/i), s.labelled(/confirm reading scope/i), s.labelled(/save default scope|saving/i)]
   assert.equal(s.walls().length, 2, 'a stored range opens the custom editors')
   assert.deepEqual(editing().slice(0, -1).map(n => !!n.props.disabled), editing().slice(0, -1).map(() => false), 'everything is editable when idle')
   const frozen = async why => {
@@ -822,7 +849,7 @@ test('while loading, saving or running the scope cannot be changed, but can stil
   // Sending is a run too: from the click until the stream is over.
   const sent = Promise.withResolvers()
   stores.agent.sendMessage = () => sent.promise
-  await s.press(/confirm for the next request/i); await v.type('Go'); await v.enter()
+  await s.press(/confirm reading scope/i); await v.type('Go'); await v.enter()
   await frozen('a request being submitted'); assert.match(v.textOf(s.trigger()), /Running/)
   sent.resolve(); await v.paint()
 })
@@ -922,7 +949,7 @@ test('a load is loading from the click: creating the session is part of it, and 
   assert.deepEqual(requests(), [['ensure']]); assert.equal(stores.agentWorkspace.scopeLoading, false)
   assert.match(v.textOf(s.trigger()), /Loading/); assert.match(s.text(), /Loading scope and available chats…/)
   assert.equal(load().props.disabled, true, 'a second press cannot start a second session')
-  assert.equal(s.boxes()[0].props.disabled, true); assert.equal(s.labelled(/confirm for the next request/i).props.disabled, true)
+  assert.equal(s.boxes()[0].props.disabled, true); assert.equal(s.labelled(/confirm reading scope/i).props.disabled, true)
   assert.doesNotMatch(s.text(), /binding needs to be reloaded/i, 'not while it is being loaded')
 
   // The session coming into being is the same conversation: the load it belongs to goes on.
@@ -959,7 +986,7 @@ test('an answer that arrives after the session or the account changed is not rep
   // session with the same saved scope would, so only the isolation keeps "saved" out.
   let answer = Promise.withResolvers()
   stores.agentWorkspace.saveScope = function () { this.scopeConfirmed = false; return answer.promise }
-  await s.press(/confirm for the next request/i)
+  await s.press(/confirm reading scope/i)
   let pending = save().props.onClick({}); await v.paint()
   assert.match(v.textOf(save()), /Saving/)
   stores.agent.sessionId = 'session-two'; await idle('after switching session')
@@ -967,7 +994,7 @@ test('an answer that arrives after the session or the account changed is not rep
 
   // A save refused for the session that was left.
   answer = Promise.withResolvers()
-  await s.press(/confirm for the next request/i)
+  await s.press(/confirm reading scope/i)
   pending = save().props.onClick({}); await v.paint()
   stores.agent.sessionId = 'session-three'; await v.paint()
   answer.reject(new Error('Binding changed')); await pending; await idle('a late refused save')
@@ -999,14 +1026,14 @@ test('"this week" never ends after the click: the first instant is refused with 
   const v = await mount(), s = scope(v), range = () => ({ ...stores.agentWorkspace.scopeSelection.timeRange })
   const pressed = () => s.all('button').filter(n => /scope-chip/.test(n.props.class) && n.props['aria-pressed']).map(n => v.textOf(n).trim())
   stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }])
-  await s.open(); await s.press(/confirm for the next request/i); v.calls.length = 0
+  await s.open(); await s.press(/confirm reading scope/i); v.calls.length = 0
 
   // Monday 00:00:00.000 exactly: the week holds nothing yet.
   await s.press(/this week/i)
   assert.deepEqual(s.alerts(), ['This week has only just begun, so there is nothing to read yet. Press it again in a moment, or choose another range.'])
   assert.deepEqual(range(), { fromInclusive: null, toExclusive: null, timeZone: 'UTC' }, 'nothing is stored, least of all a window into the future')
   assert.deepEqual(scopeCalls(v), []); assert.deepEqual(pressed(), ['All time'], 'the preset that is stored stays the one shown')
-  assert.equal(stores.agentWorkspace.scopeConfirmed, false); assert.equal(s.labelled(/confirm for the next request/i).props.disabled, true)
+  assert.equal(stores.agentWorkspace.scopeConfirmed, false); assert.equal(s.labelled(/confirm reading scope/i).props.disabled, true)
 
   // 400 ms later the week holds those 400 ms, and no more.
   mock.timers.setTime(Date.parse('2026-11-30T00:00:00.400Z'))
@@ -1015,7 +1042,7 @@ test('"this week" never ends after the click: the first instant is refused with 
   assert.deepEqual(range(), { fromInclusive: '2026-11-30T00:00:00.000Z', toExclusive: '2026-11-30T00:00:00.400Z', timeZone: 'UTC' })
   assert.ok(Date.parse(range().toExclusive) <= Date.now(), 'the end is not after the click')
   assert.deepEqual(pressed(), ['This week']); assert.match(s.text(), /End \(exclusive\)\s+2026-11-30 00:00:00\.400/, 'shown to the millisecond it is stored with')
-  assert.equal(s.labelled(/confirm for the next request/i).props.disabled, false)
+  assert.equal(s.labelled(/confirm reading scope/i).props.disabled, false)
 
   // Taken again in a zone where that click is the first instant of the week: refused there too.
   mock.timers.setTime(Date.parse('2026-11-29T16:00:00.000Z')); await s.press(/all time/i); await s.zoneText('Asia/Shanghai', false)
@@ -1054,7 +1081,7 @@ test('presets become fixed UTC boundaries taken at the click; custom entries are
   assert.deepEqual(pressed(), ['This week'])
 
   // "Custom" opens the editors on the range as it stands. It is not an edit.
-  await s.press(/confirm for the next request/i); v.calls.length = 0
+  await s.press(/confirm reading scope/i); v.calls.length = 0
   await s.press(/^custom$/i)
   assert.deepEqual(scopeCalls(v), []); assert.equal(stores.agentWorkspace.scopeConfirmed, true); assert.deepEqual(pressed(), ['Custom'])
   assert.deepEqual(s.walls().map(n => n.props.value), ['2026-11-23T00:00:00', '2026-11-25T08:15:30'])
@@ -1078,9 +1105,9 @@ test('a time the zone cannot place is refused in its own field: nothing stored c
   const stored = { fromInclusive: '2026-03-01T05:00:00.000Z', toExclusive: '2026-12-01T05:00:00.000Z', timeZone: 'America/New_York' }
   stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }], stored)
   await s.open()
-  const confirm = () => s.labelled(/confirm for the next request/i)
+  const confirm = () => s.labelled(/confirm reading scope/i)
   const refused = async (side, value, message, more) => {
-    await s.press(/confirm for the next request/i); v.calls.length = 0
+    await s.press(/confirm reading scope/i); v.calls.length = 0
     await s.wall(side, value, more)
     assert.equal(s.alerts().length, 1); assert.match(s.alerts()[0], message)
     assert.deepEqual(range(), stored, 'the stored range is untouched'); assert.deepEqual(scopeCalls(v), [])
@@ -1095,13 +1122,13 @@ test('a time the zone cannot place is refused in its own field: nothing stored c
   await refused('from', '2026-03-08T02:30:00', /does not exist in the selected zone/)        // skipped at spring-forward
   await refused('to', '2026-11-01T01:30:00', /occurs twice in the selected zone/)             // repeated at fall-back
   await refused('from', '', /complete date and time/, { validity: { badInput: true } })      // half-typed
-  await s.press(/confirm for the next request/i); await s.wall('from', '2026-12-01T00:00:00')
+  await s.press(/confirm reading scope/i); await s.wall('from', '2026-12-01T00:00:00')
   assert.match(s.alerts()[0], /start must be earlier than the end/i, 'an empty window holds nothing'); assert.deepEqual(range(), stored)
   await s.wall('from', '2026-03-08T03:00:00')
   assert.deepEqual(s.alerts(), []); assert.equal(range().fromInclusive, '2026-03-08T07:00:00.000Z', 'the first second after the gap is accepted')
 
   // The zone: text still being typed is not an error yet, but it is not the stored zone either.
-  await s.press(/confirm for the next request/i)
+  await s.press(/confirm reading scope/i)
   await s.zoneText('Asia/Sh', false)
   assert.deepEqual(s.alerts(), []); assert.equal(stores.agentWorkspace.scopeConfirmed, false); assert.equal(confirm().props.disabled, true)
   assert.equal(range().timeZone, 'America/New_York')
@@ -1246,4 +1273,72 @@ test('keyboard submission cannot bypass a failed model-state guard or discard th
   assert.equal(v.nodes('textarea')[0].props.value, 'Draft stays local')
   assert.deepEqual(v.calls.filter(call => call[0] === 'send'), [])
   assert.match(v.text(), /Could not load/i)
+})
+
+test('transport failure renders actual diagnostic without model settings button, and clears on server done', async () => {
+  const interrupted = {
+    ...message, status: 'interrupted', error: null, finishReason: null,
+    transportError: { code: 'AGENT_AUTHZ_40301', message: 'Scope denied by server', status: 403 },
+    trace: [{ kind: 'error', scope: 'transport', transport: true, code: 'AGENT_AUTHZ_40301', message: 'Scope denied by server', status: 403 }]
+  }
+  const v = await mount([interrupted])
+  assert.match(v.text(), /Connection interrupted · Scope denied by server/)
+  assert.match(v.text(), /AGENT_AUTHZ_40301 · HTTP 403/)
+  assert.throws(() => v.button(/open model settings/i), 'transport error never pretends to be a model settings error')
+
+  // Even when only persisted trace carries the transport error (no top-level transportError), UI still reads it safely.
+  const traceOnly = {
+    ...message, status: 'interrupted', error: null, finishReason: null, transportError: null,
+    trace: [{ kind: 'meta', runId: 'run-two' }, { kind: 'error', scope: 'transport', transport: true, code: 'HTTP_409', message: 'Binding version conflict', status: 409 }]
+  }
+  const v2 = await mount([traceOnly])
+  assert.match(v2.text(), /Connection interrupted · Binding version conflict/)
+  assert.match(v2.text(), /HTTP 409/)
+
+  // A subsequent real server done never leaves stale transport error visible.
+  const recovered = {
+    ...message, status: 'done', error: null, finishReason: 'stop', transportError: null,
+    trace: [
+      { kind: 'meta', runId: 'run-two', attemptId: 'a1' },
+      { kind: 'error', scope: 'transport', transport: true, code: 'STREAM_INCOMPLETE', message: 'Old disconnect' },
+      { kind: 'meta', runId: 'run-two', attemptId: 'a2', resumed: true },
+      { kind: 'done', finishReason: 'stop' }
+    ]
+  }
+  const v3 = await mount([recovered])
+  assert.doesNotMatch(v3.text(), /Old disconnect/)
+  assert.doesNotMatch(v3.text(), /Connection interrupted/)
+})
+
+test('header and composer distinguish current-scope consent from a matching real request failure', async () => {
+  const failed = {
+    ...message, status: 'interrupted', error: null, finishReason: null,
+    scopeSelection: chosen([{ type: 'group', id: 77 }]),
+    transportError: { code: 'HTTP_409', message: 'Binding version conflict', status: 409 },
+    trace: [{ kind: 'error', scope: 'transport', transport: true, code: 'HTTP_409', message: 'Binding version conflict', status: 409 }]
+  }
+  const v = await mount([failed]), s = scope(v)
+  stores.agentWorkspace.scopeResources = people
+  stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }])
+  stores.agentWorkspace.scopeConfirmed = false
+  await v.paint()
+  assert.match(v.textOf(s.header()), /Selected 1 · scope unconfirmed/)
+  assert.match(v.text(), /Last request failed; 1 remain selected\. This reading scope still needs confirmation\./)
+  assert.match(v.text(), /Confirm the chat reading scope first\./)
+  assert.equal(v.button(/^send$/i).props.disabled, true)
+
+  // Confirming this current scope removes the banner without auto-sending.
+  stores.agentWorkspace.confirmScope(); await v.paint()
+  assert.match(v.textOf(s.header()), /Selected 1 · confirmed/)
+  assert.doesNotMatch(v.text(), /Last request failed; 1 remain selected/)
+
+  // A different old failure or unrelated SESSION error never marks the current scope as a failed request.
+  const succeeded = { ...message, status: 'done', error: null, transportError: null, finishReason: 'stop', trace: [{ kind: 'done', finishReason: 'stop' }] }
+  const okView = await mount([succeeded]), okScope = scope(okView)
+  stores.agentWorkspace.scopeSelection = chosen([{ type: 'group', id: 77 }])
+  stores.agentWorkspace.scopeConfirmed = false
+  await okView.paint()
+  assert.match(okView.textOf(okScope.header()), /Selected 1 · confirm scope/)
+  assert.match(okView.text(), /1 selected; confirm this reading scope\./)
+  assert.doesNotMatch(okView.text(), /Last request failed/)
 })

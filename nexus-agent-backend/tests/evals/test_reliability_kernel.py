@@ -11,6 +11,7 @@ calls that ran again on resume.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -154,11 +155,15 @@ async def test_a_turn_without_a_model_reports_zero_calls(monkeypatch):
 
 
 @pytest.mark.parametrize("ending, reason", [("length", "length"), ("content_filter", "content_filter")])
-async def test_cut_off_synthesis_is_not_a_success_and_is_not_remembered(monkeypatch, ending, reason):
-    rig = install(collab_case([
+async def test_cut_off_synthesis_without_continuation_budget_is_not_success_or_memory(monkeypatch, ending, reason):
+    # 2026-12-18: length may now continue. This negative fixture explicitly
+    # exhausts its four-call budget; it must still keep a truthful partial result.
+    case = collab_case([
         analyst("a"), analyst("b"), analyst("c"),
         [{"text": "被截断的汇总"}, {"finish": ending}],
-    ]), monkeypatch)
+    ])
+    case["options"]["maxIterations"] = 4
+    rig = install(case, monkeypatch)
     events = await rig.run()
     assert final(events)["finishReason"] == reason
     assert final(events)["answer"] == "被截断的汇总"  # what was shown stays visible
@@ -1032,11 +1037,18 @@ async def test_analysts_that_answered_under_one_authorization_answer_again_under
     turns = [analyst("a"), analyst("b"), analyst("c"), [{"finish": "timeout"}],
              analyst("a2"), analyst("b2"), analyst("c2"), [{"text": "合并"}, {"finish": "stop"}]]
     limits_type = orchestrator.BudgetLimits
-    monkeypatch.setattr(orchestrator, "BudgetLimits", lambda: limits_type(max_model_calls=8))
     # install() supplies the fixture's ordinary six-call default; override it afterwards.
     # Two complete four-call passes must fit the same durable, cumulative budget.
     rig = install(chat_case(turns, options={"collaborationEnabled": True, "maxIterations": 8}), monkeypatch)
+    monkeypatch.setattr(orchestrator, "BudgetLimits", lambda: limits_type(max_model_calls=8))
     monkeypatch.setattr(get_settings(), "max_iterations", 8)
+    # The durable call policy now comes from the trusted model-budget projection,
+    # not the old metered-client fallback. Configure eight calls at that real seam.
+    projection = orchestrator._model_budget_projection
+    async def eight_call_projection(*args, **kwargs):
+        resolved = await projection(*args, **kwargs)
+        return dataclasses.replace(resolved, limits=dataclasses.replace(resolved.limits, max_model_calls=8))
+    monkeypatch.setattr(orchestrator, "_model_budget_projection", eight_call_projection)
     scope = {"key": "scope-1"}
     monkeypatch.setattr(orchestrator, "authorization_binding", lambda request: scope["key"])
     failed = await rig.run()

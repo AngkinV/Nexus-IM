@@ -59,10 +59,22 @@ class Settings(BaseSettings):
     memory_write_confidence_threshold: float = 0.75
     enable_long_term_memory: bool = True
 
-    # ----- Context budget -----
-    context_max_tokens: int = 12_000
+    # ----- Business-model budget -----
+    # None means automatic, not an undocumented 1024-token output cap. Explicit
+    # configured limits still constrain the model directory's real capacity.
+    context_max_tokens: int | None = Field(default=None, ge=2)
     context_recent_turns_keep: int = 6
-    max_output_tokens: int = 1024
+    max_output_tokens: int | None = Field(default=None, ge=1)
+    # Finite, explicitly reported policy when a provider exposes no capacity.
+    model_fallback_context_tokens: int = Field(default=32_768, ge=2)
+    model_fallback_output_tokens: int = Field(default=8_192, ge=1)
+    # Keys are compact JSON [actorUserId, provider, baseUrl, model]. Values are
+    # server-owned directory projections, not model-supplied tool arguments.
+    model_capabilities: dict[str, dict[str, int | None]] = Field(default_factory=dict)
+    # Reuse the existing authenticated model catalog only when enabled. Tests
+    # and deployments without catalog support do not gain an implicit fetch.
+    model_capability_lookup_enabled: bool = False
+    max_length_continuations: int = Field(default=3, ge=0, le=8)
 
     # ----- Behavior switches -----
     # When false, the orchestrator returns deterministic mock answers (no API key needed).

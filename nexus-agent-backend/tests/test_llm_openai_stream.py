@@ -127,6 +127,46 @@ async def _collect(client, timeout_sec=5):
     return [c async for c in client.complete([], tools=None, timeout_sec=timeout_sec)]
 
 
+# 2026-12-18 source-only contract cases: the original finish gate was already
+# correct. Protect it without pretending these unexecuted cases are live PASS.
+@pytest.mark.parametrize('args', ['{"x":1}', '{"x":', ''])
+async def test_true_length_never_projects_accumulated_or_half_tool_calls(patch_openai, args):
+    holder = patch_openai([_text_chunk('partial'),
+        _tool_delta_chunk(id='call_1', name='lookup', args=args, finish='length'), _usage_chunk(11, 7)])
+    chunks = await _collect(OpenAILikeClient(_cfg()))
+    assert not any(c.kind == 'tool_call' for c in chunks)
+    assert not any(c.kind == 'error' for c in chunks)  # do not parse truncated JSON
+    assert chunks[-1].finish_reason == 'length'
+    assert next(c.usage for c in chunks if c.kind == 'usage').output_tokens == 7
+    assert holder['stream'].closed and holder['client_closed']
+
+
+@pytest.mark.parametrize('finish', ['stop', 'tool_calls', 'function_call'])
+async def test_complete_finished_calls_remain_available(patch_openai, finish):
+    patch_openai([_tool_delta_chunk(id='call_1', name='lookup', args='{}', finish=finish)])
+    chunks = await _collect(OpenAILikeClient(_cfg()))
+    assert [(c.tool_call.name, c.tool_call.arguments) for c in chunks if c.kind == 'tool_call'] == [('lookup', {})]
+    assert chunks[-1].finish_reason == 'tool_calls'
+
+
+@pytest.mark.parametrize('finish', ['content_filter', 'provider_abort'])
+async def test_non_success_finish_keeps_diagnostic_and_no_tools(patch_openai, finish):
+    patch_openai([_tool_delta_chunk(name='lookup', args='{}', finish=finish)])
+    chunks = await _collect(OpenAILikeClient(_cfg()))
+    assert not any(c.kind == 'tool_call' for c in chunks)
+    assert chunks[-1].finish_reason == finish
+
+
+@pytest.mark.parametrize('name', [None, '', '   '])
+async def test_finished_call_without_complete_name_is_protocol_error_not_a_tool(patch_openai, name):
+    holder = patch_openai([_tool_delta_chunk(id='call_1', name=name, args='{}', finish='stop')])
+    chunks = await _collect(OpenAILikeClient(_cfg()))
+    assert not any(c.kind == 'tool_call' for c in chunks)
+    error = next(c.error for c in chunks if c.kind == 'error')
+    assert error.code == 'BAD_TOOL_CALL' and error.upstream_code == 'stop'
+    assert holder['stream'].closed and holder['client_closed']
+
+
 async def test_text_deltas_are_yielded_live_not_buffered(patch_openai):
     log: list = []
     patch_openai([_text_chunk("a"), ("sleep", 0.05), _text_chunk("b"),

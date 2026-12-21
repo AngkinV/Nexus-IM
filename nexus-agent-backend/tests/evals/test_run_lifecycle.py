@@ -165,13 +165,18 @@ async def test_invalid_structured_output_gets_one_budgeted_repair(monkeypatch):
         [{"text": '{"draft":"已确认","alternatives":[]}'}, {"finish": "stop"}],
     ])
     case["operation"] = "REPLY_SUGGEST"
+    case["input"].update(chatId=5, targetMessageId=99)
+    case["java"] = {"get_message_by_id": {"json": {"actorUserId": ACTOR_ID,
+        "chatId": 5, "messageId": 99, "content": "Synthetic authorized reply source"}}}
+    case["model"].insert(0, [{"tool": {"id": "read_reply_target", "name": "get_message_by_id",
+        "arguments": {"message_id": 99}}}, {"finish": "tool_calls"}])
     rig = install(case, monkeypatch)
     events = await rig.run()
     result = events[-1].data["result"]
     assert result["finishReason"] == "stop"
     assert result["draft"] == "已确认"
-    assert len(rig.model.calls) == 2
-    assert "未通过结构校验" in rig.model.calls[1]["messages"][-1]["content"]
+    assert len(rig.model.calls) == 3, "one mandatory scoped read precedes output and repair"
+    assert "未通过结构校验" in rig.model.calls[2]["messages"][-1]["content"]
     # The rejected first attempt is withdrawn everywhere, not glued in front of the repair.
     repaired = '{"draft":"已确认","alternatives":[]}'
     assert result["answer"] == repaired
@@ -205,7 +210,12 @@ async def test_repair_keeps_text_committed_before_the_rejected_output(monkeypatc
 async def test_invalid_output_exhausting_budget_never_enters_assistant_memory(monkeypatch):
     case = chat_case([[{"text": "not json"}, {"finish": "stop"}]])
     case["operation"] = "REPLY_SUGGEST"
-    case["options"] = {"maxIterations": 1}
+    case["input"].update(chatId=5, targetMessageId=99)
+    case["java"] = {"get_message_by_id": {"json": {"actorUserId": ACTOR_ID,
+        "chatId": 5, "messageId": 99, "content": "Synthetic authorized reply source"}}}
+    case["model"].insert(0, [{"tool": {"id": "read_reply_target", "name": "get_message_by_id",
+        "arguments": {"message_id": 99}}}, {"finish": "tool_calls"}])
+    case["options"] = {"maxIterations": 2}  # required read + one invalid model output; no repair budget
     rig = install(case, monkeypatch)
     events = await rig.run()
     result = events[-1].data["result"]

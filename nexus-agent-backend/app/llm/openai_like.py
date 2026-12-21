@@ -114,12 +114,17 @@ class OpenAILikeClient(LLMClient):
         if error is None and finish in ("stop", "tool_calls"):
             for idx in sorted(tool_acc):
                 acc = tool_acc[idx]
+                if not acc["name"].strip():
+                    error = LLMError("BAD_TOOL_CALL", "model returned a tool call without a complete function name",
+                                     upstream_code=finish_reason)
+                    break
                 try:
                     args = json.loads(acc["arguments"]) if acc["arguments"].strip() else {}
                     if not isinstance(args, dict):
                         raise ValueError("arguments are not a JSON object")
                 except ValueError:
-                    error = LLMError("BAD_TOOL_CALL", f"model returned malformed arguments for tool {acc['name']!r}")
+                    error = LLMError("BAD_TOOL_CALL", f"model returned malformed arguments for tool {acc['name']!r}",
+                                     upstream_code=finish_reason)
                     break
                 calls.append(LLMToolCall(id=acc["id"] or f"call_{idx}", name=acc["name"], arguments=args))
 

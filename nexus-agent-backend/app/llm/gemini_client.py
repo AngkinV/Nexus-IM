@@ -129,8 +129,10 @@ class GeminiClient(LLMClient):
                         chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout_sec)
                     except StopAsyncIteration:
                         break
-                    if chunk.usage_metadata:
-                        usage = chunk.usage_metadata
+                    reported = chunk.usage_metadata
+                    if reported and any(getattr(reported, name, None) is not None for name in (
+                            "prompt_token_count", "candidates_token_count", "thoughts_token_count", "total_token_count")):
+                        usage = reported
                     for candidate in chunk.candidates or []:
                         if candidate.finish_reason:
                             finish_name = getattr(candidate.finish_reason, "name", str(candidate.finish_reason))
@@ -167,7 +169,9 @@ class GeminiClient(LLMClient):
         if usage is not None:
             yield LLMChunk(kind="usage", usage=LLMUsage(
                 input_tokens=usage.prompt_token_count or 0,
-                output_tokens=usage.candidates_token_count or 0,
+                # Metadata snapshots are cumulative. Count only the final SDK
+                # snapshot once, including its reported thinking and body tokens.
+                output_tokens=(usage.candidates_token_count or 0) + (getattr(usage, "thoughts_token_count", None) or 0),
                 total_tokens=usage.total_token_count or 0,
             ))
         if error is not None:

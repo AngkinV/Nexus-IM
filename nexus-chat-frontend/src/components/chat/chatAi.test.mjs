@@ -6,6 +6,13 @@ import {
   SUMMARY_REQUEST,
   TODO_EXTRACT_REQUEST,
   buildReplySuggestRequest,
+  buildChatAiRequest,
+  captureChatAiRequest,
+  describeChatAiError,
+  isChatAiRetryCurrent,
+  redactChatAiDiagnostic,
+  resolveChatAiProvider,
+  verifyChatAiReadEvidence,
   buildSyncAttachmentFile,
   buildSyncAttachmentMarkdown,
   buildSyncSourceKey,
@@ -34,6 +41,196 @@ import {
   toDateTimeLocalInput
 } from './chatAi.mjs'
 import { mainLocation, readMainState } from '../../router/navigation.js'
+
+const PUBLIC_REVISION_A = 'a'.repeat(64)
+const PUBLIC_REVISION_B = 'b'.repeat(64)
+const channelFixture = (changes = {}) => ({ id: 19, purpose: 'chat', isDefault: true,
+  provider: 'fixture', defaultModel: 'business-model', revision: PUBLIC_REVISION_A, ...changes })
+const snapshotFixture = (mode = 'summary', options = {}) => captureChatAiRequest({
+  owner: 7, chatId: 5, mode, provider: resolveChatAiProvider([channelFixture()], 19), options,
+  selectedProviderId: 19, sessionRevision: 4, path: '/main?view=chats', navigation: 3 })
+const readFixture = (snapshot, ids = [11, 12]) => ({ providerId: snapshot.providerId,
+  providerRevision: snapshot.providerRevision,
+  messageCount: ids.length, ...(snapshot.mode === 'reply' ? { targetMessageId: snapshot.payload.targetMessageId } : {}),
+  readEvidence: { operationType: { summary: 'CHAT_SUMMARY', todos: 'TODO_EXTRACT', reply: 'REPLY_SUGGEST' }[snapshot.mode],
+    actorUserId: 7, chatId: 5, sessionId: 'as_oneshot_fixture', runId: 'run_modeb_001', scopeKey: 'a'.repeat(64),
+    sessionGeneration: 1, targetMessageId: snapshot.mode === 'reply' ? snapshot.payload.targetMessageId : null,
+    messageIds: ids, successfulCallIds: ['read-1'] } })
+
+describe('current-chat provider, explicit retry and actual reading evidence (SOURCE only)', () => {
+  it('uses only owned chat-channel metadata, never falls back from an explicit missing choice', () => {
+    const channels = [channelFixture(), channelFixture({ id: 20, purpose: 'embedding', isDefault: false }),
+      channelFixture({ id: 21, isDefault: false, defaultModel: 'chosen-other-model' })]
+    assert.equal(resolveChatAiProvider(channels, 21).providerId, 21)
+    assert.equal(resolveChatAiProvider(channels, null).providerId, 19)
+    assert.throws(() => resolveChatAiProvider(channels, 20))
+    assert.throws(() => resolveChatAiProvider(channels, 999))
+    assert.throws(() => resolveChatAiProvider([channelFixture({ defaultModel: '' })], 19))
+    assert.throws(() => resolveChatAiProvider([], null))
+    assert.throws(() => resolveChatAiProvider(channels, true))
+  })
+
+  it('captures concrete model and immutable private-only payloads without granting scope or writes', () => {
+    for (const mode of ['summary', 'todos', 'reply']) {
+      const snapshot = snapshotFixture(mode, { targetMessageId: 17, visibility: 'PUBLISH_TO_CHAT', scopeConfirmed: true })
+      assert.equal(snapshot.payload.providerId, 19)
+      assert.equal(snapshot.providerRevision, PUBLIC_REVISION_A)
+      assert.equal(snapshot.payload.expectedProviderRevision, PUBLIC_REVISION_A)
+      assert.equal(snapshot.payload.visibility, 'PRIVATE_ONLY')
+      assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.payload))
+      for (const key of ['scopeConfirmed', 'scopeSelection', 'writeConfirmed', 'source', 'agentAckAuthorized']) {
+        assert.equal(Object.hasOwn(snapshot.payload, key), false)
+      }
+      if (mode === 'reply') assert.equal(snapshot.payload.targetMessageId, 17)
+    }
+    assert.throws(() => buildChatAiRequest('reply', { providerId: 19, expectedProviderRevision: PUBLIC_REVISION_A, targetMessageId: 'temporary' }))
+  })
+
+  it('keeps exact payload on retry and invalidates owner/chat/navigation/session/model changes including ABA epochs', () => {
+    const snapshot = snapshotFixture('reply', { targetMessageId: 17 })
+    const current = { owner: 7, chatId: 5, sessionRevision: 4, path: '/main?view=chats', navigation: 3,
+      selectedProviderId: 19, provider: resolveChatAiProvider([channelFixture()], 19) }
+    assert.equal(isChatAiRetryCurrent(snapshot, current), true)
+    const payload = snapshot.payload
+    for (const change of [{ owner: 8 }, { chatId: 6 }, { sessionRevision: 5 }, { path: '/settings' },
+      { navigation: 4 }, { selectedProviderId: 20 },
+      { provider: resolveChatAiProvider([channelFixture({ revision: PUBLIC_REVISION_B })], 19) }]) {
+      assert.equal(isChatAiRetryCurrent(snapshot, { ...current, ...change }), false)
+    }
+    assert.equal(snapshot.payload, payload)
+    assert.equal(snapshot.payload.targetMessageId, 17)
+  })
+
+  it('derives successful unique read counts, keeping zero distinct from unknown and refusing wrong targets', () => {
+    const snapshot = snapshotFixture()
+    assert.equal(verifyChatAiReadEvidence(readFixture(snapshot), snapshot).messageCount, 2)
+    assert.equal(verifyChatAiReadEvidence(readFixture(snapshot, []), snapshot).messageCount, 0)
+    assert.equal(verifyChatAiReadEvidence({ providerId: 19, messageCount: 0 }, snapshot).ok, false)
+    const duplicate = readFixture(snapshot, [11, 11])
+    assert.equal(verifyChatAiReadEvidence(duplicate, snapshot).ok, false)
+    const wrongCount = readFixture(snapshot); wrongCount.messageCount = 9999
+    assert.equal(verifyChatAiReadEvidence(wrongCount, snapshot).ok, false)
+    const reply = snapshotFixture('reply', { targetMessageId: 17 })
+    assert.equal(verifyChatAiReadEvidence(readFixture(reply, [17]), reply).ok, true)
+    assert.equal(verifyChatAiReadEvidence(readFixture(reply, [18]), reply).ok, false)
+  })
+
+  it('rejects wrong provider, actor, chat, operation, untyped IDs, or missing successful call IDs', () => {
+    const snapshot = snapshotFixture()
+    for (const change of [{ actorUserId: 8 }, { actorUserId: true }, { actorUserId: '7' }, { chatId: 6 },
+      { operationType: 'REPLY_SUGGEST' }, { messageIds: ['11'] }, { messageIds: [true] },
+      { scopeKey: 'unknown' }, { successfulCallIds: [] }]) {
+      const data = readFixture(snapshot); Object.assign(data.readEvidence, change)
+      assert.equal(verifyChatAiReadEvidence(data, snapshot).ok, false)
+    }
+    assert.equal(verifyChatAiReadEvidence({ ...readFixture(snapshot), providerId: 20 }, snapshot).ok, false)
+  })
+
+  it('preserves structured model reasons while removing credential text from displayed diagnostics', () => {
+    const error = { response: { status: 502, data: { code: 'AGENT_MODEL_50202',
+      message: 'Rate limited Bearer synthetic-token sk-synthetic-private',
+      details: { reason: 'RATE_LIMIT', finishReason: 'length', retryAfterSeconds: 2,
+        outputError: '{"api_key":"synthetic key with spaces"} https://provider.invalid/?access_token=fixture-value' } } } }
+    const diagnostic = describeChatAiError(error)
+    assert.equal(diagnostic.key, 'modelError.RATE_LIMIT')
+    assert.match(diagnostic.detail, /AGENT_MODEL_50202.*HTTP 502.*length/)
+    assert.equal(diagnostic.retryAfterSeconds, 2)
+    assert.doesNotMatch(JSON.stringify(diagnostic), /synthetic-token|sk-synthetic-private|synthetic key with spaces|user:secret|token=value/)
+    assert.equal(describeChatAiError(new Error('unstructured private transport')).message, '')
+    assert.equal(describeChatAiError({ code: 'UNRECOGNIZED_PRIVATE_TEXT', message: 'do not display' }).detail, '')
+    assert.doesNotMatch(redactChatAiDiagnostic('password="a value" token=abc'), /a value|abc/)
+  })
+
+  it('carries actual todo counts without coercing missing reading into zero', () => {
+    assert.equal(parseTodoExtractResult({ todos: [], messageCount: 0 }).messageCount, 0)
+    assert.equal(parseTodoExtractResult({ todos: [{ task: 'real task' }], messageCount: 3 }).messageCount, 3)
+    assert.equal(Object.hasOwn(parseTodoExtractResult({ todos: [] }), 'messageCount'), false)
+  })
+
+  it('keeps explicit retry wiring, private adoption and sourceKey sync while not auto-sending', async () => {
+    const source = await readFile(new URL('./ChatAiActions.vue', import.meta.url), 'utf8')
+    assert.match(source, /@click="retryRequest"/)
+    assert.match(source, /performRequest\(lastRequest.value.mode, \{\}, lastRequest.value\)/)
+    assert.match(source, /snapshot.chatId, snapshot.payload/)
+    assert.match(source, /verifyChatAiReadEvidence\(data, snapshot\)/)
+    assert.match(source, /errorDiagnostic.value = describeChatAiError\(error\)/)
+    assert.match(source, /\(\) => agent.activeProviderId/)
+    assert.match(source, /lastRequest.value = null/)
+    assert.match(source, /emit\('prefillInput', suggestion\)/)
+    assert.match(source, /buildSyncSourceKey/)
+    assert.doesNotMatch(source, /agent\.sendMessage|replyPublish\(|confirmScope\(/)
+  })
+})
+
+describe('provider revision snapshot contracts (SOURCE only)', () => {
+  it('requires the actual public 64-hex revision, never updatedAt or an empty fallback', () => {
+    for (const revision of [undefined, null, '', 'v1', 'g'.repeat(64), 'a'.repeat(63), true, ' ' + PUBLIC_REVISION_A, PUBLIC_REVISION_A + '\n', PUBLIC_REVISION_A + '\r\n']) {
+      assert.throws(() => resolveChatAiProvider([channelFixture({ revision, updatedAt: '2026-12-21T04:00:00Z' })], 19),
+        error => error.reason === 'CONFIG')
+    }
+    assert.throws(() => buildChatAiRequest('summary', { providerId: 19 }), error => error.reason === 'CONFIG')
+    assert.throws(() => captureChatAiRequest({ owner: 7, chatId: 5, mode: 'summary',
+      provider: { providerId: 19, key: 'legacy-without-revision' } }), error => error.reason === 'CONFIG')
+  })
+
+  it('captures the public revision immutably and refuses same-ID drift before an explicit retry dispatch', () => {
+    const snapshot = snapshotFixture('reply', { targetMessageId: 17, expectedProviderRevision: PUBLIC_REVISION_B })
+    const payload = snapshot.payload
+    assert.equal(snapshot.providerRevision, PUBLIC_REVISION_A)
+    assert.equal(payload.expectedProviderRevision, PUBLIC_REVISION_A)
+    const changed = resolveChatAiProvider([channelFixture({ revision: PUBLIC_REVISION_B, defaultModel: 'changed-model' })], 19)
+    const context = { owner: 7, chatId: 5, sessionRevision: 4, path: '/main?view=chats', navigation: 3,
+      selectedProviderId: 19, provider: changed }
+    let syntheticDispatches = 0
+    if (isChatAiRetryCurrent(snapshot, context)) syntheticDispatches++
+    assert.equal(syntheticDispatches, 0)
+    assert.equal(isChatAiRetryCurrent(snapshot, context), false)
+    assert.equal(snapshot.payload, payload)
+    assert.equal(snapshot.payload.providerId, 19)
+    assert.equal(snapshot.payload.targetMessageId, 17)
+    assert.equal(snapshot.payload.expectedProviderRevision, PUBLIC_REVISION_A)
+    assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(payload))
+  })
+
+  it('does not replace a deleted or changed explicit provider with another default', () => {
+    const snapshot = snapshotFixture()
+    const other = channelFixture({ id: 20, revision: PUBLIC_REVISION_B })
+    assert.throws(() => resolveChatAiProvider([other], 19))
+    const changed = resolveChatAiProvider([channelFixture({ isDefault: false, revision: PUBLIC_REVISION_B }), other], 19)
+    assert.equal(changed.providerId, 19)
+    assert.equal(changed.providerRevision, PUBLIC_REVISION_B)
+    assert.equal(snapshot.payload.providerId, 19)
+    assert.equal(snapshot.payload.expectedProviderRevision, PUBLIC_REVISION_A)
+  })
+
+  it('requires the returned actual revision to match the frozen selection for every action', () => {
+    for (const mode of ['summary', 'todos', 'reply']) {
+      const snapshot = snapshotFixture(mode, { targetMessageId: 17 })
+      const data = readFixture(snapshot, mode === 'reply' ? [17] : [11, 12])
+      assert.equal(verifyChatAiReadEvidence(data, snapshot).ok, true)
+      assert.equal(verifyChatAiReadEvidence({ ...data, providerRevision: PUBLIC_REVISION_B }, snapshot).ok, false)
+      const missing = { ...data }; delete missing.providerRevision
+      assert.equal(verifyChatAiReadEvidence(missing, snapshot).ok, false)
+      assert.equal(verifyChatAiReadEvidence({ ...data, providerId: 20 }, snapshot).ok, false)
+    }
+  })
+
+  it('keeps ordinary legacy parsing and payloads without promoting them to revision-snapshot evidence', () => {
+    const legacyReply = buildReplySuggestRequest(17)
+    assert.equal(Object.hasOwn(SUMMARY_REQUEST, 'expectedProviderRevision'), false)
+    assert.equal(Object.hasOwn(TODO_EXTRACT_REQUEST, 'expectedProviderRevision'), false)
+    assert.equal(Object.hasOwn(legacyReply, 'expectedProviderRevision'), false)
+    assert.equal(parseSummaryResult({ summary: 'Legacy summary', messageCount: 2 }).ok, true)
+    assert.equal(parseTodoExtractResult({ todos: [] }).status, 'empty')
+    assert.equal(parseReplySuggestResult({ draft: 'Legacy reply' }).ok, true)
+    const snapshot = snapshotFixture('reply', { targetMessageId: 17 })
+    const legacy = { ...snapshot, providerRevision: undefined, payload: { ...legacyReply, providerId: 19 } }
+    const context = { owner: 7, chatId: 5, sessionRevision: 4, path: '/main?view=chats', navigation: 3,
+      selectedProviderId: 19, provider: resolveChatAiProvider([channelFixture()], 19) }
+    assert.equal(isChatAiRetryCurrent(legacy, context), false)
+    assert.equal(verifyChatAiReadEvidence(readFixture(snapshot, [17]), legacy).ok, false)
+  })
+})
 
 describe('chatAi contract payloads & result parsing', () => {
   it('locks summarize and todoExtract requests to #22 standard private-only payloads', () => {
