@@ -62,9 +62,11 @@ BEGIN
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'agent_scope_binding'
     ) THEN
         -- Entered-protocol fact only, including tombstoned bindings; never change a grant/content.
+        -- Preserve legacy MySQL ON UPDATE timestamps: a protocol marker is not a user edit.
         UPDATE agent_session s INNER JOIN agent_scope_binding b
             ON b.session_id = s.session_id AND b.actor_user_id = s.user_id
-        SET s.scope_contract_version = 1 WHERE s.scope_contract_version IS NULL;
+        SET s.scope_contract_version = 1, s.updated_at = s.updated_at
+        WHERE s.scope_contract_version IS NULL;
     END IF;
 END$$
 DELIMITER ;
