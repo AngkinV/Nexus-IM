@@ -5,7 +5,7 @@ See `agent开发文档/Java 网关与 Python Agent 接口契约.md` §6.
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 from .scope import AuthorizedScope
 
 
@@ -14,13 +14,58 @@ class Actor(BaseModel):
     username: str = "unknown"
 
 
+class PresetSnapshot(BaseModel):
+    """Creation-time Java-owned persona, not a role lookup or a resource capability.
+
+    All six keys (including nullable content) match AgentSessionDtos.PresetSnapshot.
+    No credentials, chat/KB/MCP grants, or mutable role references are accepted.
+    """
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+    presetId: StrictInt = Field(ge=1, le=9223372036854775807)
+    presetVersion: StrictInt = Field(ge=0, le=9223372036854775807)
+    name: StrictStr = Field(min_length=1, max_length=50)
+    traits: StrictStr | None = Field(max_length=4096)
+    tone: StrictStr | None = Field(max_length=4096)
+    background: StrictStr | None = Field(max_length=4096)
+
+    @field_validator("name")
+    @classmethod
+    def non_blank_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Preset name must not be blank")
+        return value  # Preserve original content, never normalize history on read.
+
+    @field_validator("name", "traits", "tone", "background")
+    @classmethod
+    def unicode_text(cls, value: str | None) -> str | None:
+        if value is not None and any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+            raise ValueError("Preset text must be valid Unicode")
+        return value
+
+    @model_validator(mode="after")
+    def storage_limit(self):
+        if len(self.model_dump_json().encode("utf-8")) > 60_000:
+            raise ValueError("Preset snapshot exceeds storage limit")
+        return self
+
+
 class Session(BaseModel):
     sessionId: str
     operationType: str  # ASSISTANT_CHAT | CHAT_SUMMARY | TODO_EXTRACT | REPLY_SUGGEST
+    # Only Java may supply this, after reading the authenticated actor's persistent session.
+    # Omit null on serialization too, so legacy checkpoint/request shapes are unchanged.
+    presetSnapshot: PresetSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
     # Module B: optional knowledge base bound to this turn. When set, the
     # orchestrator runs the user's input through knowledge_rag.retrieve()
     # and injects a kb_context block into the system prompt.
     linkedKbId: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_mutable_preset_binding(cls, value):
+        if isinstance(value, dict) and {"presetId", "presetVersion", "expectedPresetVersion", "presetSnapshotJson"}.intersection(value):
+            raise ValueError("Session presets require the closed creation-time snapshot")
+        return value
 
 
 class AttachmentRef(BaseModel):
@@ -91,6 +136,15 @@ RUN_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 
 class InvokeRequest(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_misplaced_preset_snapshot(cls, value):
+        if isinstance(value, dict):
+            for block in (value, value.get("input"), value.get("options")):
+                if isinstance(block, dict) and {"presetSnapshot", "presetSnapshotJson", "sessionPresetSnapshot", "presetId", "expectedPresetVersion"}.intersection(block):
+                    raise ValueError("Preset snapshot is only accepted in the signed session contract")
+        return value
+
     scope: AuthorizedScope | None = None
     traceId: str
     actor: Actor
@@ -104,10 +158,19 @@ class InvokeRequest(BaseModel):
 
 
 class ResumeRequest(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_client_preset_snapshot(cls, value):
+        if isinstance(value, dict) and {"presetSnapshot", "presetSnapshotJson"}.intersection(value):
+            raise ValueError("Resume uses the immutable server checkpoint preset, never a client snapshot")
+        return value
+
     scope: AuthorizedScope | None = None
     traceId: str
     actor: Actor
     sessionId: str
+    # Java reads this full immutable snapshot from the owned session, not the public ResumeRequest.
+    sessionPresetSnapshot: PresetSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
     runId: str = Field(pattern=RUN_ID_PATTERN)
 
 

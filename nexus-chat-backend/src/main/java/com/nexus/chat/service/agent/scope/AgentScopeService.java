@@ -23,6 +23,10 @@ public class AgentScopeService {
     private final ChatRepository chats;
     private final ContactRepository contacts;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AgentSessionRepository scopeSessions;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager scopeEntityManager;
     private static final ThreadLocal<AuthorizedScope> RUNTIME = new ThreadLocal<>();
     public static AutoCloseable runtime(String header) {
         if (RUNTIME.get() != null) throw denied();
@@ -39,11 +43,44 @@ public class AgentScopeService {
         var b=bindings.lockBySessionId(session).orElseThrow(AgentScopeService::denied);
         if (!Objects.equals(actor,b.actorUserId)||b.tombstone) throw denied(); return b;
     }
-    @Transactional public Binding get(Long actor,String session) { var b=owned(actor,session); return new Binding(b.bindingVersion,b.sessionGeneration,decode(b.selectionJson,Selection.class)); }
+    /** Literal repository absence only; never ownership, tombstone, decoding or storage failure. */
+    public static final class MissingScopeBindingException extends ResponseStatusException {
+        public MissingScopeBindingException() { super(HttpStatus.FORBIDDEN, "Scope binding is missing"); }
+    }
+    @Transactional public Binding get(Long actor,String session) {
+        var b=bindings.lockBySessionId(session).orElseThrow(MissingScopeBindingException::new);
+        if (!Objects.equals(actor,b.actorUserId)||b.tombstone) throw denied();
+        return new Binding(b.bindingVersion,b.sessionGeneration,decode(b.selectionJson,Selection.class));
+    }
     @Transactional public Binding create(Long actor,String session,Selection selection) {
         if(actor==null||actor<1||session==null||!session.matches("[A-Za-z0-9_-]{1,64}")||bindings.existsById(session)) throw denied();
         resolve(actor,selection); var b=new AgentScopeBinding(); b.sessionId=session; b.actorUserId=actor; b.bindingVersion=1; b.selectionJson=encode(selection); bindings.saveAndFlush(b);
         return new Binding(b.bindingVersion,b.sessionGeneration,selection);
+    }
+    /**
+     * Persistent-session entry point: the lifecycle marker and the actual binding commit
+     * together. The marker only records protocol entry; Binding remains the sole scope
+     * authority. A marked session cannot silently recreate a lost binding as new/legacy.
+     * The lower-level create primitive also serves synthetic scope-only callers.
+     */
+    @Transactional public Binding initializeSessionBinding(Long actor,String session,Selection selection) {
+        if(actor==null||actor<1||session==null||!session.matches("[A-Za-z0-9_-]{1,64}")
+                ||scopeSessions==null||scopeEntityManager==null) throw denied();
+        var entity=scopeSessions.findBySessionIdAndUserId(session,actor).orElseThrow(AgentScopeService::denied);
+        scopeEntityManager.refresh(entity,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if(!Objects.equals(actor,entity.getUserId())||!Objects.equals(session,entity.getSessionId())
+                ||entity.getScopeContractVersion()!=null) throw denied();
+        var binding=create(actor,session,selection);
+        entity.initializeScopeContractV1();
+        // Server-only compare-and-set; updatable=false also prevents stale JPA saves/renames
+        // from clearing or downgrading this fact. This is DML in the binding transaction, never DDL.
+        int written=scopeEntityManager.createNativeQuery("UPDATE agent_session SET scope_contract_version=:version"
+                + " WHERE id=:id AND user_id=:actor AND scope_contract_version IS NULL")
+                .setParameter("version",entity.getScopeContractVersion()).setParameter("id",entity.getId())
+                .setParameter("actor",actor).executeUpdate();
+        if(written!=1) throw new IllegalStateException("Session scope contract could not be initialized atomically");
+        scopeSessions.saveAndFlush(entity);
+        return binding;
     }
     /** Server-only compatibility authority: no client target type, exactly one real member chat. */
     @Transactional public AuthorizedScope authorizeOneShotChat(Long actor,String session,String run,Long chatId) {

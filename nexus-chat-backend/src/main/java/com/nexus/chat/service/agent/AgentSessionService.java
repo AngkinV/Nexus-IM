@@ -1,6 +1,16 @@
 package com.nexus.chat.service.agent;
 
 import com.nexus.chat.dto.agent.AgentSessionDtos;
+import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
+import com.nexus.chat.model.CompanionRole;
+import com.nexus.chat.repository.CompanionRoleRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
 import com.nexus.chat.model.agent.AgentSession;
@@ -32,6 +42,108 @@ public class AgentSessionService {
     private final AgentSessionRepository repository;
     private final AgentMemoryService memoryService;
 
+    // Optional only for legacy contexts. Binding/catalog paths require the real owned repository.
+    @Autowired(required = false)
+    private CompanionRoleRepository presetRoleRepository;
+    @PersistenceContext
+    private EntityManager presetEntityManager;
+    @Autowired(required = false)
+    private com.nexus.chat.service.agent.scope.AgentScopeService scopeService;
+
+    public record PresetCatalogItem(Long id, String name, Long version,
+                                    String traits, String tone, String background) {}
+
+    @Transactional(readOnly = true)
+    public List<PresetCatalogItem> listPresetsForUser(Long userId) {
+        if (userId == null || userId < 1)
+            throw new AgentException(AgentErrorCode.AGENT_AUTH_40101, "Authenticated user required");
+        if (presetRoleRepository == null) throw presetUnavailable();
+        final List<CompanionRole> roles;
+        try { roles = presetRoleRepository.findByUserIdOrderByIdAsc(userId); }
+        catch (RuntimeException failure) { throw presetUnavailable(); }
+        if (roles == null) throw presetUnavailable();
+        return roles.stream()
+                .filter(role -> role != null && userId.equals(role.getUserId()) && Boolean.TRUE.equals(role.getActive()))
+                .map(role -> {
+                    final PresetSnapshot snapshot;
+                    try { snapshot = snapshotOfRole(role); snapshot.toJson(); }
+                    catch (RuntimeException failure) { throw presetUnavailable(); }
+                    return new PresetCatalogItem(snapshot.presetId(), snapshot.name(), snapshot.presetVersion(),
+                            snapshot.traits(), snapshot.tone(), snapshot.background());
+                }).toList();
+    }
+
+    @Transactional
+    public AgentSessionDtos.SessionView create(Long userId, String title, Long presetId, Long expectedPresetVersion) {
+        if (presetId == null && expectedPresetVersion == null) return create(userId, title);
+        if (userId == null || userId < 1)
+            throw new AgentException(AgentErrorCode.AGENT_AUTH_40101, "Authenticated user required");
+        if (presetId == null || presetId < 1 || expectedPresetVersion == null || expectedPresetVersion < 0)
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Preset identity and version are required together");
+        if (presetRoleRepository == null || presetEntityManager == null) throw presetUnavailable();
+        final Optional<CompanionRole> owned;
+        try { owned = presetRoleRepository.findByIdAndUserId(presetId, userId); }
+        catch (RuntimeException failure) { throw presetUnavailable(); }
+        if (owned == null) throw presetUnavailable();
+        var role = owned.orElseThrow(AgentSessionService::presetForbidden);
+        if (!userId.equals(role.getUserId()) || !presetId.equals(role.getId())) throw presetForbidden();
+        try {
+            // Refresh under a read lock: validate the current owner/version, then hold it through
+            // session creation. A stale first read cannot bind a changed/deleted role as history.
+            presetEntityManager.refresh(role, LockModeType.PESSIMISTIC_READ);
+        } catch (EntityNotFoundException failure) {
+            throw presetForbidden();
+        } catch (jakarta.persistence.PessimisticLockException | jakarta.persistence.LockTimeoutException failure) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Preset changed or is busy; reload the directory");
+        } catch (RuntimeException failure) {
+            throw presetUnavailable();
+        }
+        if (!userId.equals(role.getUserId()) || !presetId.equals(role.getId())) throw presetForbidden();
+        if (!Boolean.TRUE.equals(role.getActive()))
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Preset is disabled");
+        if (role.getVersion() == null || role.getVersion() < 0) throw presetUnavailable();
+        if (!expectedPresetVersion.equals(role.getVersion()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Preset changed; reload the directory before creating a session");
+        final String encoded;
+        try { encoded = snapshotOfRole(role).toJson(); }
+        catch (RuntimeException failure) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Preset content cannot be bound safely");
+        }
+        var entity = new AgentSession();
+        entity.setUserId(userId); entity.setSessionId("as_" + UUID.randomUUID().toString().replace("-", ""));
+        entity.setTitle(truncate(title)); entity.bindPresetSnapshotJson(encoded);
+        return toView(repository.save(entity));
+    }
+
+    private static PresetSnapshot snapshotOfRole(CompanionRole role) {
+        return new PresetSnapshot(role.getId(), role.getVersion(), role.getName(),
+                role.getTraits(), role.getTone(), role.getBackground());
+    }
+
+    /** History/runtime use only this owned session row, never the latest role or a client snapshot. */
+    @Transactional(readOnly = true)
+    public PresetSnapshot presetSnapshotForUser(Long userId, String sessionId) {
+        return snapshotOf(mustOwn(userId, sessionId));
+    }
+
+    private static AgentException presetUnavailable() {
+        return new AgentException(AgentErrorCode.AGENT_SYS_50001, "Preset catalog unavailable");
+    }
+
+    private static AgentException presetForbidden() {
+        return new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Preset is unavailable to this account");
+    }
+
+    static PresetSnapshot snapshotOf(AgentSession entity) {
+        String json = entity.getPresetSnapshotJson();
+        if (json == null) return null; // All pre-migration rows retain the exact legacy behavior.
+        try { return PresetSnapshot.fromJson(json); }
+        catch (RuntimeException failure) {
+            throw new AgentException(AgentErrorCode.AGENT_SYS_50001, "Stored preset snapshot is invalid");
+        }
+    }
+
     public List<AgentSessionDtos.SessionView> listForUser(Long userId) {
         return repository.findByUserIdOrderByUpdatedAtDesc(userId).stream()
                 .map(AgentSessionService::toView)
@@ -45,6 +157,20 @@ public class AgentSessionService {
         entity.setSessionId("as_" + UUID.randomUUID().toString().replace("-", ""));
         entity.setTitle(truncate(title));
         return toView(repository.save(entity));
+    }
+
+    /** All real new-session paths use this transaction; no failed binding leaves a new NULL-contract row. */
+    @Transactional
+    public AgentSessionDtos.SessionView createWithScope(Long userId, String title, Long presetId,
+            Long expectedPresetVersion, Long chatId, com.nexus.chat.service.agent.scope.ScopeDtos.Selection selection) {
+        if (scopeService == null)
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+        var created = create(userId, title, presetId, expectedPresetVersion);
+        bindEntryChat(userId, created.getSessionId(), chatId);
+        var binding = scopeService.initializeSessionBinding(userId, created.getSessionId(), selection);
+        var view = toView(mustOwn(userId, created.getSessionId()));
+        view.setScope(binding);
+        return view;
     }
 
     @Transactional
@@ -123,9 +249,11 @@ public class AgentSessionService {
         AgentSessionDtos.SessionView v = new AgentSessionDtos.SessionView();
         v.setSessionId(m.getSessionId());
         v.setBoundChatId(m.getBoundChatId());
+        v.setScopeContractVersion(m.getScopeContractVersion());
         v.setTitle(m.getTitle());
         v.setCreatedAt(m.getCreatedAt() == null ? null : m.getCreatedAt().toString());
         v.setUpdatedAt(m.getUpdatedAt() == null ? null : m.getUpdatedAt().toString());
+        v.setPresetSnapshot(snapshotOf(m));
         return v;
     }
 }

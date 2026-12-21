@@ -26,6 +26,33 @@ public final class AgentSessionAndChatDtos {
         @NotBlank
         private String title;
         private Long boundChatId;
+        /** Both fields are optional together; version 0 is a real first role version. */
+        private Long presetId;
+        private Long expectedPresetVersion;
+
+        @com.fasterxml.jackson.annotation.JsonSetter("presetId")
+        public void readPresetId(com.fasterxml.jackson.databind.JsonNode value) {
+            presetId = presetInteger(value, false);
+        }
+
+        @com.fasterxml.jackson.annotation.JsonSetter("expectedPresetVersion")
+        public void readExpectedPresetVersion(com.fasterxml.jackson.databind.JsonNode value) {
+            expectedPresetVersion = presetInteger(value, true);
+        }
+
+        @com.fasterxml.jackson.annotation.JsonSetter("presetSnapshot")
+        @com.fasterxml.jackson.annotation.JsonAlias({"presetSnapshotJson", "sessionPresetSnapshot"})
+        public void rejectPresetSnapshot(com.fasterxml.jackson.databind.JsonNode ignored) {
+            throw new IllegalArgumentException("Preset snapshot is server-owned; select an owned preset id and version");
+        }
+
+        private static Long presetInteger(com.fasterxml.jackson.databind.JsonNode value, boolean zeroAllowed) {
+            if (value == null || value.isNull()) return null;
+            if (!value.isIntegralNumber() || !value.canConvertToLong()
+                    || value.longValue() < (zeroAllowed ? 0 : 1))
+                throw new IllegalArgumentException("Invalid preset identity/version");
+            return value.longValue();
+        }
     }
 
     @Data
@@ -43,6 +70,12 @@ public final class AgentSessionAndChatDtos {
 
     @Data
     public static class SessionChatRequest {
+        @com.fasterxml.jackson.annotation.JsonSetter("presetSnapshot")
+        @com.fasterxml.jackson.annotation.JsonAlias({"presetSnapshotJson", "sessionPresetSnapshot"})
+        public void rejectPresetSnapshot(com.fasterxml.jackson.databind.JsonNode ignored) {
+            throw new IllegalArgumentException("Preset snapshot is immutable and is loaded from the owned session");
+        }
+
         @NotNull
         private AgentEnums.OperationType operationType;
         @NotBlank
@@ -87,6 +120,12 @@ public final class AgentSessionAndChatDtos {
 
     @Data
     public static class ResumeRequest {
+        @com.fasterxml.jackson.annotation.JsonSetter("presetSnapshot")
+        @com.fasterxml.jackson.annotation.JsonAlias({"presetSnapshotJson", "sessionPresetSnapshot"})
+        public void rejectPresetSnapshot(com.fasterxml.jackson.databind.JsonNode ignored) {
+            throw new IllegalArgumentException("Resume uses the immutable server preset, never a client snapshot");
+        }
+
         private Boolean scopeConfirmed;
         private Long expectedBindingVersion;
         private Long providerId;

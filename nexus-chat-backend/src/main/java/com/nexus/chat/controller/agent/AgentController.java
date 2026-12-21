@@ -120,6 +120,15 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeService.update(requireUserId(http), sessionId, update)));
     }
 
+    /** Existing owner role directory; this does not authorize reads or invoke a model. */
+    @GetMapping("/presets")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionService.PresetCatalogItem>>> listPresets(
+            HttpServletRequest httpRequest) {
+        Long userId = requireUserId(httpRequest);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
+                agentSessionService.listPresetsForUser(userId)));
+    }
+
     @PostMapping("/sessions")
     @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createSession(
@@ -129,18 +138,19 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var selection=scopeService.checkedSelection(userId,scopeResources.selectionForChat(userId,request.getBoundChatId()));
-        AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
-        agentSessionService.bindEntryChat(userId,created.getSessionId(),request.getBoundChatId());
+        AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
+                request.getPresetId(), request.getExpectedPresetVersion(), request.getBoundChatId(), selection);
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("sessionId", created.getSessionId());
         data.put("entryMode", request.getEntryMode().name());
         data.put("title", created.getTitle());
         data.put("boundChatId", request.getBoundChatId());
-        data.put("scope", scopeService.create(userId, created.getSessionId(), selection));
+        data.put("scope", created.getScope());
         data.put("createdAt", created.getCreatedAt());
         data.put("updatedAt", created.getUpdatedAt());
         data.put("ownerUserId", userId);
+        if (created.getPresetSnapshot() != null) data.put("presetSnapshot", created.getPresetSnapshot());
         return ResponseEntity.ok(AgentCommonResponse.ok(requestId, data));
     }
 
@@ -196,9 +206,10 @@ public class AgentController {
 
             // Never auto-authorize reading the source chat; initial scope stays empty until user confirms.
             var selection = scopeService.checkedSelection(userId, scopeResources.selectionForChat(userId, null));
-            AgentSessionDtos.SessionView created = agentSessionService.create(userId, request.getTitle());
-            agentSessionService.bindEntryChat(userId, created.getSessionId(), null);
-            var scope = scopeService.create(userId, created.getSessionId(), selection);
+            // Service transaction commits inside the existing source-key lock, before reservation.
+            AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
+                    null, null, null, selection);
+            var scope = created.getScope();
             if (syncSessionReservations.size() >= MAX_SYNC_RESERVATIONS) {
                 syncSessionReservations.clear();
             }
@@ -224,15 +235,30 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         var sessions = agentSessionService.listForUser(userId);
-        sessions.forEach(s -> { try { s.setScope(scopeService.get(userId,s.getSessionId())); } catch(org.springframework.web.server.ResponseStatusException legacy) { s.setScope(null); } });
+        sessions.forEach(s -> s.setScope(readSessionBinding(userId, s.getSessionId(),
+                s.getPresetSnapshot(), s.getScopeContractVersion())));
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), sessions));
+    }
+
+    /** Only the explicit NULL lifecycle fact plus NULL persona permits an absent historical binding. */
+    private com.nexus.chat.service.agent.scope.ScopeDtos.Binding readSessionBinding(Long actor, String session,
+            AgentSessionDtos.PresetSnapshot preset, Integer scopeContractVersion) {
+        requireScopeAuthority();
+        try { return scopeService.get(actor, session); }
+        catch (com.nexus.chat.service.agent.scope.AgentScopeService.MissingScopeBindingException missing) {
+            if (preset != null || scopeContractVersion != null) throw missing;
+            return null; // Display compatibility only; never creates a binding or authorizes a turn.
+        }
     }
 
     @GetMapping("/sessions/{sessionId}")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> getSession(@PathVariable String sessionId,HttpServletRequest http) {
         Long actor=requireUserId(http);var entity=agentSessionService.mustOwn(actor,sessionId);
         Map<String,Object> data=new LinkedHashMap<>();data.put("sessionId",sessionId);data.put("title",entity.getTitle());
-        data.put("boundChatId",entity.getBoundChatId());data.put("scope",scopeService.get(actor,sessionId));
+        data.put("boundChatId",entity.getBoundChatId());
+        var preset = agentSessionService.presetSnapshotForUser(actor, sessionId);
+        data.put("scope",readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()));
+        if (preset != null) data.put("presetSnapshot", preset);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),data));
     }
 
@@ -281,14 +307,17 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String username = getUsername(httpRequest);
         String requestId = ensureRequestId(httpRequest);
-        agentSessionService.mustOwn(userId, sessionId);
+        var ownedSession = agentSessionService.mustOwn(userId, sessionId);
         requireOwnedRetry(userId, sessionId, request);
         authorizeTurn(userId, sessionId, request);
         String traceId = "tr_" + UUID.randomUUID().toString().replace("-", "");
         checkChatMembershipIfPresent(userId, request.getChatContext() != null ? request.getChatContext().getChatId() : null);
         agentSessionService.touchAndAutoTitle(userId, sessionId, request.getInput());
 
-        Map<String, Object> raw = new LinkedHashMap<>(agentGatewayService.invokeNonStream(userId, username, traceId, sessionId, request));
+        Map<String, Object> received = agentGatewayService.invokeNonStream(userId, username, traceId, sessionId, request);
+        if (ownedSession.getPresetSnapshotJson() != null)
+            AgentGatewayService.requireValidPresetInvokeResponse(received);
+        Map<String, Object> raw = new LinkedHashMap<>(received);
         // The answer may quote chat content: confirm the grant is still live before releasing it.
         scopeService.validate(userId, sessionId, request.getRunId(), request.getAuthorizedScope());
         raw.put("scope",request.getAuthorizedScope());

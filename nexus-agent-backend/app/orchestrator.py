@@ -47,6 +47,7 @@ from .web_search import WebSearchError, search_web
 from .schemas import (
     InvokeRequest,
     InvokeResult,
+    PresetSnapshot,
     ReplySuggestOutput,
     ResumeRequest,
     TodoExtractOutput,
@@ -368,6 +369,28 @@ def _resolve_provider_config(provider: dict | None) -> ProviderConfig | None:
             api_key=settings.openai_api_key,
         )
     return None
+
+
+def _resolve_request_provider_config(request: InvokeRequest, provider: dict | None) -> ProviderConfig | None:
+    # A bound persona must actually run on the account channel Java forwarded. It cannot
+    # silently borrow the service's env model, or produce a deterministic mock success.
+    if request.session.presetSnapshot is not None and provider is None:
+        raise ValueError("A preset session requires a configured account model channel")
+    cfg = _resolve_provider_config(provider)
+    if request.session.presetSnapshot is not None and cfg is None:
+        raise ValueError("No model provider configured for this preset session")
+    return cfg
+
+
+def _validate_resume_persona(request: InvokeRequest, scope: AuthorizedScope, run_id: str,
+                             session_preset: PresetSnapshot | None) -> None:
+    scope.bind(request.actor.userId, request.session.sessionId, run_id)
+    if request.runId is not None and request.runId != run_id:
+        raise ScopeDenied()
+    # Full six-field equality, including nullable text. Same id/version is not enough.
+    # None means Java actually read an owned legacy row, not a failed storage read.
+    if request.session.presetSnapshot != session_preset:
+        raise ScopeDenied()
 
 
 def _public(event: Event, sequence: int, *, run_id: str | None = None,
@@ -932,7 +955,7 @@ async def _mock(state: AgentState, ctx: _RunContext) -> dict[str, Any]:
     """Deterministic answers when no provider is configured."""
     request = ctx.request
     emit = ctx.outbox.emit
-    if request.session.operationType in _NO_MOCK_OPERATIONS:
+    if request.session.operationType in _NO_MOCK_OPERATIONS or request.session.presetSnapshot is not None:
         await emit("error", {
             "code": "AGENT_PARAM_40001",
             "reason": "CONFIG",
@@ -1212,6 +1235,7 @@ def resume_agent(resume: ResumeRequest, provider: dict | None = None) -> AsyncIt
         provider=provider,
         request=None,
         scope=resume.scope,
+        session_preset=resume.sessionPresetSnapshot,
         keep_failed=True,
     )
 
@@ -1293,6 +1317,7 @@ async def _drive_execution(
     scope: AuthorizedScope | None,
     keep_failed: bool,
     attempt_id: str,
+    session_preset: PresetSnapshot | None = None,
 ) -> AsyncIterator[Event]:
     settings = get_settings()
     thread_id = thread_id_for(actor_user_id, run_id)
@@ -1314,7 +1339,7 @@ async def _drive_execution(
             # Unproven preloaded message bodies cannot bypass Java projection gate.
             if request.input.targetMessageContent is not None:
                 raise ScopeDenied()
-            cfg = _resolve_provider_config(provider)
+            cfg = _resolve_request_provider_config(request, provider)
     except ScopeDenied:
         yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "scope authorization denied"})
         yield Event("done", rejected)
@@ -1348,11 +1373,29 @@ async def _drive_execution(
                     # A sealed outcome takes precedence over interrupted cleanup.
                     result = dict(finished["result"])
                     saved_request = result.pop("_request", None)
-                    if saved_request:
-                        # The outcome is released under the grant this fetch carries, not the one it was produced under.
-                        saved_request = {**saved_request, "scope": scope.model_dump()}
-                    if saved_request and _needs_resource_authorization(InvokeRequest(**saved_request), result):
-                        if reuse_authorizer is None or not await reuse_authorizer(InvokeRequest(**saved_request), "handover", {"runId": run_id}):
+                    saved_invocation = None
+                    try:
+                        if saved_request:
+                            # Validate all snapshot fields before releasing or rewriting the stored outcome.
+                            saved_invocation = InvokeRequest(**{**saved_request, "scope": scope.model_dump()})
+                            _validate_resume_persona(saved_invocation, scope, run_id, session_preset)
+                        elif session_preset is not None:
+                            raise ScopeDenied()
+                    except (ScopeDenied, ValidationError):
+                        done_sent = True
+                        yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "Stored preset does not match the owned session snapshot"})
+                        yield Event("done", {**rejected, "resumable": True})
+                        return
+                    if session_preset is not None:
+                        try:
+                            _resolve_request_provider_config(saved_invocation, provider)
+                        except ValueError as exc:
+                            done_sent = True
+                            yield Event("error", {"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": str(exc)})
+                            yield Event("done", {**rejected, "resumable": True})
+                            return
+                    if saved_invocation and _needs_resource_authorization(saved_invocation, result):
+                        if reuse_authorizer is None or not await reuse_authorizer(saved_invocation, "handover", {"runId": run_id}):
                             # Denied, not lost: the outcome stays stored for an authorized fetch.
                             done_sent = True
                             yield Event("error", {"code": "AGENT_AUTHZ_40301",
@@ -1395,6 +1438,13 @@ async def _drive_execution(
                     yield Event("done", rejected)
                     return
                 try:
+                    _validate_resume_persona(InvokeRequest(**saved), scope, run_id, session_preset)
+                except (ScopeDenied, ValidationError):
+                    done_sent = True
+                    yield Event("error", {"code": "AGENT_AUTHZ_40301", "message": "Stored preset does not match the owned session snapshot"})
+                    yield Event("done", {**rejected, "resumable": True})
+                    return
+                try:
                     saved, scope = await refresh_checkpoint_scope(graph, store.saver, config, scope)
                 except ScopeDenied:
                     stored = await store.saver.aget_tuple(config)
@@ -1414,7 +1464,7 @@ async def _drive_execution(
                         return
                 graph_input = None
                 try:
-                    cfg = _resolve_provider_config(provider)
+                    cfg = _resolve_request_provider_config(request, provider)
                 except ValueError as exc:
                     done_sent = True
                     yield Event("error", {"code": "AGENT_PARAM_40001", "reason": "CONFIG", "message": str(exc)})

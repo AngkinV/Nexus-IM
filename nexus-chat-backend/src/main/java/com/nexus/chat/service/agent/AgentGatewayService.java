@@ -3,6 +3,7 @@ package com.nexus.chat.service.agent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexus.chat.dto.agent.AgentEnums;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos;
+import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +52,11 @@ public class AgentGatewayService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.nexus.chat.service.agent.memory.AgentContextMemoryService contextMemory;
 
+    // Legacy one-shot calls do not have a persistent session. Every session invoke below
+    // requires this authority; a missing dependency must never turn a bound preset into legacy.
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentSessionService sessionService;
+
     @Value("${agent.python.base-url:http://localhost:8100}")
     private String pythonBaseUrl;
 
@@ -81,10 +87,10 @@ public class AgentGatewayService {
                                                 String sessionId,
                                                 AgentSessionAndChatDtos.SessionChatRequest request) {
         try {
-            Map<String, Object> body = buildInvokeBody(actorUserId, username, traceId, sessionId, request);
+            Map<String, Object> body = buildOwnedInvokeBody(actorUserId, username, traceId, sessionId, request);
             String bodyJson = objectMapper.writeValueAsString(body);
             AgentProviderService.ResolvedProvider provider =
-                    resolveChannel(actorUserId, request.getProviderId());
+                    resolveInvokeChannel(actorUserId, request.getProviderId(), body);
             HttpHeaders headers = buildInternalHeaders(actorUserId, traceId, bodyJson, provider);
 
             HttpEntity<String> entity = new HttpEntity<>(bodyJson, headers);
@@ -97,13 +103,26 @@ public class AgentGatewayService {
             if (!response.getStatusCode().is2xxSuccessful()) {
                 throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Python agent returned non-2xx");
             }
-            return response.getBody() == null ? Map.of() : response.getBody();
+            Map<String, Object> returned = response.getBody();
+            if (snapshotInBody(body) != null) requireValidPresetInvokeResponse(returned);
+            return returned == null ? Map.of() : returned;
         } catch (AgentException e) {
             throw e;
         } catch (Exception e) {
             log.error("invoke agent failed", e);
             throw new AgentException(AgentErrorCode.AGENT_MODEL_50202, "Agent service unavailable");
         }
+    }
+
+    /** Called only in an owned persisted-preset context; never selected by a client flag. */
+    public static void requireValidPresetInvokeResponse(Map<String, Object> response) {
+        if (response == null || !(response.get("result") instanceof Map<?, ?> result)
+                || !(result.get("answer") instanceof String)
+                || !(result.get("finishReason") instanceof String finish) || finish.isBlank())
+            throw new AgentException(AgentErrorCode.AGENT_MODEL_50202,
+                    "Preset invoke returned an invalid response protocol",
+                    Map.of("finishReason", "invalid_output", "reason", "PROTOCOL"));
+        // An explicitly complete answer="", finishReason="stop" is legal; absence is not.
     }
 
     /**
@@ -280,15 +299,14 @@ public class AgentGatewayService {
 
     public void resumePythonRaw(Long actorUserId, String username, String traceId, String sessionId,
                                 String runId, Long providerId, com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope, OutputStream out) throws IOException {
-        Map<String, Object> body = Map.of("actor", Map.of("userId", actorUserId, "username", username),
-                "sessionId", sessionId, "runId", runId, "traceId", traceId, "scope", scope);
-        streamInternal("/v1/agent/runs/resume/stream", actorUserId, traceId, body, providerId, out);
+        streamInternal("/v1/agent/runs/resume/stream", actorUserId, traceId,
+                buildOwnedResumeBody(actorUserId, username, traceId, sessionId, runId, scope), providerId, out);
     }
 
     public void streamPythonRaw(Long actorUserId, String username, String traceId, String sessionId,
                                 AgentSessionAndChatDtos.SessionChatRequest request, OutputStream out) throws IOException {
         streamInternal("/v1/agent/invoke/stream", actorUserId, traceId,
-                buildInvokeBody(actorUserId, username, traceId, sessionId, request), request.getProviderId(), out);
+                buildOwnedInvokeBody(actorUserId, username, traceId, sessionId, request), request.getProviderId(), out);
     }
 
     private void streamInternal(String path, Long actorUserId, String traceId, Map<String, Object> body,
@@ -313,7 +331,8 @@ public class AgentGatewayService {
             }
         }
         try {
-            AgentProviderService.ResolvedProvider provider = handover ? null : resolveChannel(actorUserId, providerId);
+            AgentProviderService.ResolvedProvider provider = handover && snapshotInBody(body) == null
+                    ? null : resolveInvokeChannel(actorUserId, providerId, body);
             for (Map.Entry<String, java.util.List<String>> entry : buildInternalHeaders(actorUserId, traceId, bodyJson, provider).entrySet()) {
                 rb.header(entry.getKey(), entry.getValue().get(0));
             }
@@ -375,6 +394,38 @@ public class AgentGatewayService {
         out.flush();
     }
 
+    private PresetSnapshot ownedPresetSnapshot(Long actorUserId, String sessionId) {
+        if (sessionService == null)
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session authority unavailable");
+        return sessionService.presetSnapshotForUser(actorUserId, sessionId);
+    }
+
+    private Map<String, Object> buildOwnedResumeBody(Long actorUserId, String username, String traceId, String sessionId,
+                                                    String runId, com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope) {
+        if (scope == null || !actorUserId.equals(scope.actorUserId()) || !sessionId.equals(scope.sessionId())
+                || !runId.equals(scope.runId()))
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Resume requires the current owned session scope");
+        PresetSnapshot snapshot = ownedPresetSnapshot(actorUserId, sessionId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("actor", Map.of("userId", actorUserId, "username", username));
+        body.put("sessionId", sessionId); body.put("runId", runId); body.put("traceId", traceId); body.put("scope", scope);
+        // Server-only metadata. The public ResumeRequest explicitly rejects this field.
+        if (snapshot != null) body.put("sessionPresetSnapshot", snapshot);
+        return body;
+    }
+
+    private Map<String, Object> buildOwnedInvokeBody(Long actorUserId, String username, String traceId,
+                                                      String sessionId, AgentSessionAndChatDtos.SessionChatRequest request) {
+        PresetSnapshot snapshot = ownedPresetSnapshot(actorUserId, sessionId);
+        Map<String, Object> body = buildInvokeBody(actorUserId, username, traceId, sessionId, request);
+        if (snapshot != null) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> session = (Map<String, Object>) body.get("session");
+            session.put("presetSnapshot", snapshot);
+        }
+        return body;
+    }
+
     private Map<String, Object> buildInvokeBody(Long actorUserId,
                                                 String username,
                                                 String traceId,
@@ -429,6 +480,22 @@ public class AgentGatewayService {
         options.put("webSearchEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()));
         body.put("options", options);
         return body;
+    }
+
+    private static PresetSnapshot snapshotInBody(Map<String, Object> body) {
+        if (body.get("sessionPresetSnapshot") instanceof PresetSnapshot snapshot) return snapshot;
+        if (body.get("session") instanceof Map<?, ?> session && session.get("presetSnapshot") instanceof PresetSnapshot snapshot)
+            return snapshot;
+        return null;
+    }
+
+    private AgentProviderService.ResolvedProvider resolveInvokeChannel(Long actorUserId, Long providerId,
+                                                                        Map<String, Object> body) {
+        var provider = resolveChannel(actorUserId, providerId);
+        if (provider == null && snapshotInBody(body) != null)
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                    "A preset session requires a configured account model channel");
+        return provider;
     }
 
     /**

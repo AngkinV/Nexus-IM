@@ -136,7 +136,7 @@ async def invoke(request: InvokeRequest, ctx: dict = Depends(verify_internal_sig
             error_reason = event.data.get("reason") or error_reason
             error_message = event.data.get("message") or "model call failed"
     op = request.session.operationType
-    if op in _FAIL_CLOSED_INVOKE_OPS:
+    if op in _FAIL_CLOSED_INVOKE_OPS or request.session.presetSnapshot is not None:
         finish_reason = (final or {}).get("finishReason") or "error"
         output_error = (final or {}).get("outputError")
         if final is None or finish_reason != "stop" or error_message is not None:

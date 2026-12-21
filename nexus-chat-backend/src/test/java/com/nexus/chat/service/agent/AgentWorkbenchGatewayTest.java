@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexus.chat.controller.agent.AgentController;
 import com.nexus.chat.dto.agent.AgentEnums;
+import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
+import com.nexus.chat.model.agent.AgentSession;
+import java.util.Optional;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos.ResumeRequest;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos.SessionChatRequest;
 import com.nexus.chat.exception.agent.AgentErrorCode;
@@ -52,11 +55,75 @@ class AgentWorkbenchGatewayTest {
     private final RestTemplate transport = new RestTemplate();
     private final MockRestServiceServer python = MockRestServiceServer.bindTo(transport).build();
     private final AgentGatewayService gateway = new AgentGatewayService(mapper, new RestTemplateBuilder(), providers);
+    private final AgentWorkbenchTestStore owned = new AgentWorkbenchTestStore();
 
     AgentWorkbenchGatewayTest() {
+        ReflectionTestUtils.setField(gateway, "sessionService", new AgentSessionService(owned.sessions, mock(AgentMemoryService.class)));
         ReflectionTestUtils.setField(gateway, "restTemplate", transport);
         ReflectionTestUtils.setField(gateway, "pythonBaseUrl", "http://python");
         ReflectionTestUtils.setField(gateway, "signingSecret", "test-key");
+    }
+
+    private SessionChatRequest presetRegressionRequest(String sid) {
+        var request = new SessionChatRequest(); request.setOperationType(AgentEnums.OperationType.ASSISTANT_CHAT);
+        request.setInput("hello"); request.setRunId("run_preset_reg01");
+        com.nexus.chat.agent.AgentScopeWireFixture.bind(request, 7L, sid);
+        return request;
+    }
+
+    @Test
+    void ownedLegacyNullComesFromSuccessfulSessionReadAndKeepsOriginalWireShape() {
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertFalse(body.get("session").has("presetSnapshot"));
+            assertEquals("as_test", body.at("/session/sessionId").textValue());
+        }).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"));
+        verify(owned.sessions).findBySessionId("as_test"); python.verify();
+    }
+
+    @Test
+    void ownedPresetFixtureUsesRealSessionServiceAndSendsCompleteSnapshot() {
+        var snapshot = new PresetSnapshot(41L, 0L, "fixture role", "careful", null, "fictional background");
+        var row = new AgentSession(); row.setUserId(7L); row.setSessionId("as_test");
+        row.bindPresetSnapshotJson(snapshot.toJson()); row.setId(1L);
+        when(owned.sessions.findBySessionId("as_test")).thenReturn(Optional.of(row));
+        when(providers.resolveForRequest(7L, null)).thenReturn(Optional.of(new AgentProviderService.ResolvedProvider(
+                91L, "ollama", "fixture", "http://model.invalid", "fixture-model", null)));
+        python.expect(requestTo("http://python/v1/agent/invoke")).andExpect(r -> {
+            var body = mapper.readTree(((MockClientHttpRequest) r).getBodyAsBytes());
+            assertEquals(mapper.readTree(snapshot.toJson()), body.at("/session/presetSnapshot"));
+            assertEquals(6, body.at("/session/presetSnapshot").size());
+            assertTrue(body.at("/session/presetSnapshot/tone").isNull());
+        }).andRespond(withSuccess("{\"result\":{\"answer\":\"ok\",\"finishReason\":\"stop\"}}", MediaType.APPLICATION_JSON));
+        gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"));
+        verify(owned.sessions).findBySessionId("as_test"); python.verify();
+    }
+
+    @Test
+    void foreignAndMissingSessionAreNotNullPresetLegacyCases() {
+        assertEquals(AgentErrorCode.AGENT_AUTHZ_40301, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_foreign", presetRegressionRequest("as_foreign"))).getCode());
+        assertEquals(AgentErrorCode.AGENT_SESSION_40401, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_missing", presetRegressionRequest("as_missing"))).getCode());
+        verifyNoInteractions(providers); python.verify();
+    }
+
+    @Test
+    void storedSessionReadFailureCannotBeConvertedToNullPresetAndRpcSuccess() {
+        when(owned.sessions.findBySessionId("as_test")).thenThrow(new IllegalStateException("synthetic storage read failure"));
+        assertEquals(AgentErrorCode.AGENT_MODEL_50202, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"))).getCode());
+        verify(owned.sessions).findBySessionId("as_test"); verifyNoInteractions(providers); python.verify();
+    }
+
+    @Test
+    void corruptStoredPresetIsNotAQuietLegacyFallback() {
+        var row = new AgentSession(); row.setUserId(7L); row.setSessionId("as_test"); row.bindPresetSnapshotJson("{}"); row.setId(1L);
+        when(owned.sessions.findBySessionId("as_test")).thenReturn(Optional.of(row));
+        assertEquals(AgentErrorCode.AGENT_SYS_50001, assertThrows(AgentException.class,
+                () -> gateway.invokeNonStream(7L, "alice", "trace", "as_test", presetRegressionRequest("as_test"))).getCode());
+        verifyNoInteractions(providers); python.verify();
     }
 
     @Test
@@ -462,18 +529,22 @@ class AgentWorkbenchGatewayTest {
             assertEquals(AgentErrorCode.AGENT_AUTHZ_40301,
                     assertThrows(AgentException.class, () -> controller.ensureSyncSession(req, http)).getCode());
             verify(sessions, never()).create(anyLong(), anyString());
+            verify(sessions, never()).createWithScope(anyLong(), anyString(), any(), any(), any(), any());
 
-            // Member creates once; repeat reuses same sessionId without creating a duplicate
+            // Member creates once through the atomic session+binding entry; repeat still reuses the same sessionId.
             when(members.existsByChatIdAndUserId(5L, 7L)).thenReturn(true);
             when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
             var createdView = new com.nexus.chat.dto.agent.AgentSessionDtos.SessionView();
             createdView.setSessionId("as_sync_1");
             createdView.setTitle("研发群 · 待办提炼");
-            when(sessions.create(7L, "研发群 · 待办提炼")).thenReturn(createdView);
+            createdView.setScope(binding);
+            createdView.setScopeContractVersion(1);
+            when(sessions.createWithScope(7L, "研发群 · 待办提炼", null, null, null, emptySel)).thenReturn(createdView);
             var ownedEntity = new com.nexus.chat.model.agent.AgentSession();
             ownedEntity.setUserId(7L);
             ownedEntity.setSessionId("as_sync_1");
             ownedEntity.setTitle("研发群 · 待办提炼");
+            ownedEntity.initializeScopeContractV1();
             when(sessions.findOwned(7L, "as_sync_1")).thenReturn(java.util.Optional.of(ownedEntity));
             when(sessions.mustOwn(7L, "as_sync_1")).thenReturn(ownedEntity);
             when(workspace.findAttachmentBySourceKey(7L, "as_sync_1", "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.empty());
@@ -487,8 +558,13 @@ class AgentWorkbenchGatewayTest {
             var second = controller.ensureSyncSession(req, http).getBody().getData();
             assertEquals("as_sync_1", second.get("sessionId"));
             assertEquals(true, second.get("reused"));
-            verify(sessions, times(1)).create(7L, "研发群 · 待办提炼");
-            verify(sessions, times(1)).bindEntryChat(7L, "as_sync_1", null);
+            verify(sessions, times(1)).createWithScope(7L, "研发群 · 待办提炼", null, null, null, emptySel);
+            verify(sessions, never()).create(anyLong(), anyString());
+            verify(sessions, never()).bindEntryChat(anyLong(), anyString(), any()); // Binding is inside the service transaction, not a separate controller write.
+            assertEquals(binding, first.get("scope"));
+            assertEquals(binding, second.get("scope"));
+            assertEquals(1, ownedEntity.getScopeContractVersion());
+            verify(scopeService, never()).create(anyLong(), anyString(), any());
 
             // Persisted workspace lookup recovers across fresh reservation state
             when(workspace.findSessionBySourceKey(7L, "chat_5_todos_0011223344556677")).thenReturn(java.util.Optional.of("as_sync_1"));
