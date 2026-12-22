@@ -58,6 +58,19 @@ class TerminalAgentServiceTest {
     }
 
     @Test
+    void explicitProductIsPreservedAndLegacyReportsNeverInferItFromKind() {
+        assertEquals("unknown", report("Legacy report").product());
+        TargetReport codex = new TargetReport("thread_1", "instance_1", "codex", "codex", "Fixture thread",
+                "unknown", null, List.of(), null, null, null, false);
+        TargetView target = controlledExchange(codex, List.of(), List.of()).targets().get(0);
+        assertEquals("codex", target.product());
+        TargetReport invalid = new TargetReport("thread_1", "instance_1", "codex", "not a product", "Fixture thread",
+                "unknown", null, List.of(), null, null, null, false);
+        assertEquals("TERMINAL_INVALID_PRODUCT", assertThrows(ResponseStatusException.class,
+                () -> controlledExchange(invalid, List.of(), List.of())).getReason());
+    }
+
+    @Test
     void acceptsExactUtf16BoundariesForBmpEmojiAndMixedText() {
         String[] names = {"a".repeat(160), EMOJI.repeat(80), "a".repeat(158) + EMOJI};
         String[] texts = {"a".repeat(4096), EMOJI.repeat(2048), "a".repeat(4094) + EMOJI};

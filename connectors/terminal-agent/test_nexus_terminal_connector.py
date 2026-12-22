@@ -15,6 +15,9 @@ SPEC.loader.exec_module(connector)
 
 
 class TerminalConnectorTest(TestCase):
+    def test_target_reports_explicit_product(self):
+        self.assertEqual("codex", connector.thread_snapshot({"id": "thread_1", "turns": []}, "instance_1")["product"])
+
     def test_name_and_event_utf16_boundaries_preserve_whole_characters(self):
         for limit in (connector.MAX_NAME_UNITS, connector.MAX_EVENT_TEXT_UNITS):
             for value, expected in (("a" * limit, "a" * limit),

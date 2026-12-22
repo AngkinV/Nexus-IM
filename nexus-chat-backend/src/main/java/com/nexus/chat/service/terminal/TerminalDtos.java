@@ -13,12 +13,20 @@ public final class TerminalDtos {
             "reconnect", "reattach-best-effort-observation-replay");
     public record RegisterHost(String hostId, String name, String location, boolean confirmed) {}
     public record Connect(String hostId, String connectorInstanceId) {}
-    public record TargetReport(String externalSessionId, String instanceId, String kind, String name,
+    public record TargetReport(String externalSessionId, String instanceId, String kind, String product, String name,
                                String taskState, String activeTurnId, List<String> capabilities, String unsupportedReason,
                                String protocolCommit, String serverUserAgent, boolean protocolVerified) {
+        /** Compatibility for connectors that predate the explicit product field; never infer product from kind. */
+        public TargetReport(String externalSessionId, String instanceId, String kind, String name,
+                            String taskState, String activeTurnId, List<String> capabilities, String unsupportedReason,
+                            String protocolCommit, String serverUserAgent, boolean protocolVerified) {
+            this(externalSessionId, instanceId, kind, "unknown", name, taskState, activeTurnId, capabilities,
+                    unsupportedReason, protocolCommit, serverUserAgent, protocolVerified);
+        }
         public TargetReport(String externalSessionId, String instanceId, String kind, String name,
                             String taskState, String activeTurnId, List<String> capabilities, String unsupportedReason) {
-            this(externalSessionId, instanceId, kind, name, taskState, activeTurnId, capabilities, unsupportedReason, null, null, false);
+            this(externalSessionId, instanceId, kind, "unknown", name, taskState, activeTurnId, capabilities,
+                    unsupportedReason, null, null, false);
         }
     }
     public record EventReport(String externalSessionId, String instanceId, long targetGeneration, long sequence, String type,
@@ -38,7 +46,7 @@ public final class TerminalDtos {
     public record HostView(String hostId, String name, String location, String connectionState, String hostEpoch,
                            Instant lastSeenAt, boolean registered) {}
     public record TargetView(String targetId, String hostId, String hostName, String location, String hostEpoch,
-                             String externalSessionId, String instanceId, long targetGeneration, String kind, String name,
+                             String externalSessionId, String instanceId, long targetGeneration, String kind, String product, String name,
                              String connectionState, String taskState, String activeTurnId, List<String> capabilities,
                              String unsupportedReason, Instant lastSeenAt, long cursor, long firstCursor,
                              String protocolCommit, String serverUserAgent, Map<String, String> controlSemantics) {}

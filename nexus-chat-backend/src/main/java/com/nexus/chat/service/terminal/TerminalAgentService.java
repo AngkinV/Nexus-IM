@@ -39,7 +39,7 @@ public class TerminalAgentService {
     }
     private static final class Target {
         final String id = "et_" + UUID.randomUUID();
-        String external, instance, kind, name, state = "unknown", turn, reason, protocolCommit, serverUserAgent;
+        String external, instance, kind, product, name, state = "unknown", turn, reason, protocolCommit, serverUserAgent;
         long generation, cursor, sequence; Instant seen; boolean present;
         Set<String> capabilities = Set.of();
         final Deque<Event> events = new ArrayDeque<>();
@@ -56,6 +56,11 @@ public class TerminalAgentService {
     private void enabled() { if (!config.isEnabled()) throw error(HttpStatus.SERVICE_UNAVAILABLE, "TERMINAL_DISABLED"); }
     private static String id(String value) {
         if (value == null || !value.matches("[A-Za-z0-9_.:-]{1,160}")) throw error(HttpStatus.BAD_REQUEST, "TERMINAL_INVALID_ID");
+        return value;
+    }
+    private static String product(String value) {
+        if (value == null) return "unknown";
+        if (!value.matches("[A-Za-z0-9_.:-]{1,80}")) throw error(HttpStatus.BAD_REQUEST, "TERMINAL_INVALID_PRODUCT");
         return value;
     }
     private static boolean validUnicode(String value) {
@@ -234,6 +239,7 @@ public class TerminalAgentService {
             id(report.externalSessionId()); id(report.instanceId()); label(report.name(), MAX_NAME_UNITS);
             if (report.taskState() == null || !STATES.contains(report.taskState()) || !("codex".equals(report.kind()) || "claude".equals(report.kind())) ||
                     !reported.add(report.externalSessionId())) throw error(HttpStatus.BAD_REQUEST, "TERMINAL_INVALID_TARGET");
+            product(report.product());
             if (report.activeTurnId() != null) id(report.activeTurnId());
             if (!h.targets.containsKey(report.externalSessionId())) newTargets++;
         }
@@ -254,7 +260,7 @@ public class TerminalAgentService {
                 invalidate(t, "INSTANCE_REPLACED"); t.instance = report.instanceId(); t.generation++;
                 t.events.clear(); t.cursor = t.sequence = 0;
             }
-            t.kind = report.kind(); t.name = report.name(); t.state = report.taskState(); t.turn = report.activeTurnId(); t.seen = now(); t.present = true;
+            t.kind = report.kind(); t.product = product(report.product()); t.name = report.name(); t.state = report.taskState(); t.turn = report.activeTurnId(); t.seen = now(); t.present = true;
             reportCapabilities(h, t, report);
         }
         List<EventAck> eventAcks = new ArrayList<>();
@@ -435,7 +441,7 @@ public class TerminalAgentService {
             if (t.capabilities.contains("send") && "running".equals(t.state) && t.turn != null) caps.add("send");
             if (t.capabilities.contains("stop") && "running".equals(t.state) && t.turn != null) caps.add("stop");
         }
-        return new TargetView(t.id, h.id, h.name, h.location, h.epoch, t.external, t.instance, t.generation, t.kind, t.name,
+        return new TargetView(t.id, h.id, h.name, h.location, h.epoch, t.external, t.instance, t.generation, t.kind, t.product, t.name,
                 connection, live(h) && t.present ? t.state : "unknown", t.turn, caps,
                 unresolved(t) ? (t.commands.values().stream().anyMatch(TerminalAgentService::awaitingInterrupt) ? "INTERRUPT_AWAITING_EVENT" : "COMMAND_OUTCOME_UNKNOWN") : t.reason, t.seen, t.cursor, t.events.isEmpty() ? t.cursor + 1 : t.events.getFirst().cursor(),
                 t.protocolCommit, t.serverUserAgent, CODEX_CONTROL_SEMANTICS);

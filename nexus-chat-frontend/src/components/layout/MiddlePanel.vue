@@ -2,7 +2,8 @@
   <div class="middle-panel" :class="{ 'module-middle': !isAiAssistant }">
     <!-- AI Assistant view (Mode A) -->
     <template v-if="isAiAssistant">
-      <AgentChatView ref="agentChatRef" />
+      <AgentChatView v-show="!isTerminalDetail" ref="agentChatRef" />
+      <ExternalTerminalDetail v-if="isTerminalDetail" />
     </template>
 
     <!-- Prism c2 / c3: directory detail cards for the selected contact / group -->
@@ -275,6 +276,8 @@ import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import HomeWelcome from '@/components/standby/HomeWelcome.vue'
 import '@/styles/chat-reference.css'
 import AgentChatView from '@/components/agent/AgentChatView.vue'
+import ExternalTerminalDetail from '@/components/agent/ExternalTerminalDetail.vue'
+import { useExternalTerminalStore } from '@/stores/externalTerminal'
 import ContactDetail from '@/components/contact/ContactDetail.vue'
 import GroupDetail from '@/components/chat/GroupDetail.vue'
 import { useContactStore } from '@/stores/contact'
@@ -298,6 +301,7 @@ const chatStore = useChatStore()
 const messageStore = useMessageStore()
 const userStore = useUserStore()
 const callStore = useCallStore(), agentStore = useAgentStore()
+const terminalStore = useExternalTerminalStore()
 const activeView = inject('activeView', ref('chats'))
 const displayTarget = inject('displayTarget', ref(null)), navigationGeneration = inject('navigationGeneration', ref(0))
 const openMainTarget = inject('openMainTarget', async () => false)
@@ -315,6 +319,7 @@ const ownsTarget = kind => panelAlive && displayTarget.value?.kind === kind && d
   String(displayTarget.value.owner) === String(userStore.currentUser?.id) && sameAccountSession(displayTarget.value.account, userStore.captureSession())
 const isAiAssistant = computed(() => activeView.value === 'ai' && ownsTarget('agent') &&
   displayTarget.value.sessionId === (agentStore.sessionId || null) && chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID)
+const isTerminalDetail = computed(() => isAiAssistant.value && Boolean(terminalStore.selectedTargetId))
 const isImConversation = computed(() => activeView.value === 'chats' && ownsTarget('chat') &&
   String(displayTarget.value.id) === String(chatStore.activeChat?.id) && chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID && chatStore.activeChat?.type !== 'AI')
 const { t } = useI18n()

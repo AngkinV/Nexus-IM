@@ -505,6 +505,7 @@
               >
                 <span class="wb-term-pill-name">{{ targetDisplayName(target) }}</span>
                 <span class="wb-online-dot" :class="terminalDotClass(target)" aria-hidden="true"></span>
+                <span class="wb-term-pill-meta">{{ targetStateLabel(target) }}</span>
               </button>
             </div>
 
@@ -538,6 +539,41 @@
                 </div>
               </div>
             </div>
+
+            <div class="wb-terminal-guide" data-purpose="local-session-observation">
+              <div class="wb-splice-row">
+                <strong>{{ t('localSessionObservation') }}</strong>
+                <span>{{ t('localSetupState', { state: terminalStore.localSetup.status }) }}</span>
+              </div>
+              <div class="wb-splice-icons" role="group" :aria-label="t('localProductSelection')">
+                <label v-for="product in localObservationProducts" :key="product.id" class="wb-splice-stat">
+                  <input type="checkbox" :value="product.id" v-model="selectedLocalObservationProducts" :disabled="terminalStore.localSetupBusy">
+                  {{ t(product.label) }}
+                </label>
+              </div>
+              <div class="wb-splice-icons">
+                <button type="button" class="wb-mini-icon" :disabled="terminalStore.localSetupBusy" @click="checkLocalObservation">{{ t('checkLocalObservation') }}</button>
+                <button type="button" class="wb-mini-icon" :disabled="!canEnableLocalObservation || terminalStore.localSetupBusy" @click="enableLocalObservation">{{ t('enableLocalObservation') }}</button>
+                <button type="button" class="wb-mini-icon" :disabled="!canRevokeLocalObservation || terminalStore.localSetupBusy" @click="confirmRevokeLocalObservation">{{ t('revokeLocalObservation') }}</button>
+              </div>
+              <p role="status">{{ t('localDiscoveryState', { state: terminalStore.localDiscovery.status }) }}</p>
+              <p v-if="terminalStore.localDiscovery.observationErrors?.length" role="status">{{ t('localObservationErrors', { count: terminalStore.localDiscovery.observationErrors.length }) }}</p>
+              <ul v-if="terminalStore.localProcesses.length" class="wb-terminal-observed-sessions is-processes">
+                <li v-for="process in terminalStore.localProcesses" :key="process.id">
+                  <strong>{{ localProductName(process.agentKind) }}</strong>
+                  <span>{{ process.processAlive ? t('processOnline') : t('processOffline') }}</span>
+                </li>
+              </ul>
+              <ul v-if="terminalStore.localSessions.length" class="wb-terminal-observed-sessions is-sessions">
+                <li v-for="session in terminalStore.localSessions" :key="`${session.id}:${session.instanceId}:${session.lifecycleGeneration}`">
+                  <strong>{{ localProductName(session.agentKind) }}</strong>
+                  <span>{{ t('observedSessionState.' + session.lifecycle) }}</span>
+                  <code v-if="session.sessionId">{{ session.sessionId }}</code>
+                  <span v-if="session.agentKind === 'pi-cli'">{{ t('observedTaskState.' + session.taskState) }}</span>
+                </li>
+              </ul>
+              <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
+            </div>
           </article>
 
           <!-- Block 3: 远程终端 (Dynamic count by Java location === 'remote', horizontal scroll switcher) -->
@@ -547,6 +583,7 @@
                 <h3>{{ t('remoteTerminal') }}</h3>
                 <span v-if="terminalStore.remoteTargets.length" class="wb-count-pill">{{ t('targetCount', { n: terminalStore.remoteTargets.length }) }}</span>
               </span>
+              <button type="button" class="wb-mini-icon" @click="openRemoteHostDialog">{{ t('pairRemoteHost') }}</button>
               <button
                 type="button"
                 role="switch"
@@ -580,6 +617,7 @@
               >
                 <span class="wb-term-pill-name">{{ targetDisplayName(target) }}</span>
                 <span class="wb-online-dot" :class="terminalDotClass(target)" aria-hidden="true"></span>
+                <span class="wb-term-pill-meta">{{ targetStateLabel(target) }}</span>
               </button>
             </div>
 
@@ -615,6 +653,31 @@
               </div>
             </div>
           </article>
+
+          <el-dialog v-model="remoteHostDialogOpen" append-to-body destroy-on-close width="min(480px, 94vw)" :title="t('pairRemoteHost')" class="wb-overlay" @closed="closeRemoteHostDialog">
+            <div class="wb-remote-host-dialog">
+              <p>{{ t('remotePairingBoundary') }}</p>
+              <ul v-if="terminalStore.remoteHosts.length" class="wb-remote-host-list">
+                <li v-for="host in terminalStore.remoteHosts" :key="host.hostId">
+                  <span>{{ host.name }} · {{ host.connectionState }}</span>
+                  <button v-if="host.registered && host.connectionState !== 'revoked'" type="button" :disabled="remoteHostBusy" @click="revokeRemoteHost(host)">{{ t('revokeRemoteHost') }}</button>
+                </li>
+              </ul>
+              <p v-if="!availableRemoteHosts.length">{{ t('remoteHostsNone') }}</p>
+              <form @submit.prevent="registerRemoteHost">
+                <label>{{ t('remoteHostId') }}
+                  <select v-model="remoteHostId" required>
+                    <option value="" disabled>—</option>
+                    <option v-for="host in availableRemoteHosts" :key="host.hostId" :value="host.hostId">{{ host.hostId }}</option>
+                  </select>
+                </label>
+                <label>{{ t('remoteHostName') }}<input v-model="remoteHostName" maxlength="100" required></label>
+                <label><input v-model="remoteHostConfirmed" type="checkbox" required> {{ t('confirmRemoteHostRegistration') }}</label>
+                <button type="submit" :disabled="remoteHostBusy || !remoteHostConfirmed || !remoteHostId">{{ t('pairRemoteHost') }}</button>
+              </form>
+              <p v-if="remoteHostError" role="alert">{{ remoteHostError }}</p>
+            </div>
+          </el-dialog>
 
           <!-- Workspace Tab Exclusive Context Block: Real Authorized Scope / KB / Session Files (Zero Fake Directories) -->
           <div v-if="sectionView === 'splice'" data-workspace-context class="wb-pulse-section">
@@ -773,6 +836,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useExternalTerminalStore } from '@/stores/externalTerminal'
+import { LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, LOCAL_OBSERVATION_PRODUCT_IDS, enabledLocalObservationProducts } from '@/services/terminalApi'
 import { useUserStore } from '@/stores/user'
 import {
   HEATMAP_CAPACITY_FUSED,
@@ -811,6 +875,16 @@ const { t } = useI18n({ messages: {
     enableLocalObserve: 'Check local external terminal status', enableRemoteTerminal: 'Check remote terminal connection',
     localProcessStrip: 'Local terminal processes', processActivity: 'Process activity', processUnmonitored: 'No local process samples (not monitored)',
     enableMonitor: 'Check status', monitorActive: 'Connected', checking: 'Checking…',
+    localSessionObservation: 'Local session observation', localProductSelection: 'Local observation products', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
+    localSetupState: 'Setup: {state}', localDiscoveryState: 'Discovery: {state}', localObservationErrors: '{count} observation record(s) rejected.',
+    processOnline: 'Process online', processOffline: 'Process not running', checkLocalObservation: 'Check', enableLocalObservation: 'Enable observation', revokeLocalObservation: 'Revoke observation',
+    noObservedSessions: 'No locally observed sessions. Process and session observation is metadata-only and requires native consent.',
+    observedSessionState: { live: 'Live process', ended: 'Ended', unmatched: 'Process unverified' },
+    observedTaskState: { idle: 'Idle', running: 'Running', aborted: 'Aborted', ended: 'Ended', unknown: 'Unknown' },
+    confirmRevokeLocalObservation: 'Revoke local observation for the selected products?',
+    pairRemoteHost: 'Pair remote host', revokeRemoteHost: 'Revoke remote host', remoteHostId: 'Configured host ID', remoteHostName: 'Display name',
+    confirmRemoteHostRegistration: 'I confirm this remote host is configured for my account.', remotePairingBoundary: 'Pairing only registers a host already configured for this account; it does not start a connector or create a terminal session.',
+    remoteHostsNone: 'No unregistered remote host is available for pairing.', remoteHostRegistered: 'Host registration completed.',
     localObserverNotConnected: 'Local connector not connected', claudeUnsupported: 'Attach control unsupported',
     remoteDisconnected: 'Remote node not connected', terminalServiceDisabled: 'Terminal service disabled',
     terminalUnauthorized: 'Authorization required', terminalUnavailable: 'Status unavailable', connectedTargetsCount: '{n} connected',
@@ -864,7 +938,17 @@ const { t } = useI18n({ messages: {
     localExternalTerminals: '本机外部终端', remoteTerminal: '远程终端',
     enableLocalObserve: '检查本机外部终端连接状态', enableRemoteTerminal: '检查远程终端连接状态',
     localProcessStrip: '本机终端进程', processActivity: '进程活跃度', processUnmonitored: '未监控（无真实进程采样）',
-    enableMonitor: '启用监控', monitorActive: '已连接', checking: '检查中…',
+    enableMonitor: '检查状态', monitorActive: '已连接', checking: '检查中…',
+    localSessionObservation: '本机会话观察', localProductSelection: '本机观察产品', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
+    localSetupState: '设置：{state}', localDiscoveryState: '发现状态：{state}', localObservationErrors: '已拒收 {count} 条观察记录。',
+    processOnline: '进程在线', processOffline: '进程未运行', checkLocalObservation: '检查', enableLocalObservation: '启用观察', revokeLocalObservation: '撤销观察',
+    noObservedSessions: '暂无本机观察会话。进程与会话观察仅传递 metadata，并需原生授权。',
+    observedSessionState: { live: '进程在线', ended: '已结束', unmatched: '进程未确认' },
+    observedTaskState: { idle: '空闲', running: '运行中', aborted: '已中止', ended: '已结束', unknown: '未知' },
+    confirmRevokeLocalObservation: '撤销所选产品的本机观察？',
+    pairRemoteHost: '配对远程主机', revokeRemoteHost: '撤销远程主机', remoteHostId: '已配置主机 ID', remoteHostName: '显示名称',
+    confirmRemoteHostRegistration: '我确认该远程主机已为当前账号配置。', remotePairingBoundary: '配对仅登记已为当前账号配置的主机；不会启动连接器或创建终端会话。',
+    remoteHostsNone: '没有可配对的未登记远程主机。', remoteHostRegistered: '主机登记已完成。',
     localObserverNotConnected: '本机观察组件未连接', claudeUnsupported: '不支持 attach 控制面',
     remoteDisconnected: '远程节点未连接', terminalServiceDisabled: '终端服务未启用',
     terminalUnauthorized: '鉴权失败或未登录', terminalUnavailable: '状态读取失败', connectedTargetsCount: '已连接 {n} 项',
@@ -897,7 +981,106 @@ const settings = useSettingsStore()
 const knowledgeStore = useKnowledgeStore()
 const workspace = useAgentWorkspaceStore()
 const terminalStore = useExternalTerminalStore()
+const stopTerminalObserving = terminalStore.observe()
 const user = useUserStore()
+const selectedLocalObservationProducts = ref([...LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS])
+const localObservationProducts = [
+  { id: 'claude-code', label: 'localProductClaude' },
+  { id: 'pi-cli', label: 'localProductPi' },
+  { id: 'codex', label: 'localProductCodex' }
+]
+const enabledLocalProducts = computed(() => enabledLocalObservationProducts(terminalStore.localSetup, user.currentUser?.id))
+const canEnableLocalObservation = computed(() => selectedLocalObservationProducts.value.some(kind =>
+  LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind) && terminalStore.localSetup.products?.[kind]?.available === true &&
+  !enabledLocalProducts.value.includes(kind)))
+const canRevokeLocalObservation = computed(() => enabledLocalProducts.value.some(kind => selectedLocalObservationProducts.value.includes(kind)))
+const remoteHostDialogOpen = ref(false), remoteHostBusy = ref(false), remoteHostError = ref('')
+const remoteHostId = ref(''), remoteHostName = ref(''), remoteHostConfirmed = ref(false), remoteHostAccount = ref(null)
+const remoteHostSequence = ref(0)
+const availableRemoteHosts = computed(() => terminalStore.remoteHosts.filter(host => !host.registered))
+function remoteHostAccountCurrent(ticket) {
+  if (!ticket) return false
+  const current = user.captureSession()
+  return Boolean(current.token) && ticket.owner === current.owner && ticket.token === current.token &&
+    ticket.revision === current.revision && ticket.storedToken === current.storedToken && ticket.storedUser === current.storedUser
+}
+function currentRemoteHostDialog(sequence = remoteHostSequence.value) {
+  return listAlive && sequence === remoteHostSequence.value && remoteHostDialogOpen.value && remoteHostAccountCurrent(remoteHostAccount.value)
+}
+async function openRemoteHostDialog() {
+  if (!user.isLoggedIn) return false
+  const sequence = ++remoteHostSequence.value
+  remoteHostAccount.value = user.captureSession(); remoteHostDialogOpen.value = true; remoteHostBusy.value = false; remoteHostError.value = ''
+  remoteHostId.value = ''; remoteHostName.value = ''; remoteHostConfirmed.value = false
+  try { await terminalStore.refreshHosts() }
+  catch (error) { if (currentRemoteHostDialog(sequence)) remoteHostError.value = error?.message || t('terminalUnavailable') }
+  return currentRemoteHostDialog(sequence)
+}
+function closeRemoteHostDialog() {
+  ++remoteHostSequence.value; remoteHostDialogOpen.value = false; remoteHostAccount.value = null
+  remoteHostBusy.value = false; remoteHostConfirmed.value = false
+}
+async function registerRemoteHost() {
+  const sequence = remoteHostSequence.value
+  if (!currentRemoteHostDialog(sequence) || !remoteHostConfirmed.value || !remoteHostId.value || remoteHostBusy.value) return false
+  remoteHostBusy.value = true; remoteHostError.value = ''
+  try {
+    await terminalStore.registerHost({ hostId: remoteHostId.value, name: remoteHostName.value.trim(), location: 'remote', confirmed: true })
+    if (!currentRemoteHostDialog(sequence)) return false
+    remoteHostConfirmed.value = false; remoteHostId.value = ''; remoteHostName.value = ''
+    ElMessage.success(t('remoteHostRegistered'))
+    await terminalStore.refreshList()
+    return currentRemoteHostDialog(sequence)
+  } catch (error) {
+    if (currentRemoteHostDialog(sequence)) remoteHostError.value = error?.response?.data?.message || error?.message || t('terminalUnavailable')
+    return false
+  } finally { if (currentRemoteHostDialog(sequence)) remoteHostBusy.value = false }
+}
+async function revokeRemoteHost(host) {
+  const sequence = remoteHostSequence.value
+  if (!currentRemoteHostDialog(sequence) || !host?.hostId || !host.registered || remoteHostBusy.value) return false
+  try {
+    await ElMessageBox.confirm(`${t('revokeRemoteHost')}: ${host.name} (${host.hostId})`, t('pairRemoteHost'), {
+      confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning'
+    })
+  } catch { return false }
+  if (!currentRemoteHostDialog(sequence)) return false
+  remoteHostBusy.value = true
+  try {
+    await terminalStore.revokeHost(host.hostId)
+    return currentRemoteHostDialog(sequence)
+  } catch (error) {
+    if (currentRemoteHostDialog(sequence)) remoteHostError.value = error?.message || t('terminalUnavailable')
+    return false
+  } finally { if (currentRemoteHostDialog(sequence)) remoteHostBusy.value = false }
+}
+watch(() => [user.currentUser?.id, user.token, user.captureSession().revision], () => {
+  ++remoteHostSequence.value; remoteHostDialogOpen.value = false; remoteHostAccount.value = null
+  remoteHostBusy.value = false; remoteHostError.value = ''; remoteHostConfirmed.value = false
+}, { flush: 'sync' })
+
+async function checkLocalObservation() {
+  await terminalStore.refreshLocalSetup()
+  if (enabledLocalObservationProducts(terminalStore.localSetup, user.currentUser?.id).length) await terminalStore.refreshLocalProcesses()
+}
+async function enableLocalObservation() {
+  if (!canEnableLocalObservation.value || terminalStore.localSetupBusy) return false
+  return terminalStore.setupLocalObservation([...selectedLocalObservationProducts.value])
+}
+async function confirmRevokeLocalObservation() {
+  const products = selectedLocalObservationProducts.value.filter(kind => enabledLocalProducts.value.includes(kind))
+  if (!products.length || terminalStore.localSetupBusy) return false
+  try {
+    await ElMessageBox.confirm(t('confirmRevokeLocalObservation'), t('localSessionObservation'), {
+      confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning'
+    })
+    return await terminalStore.revokeLocalObservation(products)
+  } catch { return false }
+}
+function localProductName(kind) {
+  const label = localObservationProducts.find(product => product.id === kind)?.label
+  return label ? t(label) : kind
+}
 
 const activeView = inject('activeView', ref('ai'))
 const navigationGeneration = inject('navigationGeneration', ref(0))
@@ -942,6 +1125,8 @@ watch(
 )
 onBeforeUnmount(() => {
   listAlive = false
+  stopTerminalObserving()
+  closeRemoteHostDialog()
   ++actionGeneration
   terminalStore.clearSelectedTargetEvents()
   closeOwnedConfirmation()

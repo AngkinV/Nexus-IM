@@ -47,6 +47,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/app/**").permitAll() // 版本检查
                 .requestMatchers("/internal/funnel/readiness").permitAll() // Funnel profile supplies a loopback-only safety probe; gateway blocks this path.
                 .requestMatchers("/internal/agent/**").permitAll() // Python Agent <-> Java internal API（Bearer token 校验：publish 在控制器内，MCP 在 AgentInternalTokenFilter）
+                .requestMatchers("/api/local-agent-discovery/**").authenticated()
                 .anyRequest().authenticated()
             )
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
@@ -66,6 +67,15 @@ public class SecurityConfig {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        // Exact native origin only on the local namespace; this is NOT authorization or a proxy bypass.
+        CorsConfiguration localDiscovery = new CorsConfiguration();
+        localDiscovery.setAllowedOrigins(java.util.List.of("nexus-local-agent://device"));
+        localDiscovery.setAllowedMethods(java.util.List.of("GET", "POST"));
+        localDiscovery.setAllowedHeaders(java.util.List.of("Authorization", "Content-Type", "Origin",
+                "X-Nexus-Local-Instance", "X-Nexus-Local-Device", "X-Nexus-Local-Timestamp",
+                "X-Nexus-Local-Nonce", "X-Nexus-Local-Proof"));
+        localDiscovery.setAllowCredentials(false);
+        source.registerCorsConfiguration("/api/local-agent-discovery/**", localDiscovery);
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }
