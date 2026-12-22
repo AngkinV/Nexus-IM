@@ -41,19 +41,22 @@ function clearOwnedRecords(p) {
     const records = names.map(name => {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error('CLAUDE_HOOK_INVALID_REGISTRY')
       const file = path.join(p.sessions, name), bytes = F.readBytes(file), r = JSON.parse(bytes.toString('utf8'))
-      if (!H.validRecord(r) || name !== F.digest(r.sessionId + '\n' + r.pid + '\n' + r.processStartEpochSeconds) + '.json') throw new Error('CLAUDE_HOOK_INVALID_REGISTRY')
+      if (!H.validRecord(r) || name !== F.sessionKey(r.sessionId, r.pid, r.processStartEpochSeconds, r.processStartNanos) + '.json') throw new Error('CLAUDE_HOOK_INVALID_REGISTRY')
       return { file, hash: F.digest(bytes) }
     })
     for (const record of records) F.removeFile(record.file, record.hash)
     return records.length
   })
 }
-function hookState({ home, epoch, enabled }) {
-  if (typeof epoch !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(epoch) || typeof enabled !== 'boolean') throw new Error('CLAUDE_HOOK_INVALID_CONSENT')
+function hookState({ home, epoch, enabled, workspaceBinding = false, terminalFocus = false }) {
+  if (typeof epoch !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(epoch) ||
+      typeof enabled !== 'boolean' || typeof workspaceBinding !== 'boolean' || typeof terminalFocus !== 'boolean') throw new Error('CLAUDE_HOOK_INVALID_CONSENT')
   const p = F.paths(home); F.prepare(p)
-  F.writeJson(p.hookState, { version: 1, enabled, authorizationEpoch: epoch })
+  F.writeJson(p.hookState, { version: 1, enabled, authorizationEpoch: epoch,
+    ...(workspaceBinding ? { workspaceBinding: true } : {}), ...(terminalFocus ? { terminalFocus: true } : {}) })
 }
-function installHooks({ home, execPath, epoch, afterSettingsWrite = () => {} }) {
+function installHooks({ home, execPath, epoch, workspaceBinding = false, terminalFocus = false, afterSettingsWrite = () => {} }) {
+  if (typeof workspaceBinding !== 'boolean' || typeof terminalFocus !== 'boolean') throw new Error('CLAUDE_HOOK_INVALID_CONSENT')
   const p = F.paths(home); F.prepare(p)
   if (typeof execPath !== 'string' || !path.isAbsolute(execPath) || /[\x00-\x1f]/.test(execPath)) throw new Error('CLAUDE_HOOK_RUNTIME_UNSUPPORTED')
   const executable = fs.statSync(execPath)
@@ -72,9 +75,9 @@ function installHooks({ home, execPath, epoch, afterSettingsWrite = () => {} }) 
     const merged = { ...value, hooks: { ...(value.hooks || {}) } }
     for (const event of Object.keys(own)) merged.hooks[event] = [...(merged.hooks[event] || []), own[event]]
     const bytes = Buffer.from(JSON.stringify(merged, null, 2) + '\n'), installedHash = F.digest(bytes)
-    hookState({ home, epoch, enabled: false })
+    hookState({ home, epoch, enabled: false, workspaceBinding, terminalFocus })
     clearOwnedRecords(p) // Old grant epochs cannot exhaust the registry after a new explicit setup.
-    for (const name of ['local-discovery-files.cjs', 'local-claude-hook.cjs']) {
+    for (const name of ['local-discovery-files.cjs', 'local-terminal-focus.cjs', 'local-terminal-metadata.m', 'local-claude-hook.cjs']) {
       F.atomicWrite(path.join(p.native, name), fs.readFileSync(path.join(__dirname, name)))
     }
     const manifest = { version: 1, command, createdSettings: previous?.createdSettings ?? original === null,
@@ -132,7 +135,7 @@ function installationStatus(home) {
   try {
     const s = F.readJson(p.hookState, 16384, { missing: true }), manifest = F.readJson(p.manifest, 16384, { missing: true })
     return manifest?.phase === 'recovery_required' ? 'recovery_required'
-      : manifest?.phase === 'installed' && s?.enabled === true ? 'installed' : 'not_installed'
+      : manifest?.phase === 'installed' && H.validState(s) && s.enabled === true ? 'installed' : 'not_installed'
   } catch { return 'unavailable' }
 }
 module.exports = { installHooks, uninstallHooks, disableHooks, hookState, installationStatus, settings, entries, strip, clearOwnedRecords }

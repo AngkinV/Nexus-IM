@@ -362,9 +362,9 @@
         >
           <div class="wb-module-head">
             <h2>{{ t('workspaceAndTerminals') }}</h2>
-            <span class="wb-online-badge" :class="{ 'is-online': terminalStore.onlineCount > 0 }">
+            <span class="wb-online-badge" :class="{ 'is-online': terminalStore.localLiveSessionCount > 0 }">
               <span class="wb-online-dot" aria-hidden="true"></span>
-              <span>{{ t('onlineCount', { n: terminalStore.onlineCount }) }}</span>
+              <span>{{ t('onlineCount', { n: terminalStore.localLiveSessionCount }) }}</span>
             </span>
           </div>
 
@@ -423,6 +423,9 @@
                 @click="toggleWorkspaceSection"
               >
                 <span class="wb-splice-stat">{{ t('workspaceSummary', { files: loadedFiles.length, done: completedTasks, total: loadedTasks.length }) }}</span>
+                <svg class="wb-summary-chevron" :class="{ 'is-collapsed': !workspaceExpanded }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
               </button>
             </div>
 
@@ -462,117 +465,232 @@
                 <span><strong>{{ file.fileName }}</strong><small>{{ t('loadedFile') }}</small></span>
               </button>
               <p v-if="!visibleFiles.length" class="wb-sidebar-empty">{{ t('noFiles') }}</p>
+              <h4>{{ t('workspaceCliSessions') }}</h4>
+              <div v-if="terminalStore.liveLocalSessions.length" class="wb-ws-cli-list no-scrollbar">
+                <div v-for="session in terminalStore.liveLocalSessions" :key="localSessionKey(session)" class="wb-workspace-item local-cli-workspace">
+                  <div class="local-cli-ws-head">
+                    <span class="wb-cli-product-tag">
+                      <svg v-if="session.agentKind === 'claude-code'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                        <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
+                      </svg>
+                      <svg v-else class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m4 17 6-6-6-6M12 19h8" />
+                      </svg>
+                      <span>{{ localProductName(session.agentKind) }}</span>
+                    </span>
+                    <span class="wb-cli-state-chip">{{ t('observedTaskState.' + session.taskState) }}</span>
+                  </div>
+                  <code class="local-cli-ws-id" :title="session.sessionId">{{ session.sessionId }}</code>
+                  <small class="local-cli-ws-cwd" :title="session.cwd || t('workspaceNotReported')">{{ session.cwd || t('workspaceNotReported') }}</small>
+                  <small class="local-cli-ws-source">{{ t('localSessionSourceEvent', { source: session.source, event: session.event }) }}</small>
+                  <small v-if="localSessionResumeReason(session)" class="local-cli-blocker">{{ t(localSessionResumeReason(session)) }}</small>
+                  <el-button size="small" plain class="local-cli-open" :disabled="Boolean(localSessionResumeReason(session)) || terminalStore.localSessionOpening || terminalStore.localSetupBusy"
+                    :title="localSessionResumeReason(session) ? t(localSessionResumeReason(session)) : localSessionOpenLabel(session)"
+                    @click="openLocalSession(session)">{{ localSessionOpenLabel(session) }}</el-button>
+                </div>
+              </div>
+              <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
             </div>
           </article>
 
-          <!-- Block 2: 本机外部终端 (Dynamic count by Java location === 'local', horizontal scroll switcher) -->
+          <!-- Block 2: native-authorized live CLI sessions; never remote connector targets or process-only rows. -->
           <article class="wb-splice-block" data-terminal-group="local">
             <div class="wb-splice-row">
               <span class="wb-splice-title-wrap">
                 <h3>{{ t('localExternalTerminals') }}</h3>
-                <span v-if="terminalStore.localTargets.length" class="wb-count-pill">{{ t('targetCount', { n: terminalStore.localTargets.length }) }}</span>
+                <span v-if="terminalStore.localLiveSessionCount" class="wb-count-pill">{{ t('targetCount', { n: terminalStore.localLiveSessionCount }) }}</span>
               </span>
               <button
                 type="button"
                 role="switch"
                 class="wb-switch"
-                :class="{ 'is-on': terminalStore.localConnected }"
-                :aria-checked="String(terminalStore.localConnected)"
+                :class="{ 'is-on': enabledLocalProducts.length > 0 }"
+                :aria-checked="String(enabledLocalProducts.length > 0)"
                 :aria-label="t('enableLocalObserve')"
-                :disabled="terminalStore.loading"
+                :disabled="terminalStore.localSetupBusy"
                 @click="onToggleLocalTerminals"
               >
                 <span class="wb-switch-thumb" aria-hidden="true"></span>
               </button>
             </div>
 
-            <!-- Dynamic Horizontal Scroll Strip for Local Targets -->
-            <div
-              v-if="terminalStore.localTargets.length"
-              class="wb-term-pills no-scrollbar"
-              role="tablist"
-              :aria-label="t('localExternalTerminals')"
-            >
+            <!-- Horizontal Product Switcher Strip (Real CLI Products Only: Claude Code, Pi CLI, Codex) -->
+            <div class="wb-local-product-strip no-scrollbar" role="tablist" :aria-label="t('localProductSelection')">
               <button
-                v-for="target in terminalStore.localTargets"
-                :key="target.targetId"
+                v-for="product in localObservationProducts"
+                :key="product.id"
                 type="button"
                 role="tab"
-                class="wb-term-pill"
-                :class="{ 'is-active': terminalStore.selectedTargetId === target.targetId }"
-                :aria-selected="String(terminalStore.selectedTargetId === target.targetId)"
-                @click="onSelectTerminalTarget(target, 'local')"
+                class="wb-local-product-pill"
+                :class="{ 'is-active': selectedLocalProduct === product.id, 'is-unsupported': terminalStore.localSetup.products?.[product.id]?.status === 'unsupported' }"
+                :aria-selected="String(selectedLocalProduct === product.id)"
+                :title="`${t(product.label)} · ${localProductStatus(product.id)}`"
+                @click="selectLocalProduct(product.id)"
               >
-                <span class="wb-term-pill-name">{{ targetDisplayName(target) }}</span>
-                <span class="wb-online-dot" :class="terminalDotClass(target)" aria-hidden="true"></span>
-                <span class="wb-term-pill-meta">{{ targetStateLabel(target) }}</span>
+                <svg v-if="product.id === 'claude-code'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
+                </svg>
+                <svg v-else-if="product.id === 'pi-cli'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
+                </svg>
+                <svg v-else class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m4 17 6-6-6-6M12 19h8" />
+                </svg>
+                <span class="wb-local-product-name">{{ t(product.label) }}</span>
+                <span v-if="localProductSessionCount(product.id)" class="wb-local-product-count">{{ localProductSessionCount(product.id) }}</span>
+                <span class="wb-online-dot" :class="localProductDotClass(product.id)" aria-hidden="true"></span>
               </button>
             </div>
 
-            <div class="wb-splice-foot">
-              <div class="wb-splice-icons">
-                <span class="wb-splice-icon-chip is-indigo" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="m4 17 6-6-6-6M12 19h8" />
+            <!-- Selected Product / Local Observation Summary Row -->
+            <div class="wb-local-detail-row">
+              <span class="wb-local-detail-cmd" :title="selectedLocalDetailLeft">
+                <button
+                  v-if="selectedLocalProduct !== 'all'"
+                  type="button"
+                  class="wb-local-filter-reset"
+                  @click="selectedLocalProduct = 'all'"
+                >{{ t('showAllProducts') }}</button>
+                <span class="wb-local-detail-cmd-text">{{ selectedLocalDetailLeft }}</span>
+              </span>
+              <span class="wb-local-detail-right">
+                <span class="wb-local-detail-status" :title="selectedLocalDetailRight">{{ selectedLocalDetailRight }}</span>
+                <button
+                  type="button"
+                  class="wb-local-config-toggle"
+                  :aria-expanded="String(localAuthExpanded)"
+                  @click="localConfigOpen = !localAuthExpanded"
+                >
+                  <span>{{ t('localAuthSettings') }}</span>
+                  <svg class="wb-summary-chevron" :class="{ 'is-collapsed': !localAuthExpanded }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
                   </svg>
-                </span>
-              </div>
-              <span class="wb-splice-stat">{{ localTerminalStatusText }}</span>
+                </button>
+              </span>
             </div>
 
-            <div v-if="terminalGuide === 'local' || (selectedLocalTarget && sectionView === 'splice')" class="wb-terminal-guide" role="status">
-              <p>{{ localGuideText }}</p>
-              <div v-if="selectedLocalTarget" class="wb-terminal-detail">
-                <div class="wb-terminal-detail-head">
-                  <span class="wb-terminal-detail-cmd">{{ targetMetaLine(selectedLocalTarget) }}</span>
-                  <span>{{ targetStateLabel(selectedLocalTarget) }}</span>
+            <div class="wb-local-obs-shell" data-purpose="local-session-observation">
+              <!-- Explicit Native Authorization & Product Scope Panel -->
+              <div v-if="localAuthExpanded" class="wb-local-auth-panel">
+                <div class="wb-local-auth-head">
+                  <strong>{{ t('localSessionObservation') }}</strong>
+                  <span class="wb-local-state-pill">{{ t('localSetupState', { state: terminalStore.localSetup.status }) }}</span>
                 </div>
-                <p v-if="selectedLocalTarget.unsupportedReason && selectedLocalTarget.unsupportedReason !== localGuideText">{{ selectedLocalTarget.unsupportedReason }}</p>
-                <div v-if="terminalStore.selectedTargetId === selectedLocalTarget.targetId" class="wb-terminal-events">
-                  <p v-if="terminalStore.eventsLoading">{{ t('checking') }}</p>
-                  <p v-else-if="terminalStore.eventsError">{{ terminalStore.eventsError }}</p>
-                  <p v-else-if="terminalStore.eventsGap">{{ t('terminalHistoryGap') }}</p>
-                  <p v-for="ev in terminalStore.targetEvents.slice(-5)" :key="`${ev.cursor}:${ev.sequence}`" class="wb-terminal-ev-line">
-                    <span>{{ ev.type }}</span>
-                    <span v-if="ev.text"> · {{ ev.text }}</span>
-                  </p>
+                <p class="wb-local-consent-callout" role="status">{{ t('localNativeConsentReminder') }}</p>
+                <div class="local-product-options" role="group" :aria-label="t('localProductSelection')">
+                  <div v-for="product in localObservationProducts" :key="product.id" class="local-product-option-row" :class="{ 'is-unsupported': terminalStore.localSetup.products?.[product.id]?.status === 'unsupported' }">
+                    <el-checkbox
+                      :model-value="selectedLocalObservationProducts.includes(product.id)"
+                      :disabled="terminalStore.localSetupBusy || terminalStore.localSetup.products?.[product.id]?.available === false"
+                      @change="toggleLocalObservationProduct(product.id, $event)">
+                      <span class="local-product-opt-name">{{ t(product.label) }}</span>
+                      <span class="local-product-opt-status">{{ localProductStatus(product.id) }}</span>
+                    </el-checkbox>
+                  </div>
                 </div>
+                <div class="local-workspace-consent-row">
+                  <el-checkbox v-model="localWorkspaceBinding" :disabled="terminalStore.localSetupBusy">
+                    {{ t('localWorkspaceBindingConsent') }}
+                  </el-checkbox>
+                </div>
+                <div class="local-workspace-consent-row">
+                  <el-checkbox v-model="localTerminalFocus" :disabled="terminalStore.localSetupBusy">
+                    {{ t('localTerminalFocusConsent') }}
+                  </el-checkbox>
+                </div>
+                <div class="wb-splice-icons wb-local-auth-actions">
+                  <el-button size="small" plain :disabled="terminalStore.localSetupBusy" @click="checkLocalObservation">{{ t('checkLocalObservation') }}</el-button>
+                  <el-button size="small" plain class="is-primary-mono" :disabled="!canEnableLocalObservation || terminalStore.localSetupBusy" @click="enableLocalObservation">{{ t(enabledLocalProducts.length ? 'updateLocalObservationScope' : 'enableLocalObservation') }}</el-button>
+                  <el-button size="small" plain :disabled="!canRevokeLocalObservation || terminalStore.localSetupBusy" @click="confirmRevokeLocalObservation([...enabledLocalProducts])">{{ t('revokeLocalObservation') }}</el-button>
+                </div>
+                <details class="wb-local-collapsible">
+                  <summary>
+                    <span>{{ t('localDiagnostics') }}</span>
+                    <span class="wb-local-diag-tag">{{ t('localDiscoveryState', { state: terminalStore.localDiscovery.status }) }}</span>
+                  </summary>
+                  <div class="wb-local-collapsible-body">
+                    <p role="status">{{ t('localDiscoveryState', { state: terminalStore.localDiscovery.status }) }}</p>
+                    <p v-if="terminalStore.localSetup.nativeHelperStatus" role="status">{{ t('nativeHelperState', { state: terminalStore.localSetup.nativeHelperStatus }) }}</p>
+                    <p v-if="terminalStore.localProductAction.status !== 'idle'" role="status">{{ t('localLastAction', { state: terminalStore.localProductAction.status }) }}</p>
+                    <p>{{ t('localObserverActivation') }}</p>
+                  </div>
+                </details>
               </div>
-            </div>
 
-            <div class="wb-terminal-guide" data-purpose="local-session-observation">
-              <div class="wb-splice-row">
-                <strong>{{ t('localSessionObservation') }}</strong>
-                <span>{{ t('localSetupState', { state: terminalStore.localSetup.status }) }}</span>
-              </div>
-              <div class="wb-splice-icons" role="group" :aria-label="t('localProductSelection')">
-                <label v-for="product in localObservationProducts" :key="product.id" class="wb-splice-stat">
-                  <input type="checkbox" :value="product.id" v-model="selectedLocalObservationProducts" :disabled="terminalStore.localSetupBusy">
-                  {{ t(product.label) }}
-                </label>
-              </div>
-              <div class="wb-splice-icons">
-                <button type="button" class="wb-mini-icon" :disabled="terminalStore.localSetupBusy" @click="checkLocalObservation">{{ t('checkLocalObservation') }}</button>
-                <button type="button" class="wb-mini-icon" :disabled="!canEnableLocalObservation || terminalStore.localSetupBusy" @click="enableLocalObservation">{{ t('enableLocalObservation') }}</button>
-                <button type="button" class="wb-mini-icon" :disabled="!canRevokeLocalObservation || terminalStore.localSetupBusy" @click="confirmRevokeLocalObservation">{{ t('revokeLocalObservation') }}</button>
-              </div>
-              <p role="status">{{ t('localDiscoveryState', { state: terminalStore.localDiscovery.status }) }}</p>
-              <p v-if="terminalStore.localDiscovery.observationErrors?.length" role="status">{{ t('localObservationErrors', { count: terminalStore.localDiscovery.observationErrors.length }) }}</p>
-              <ul v-if="terminalStore.localProcesses.length" class="wb-terminal-observed-sessions is-processes">
-                <li v-for="process in terminalStore.localProcesses" :key="process.id">
-                  <strong>{{ localProductName(process.agentKind) }}</strong>
-                  <span>{{ process.processAlive ? t('processOnline') : t('processOffline') }}</span>
-                </li>
-              </ul>
-              <ul v-if="terminalStore.localSessions.length" class="wb-terminal-observed-sessions is-sessions">
-                <li v-for="session in terminalStore.localSessions" :key="`${session.id}:${session.instanceId}:${session.lifecycleGeneration}`">
-                  <strong>{{ localProductName(session.agentKind) }}</strong>
-                  <span>{{ t('observedSessionState.' + session.lifecycle) }}</span>
-                  <code v-if="session.sessionId">{{ session.sessionId }}</code>
-                  <span v-if="session.agentKind === 'pi-cli'">{{ t('observedTaskState.' + session.taskState) }}</span>
-                </li>
-              </ul>
-              <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
+              <p v-if="terminalStore.localDiscovery.observationErrors?.length" class="wb-local-error-banner" role="status">
+                {{ t('localObservationErrors', { count: terminalStore.localDiscovery.observationErrors.length }) }}
+                <span v-if="terminalStore.localDiscovery.observationErrors.some(error => error.code === 'LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED')">{{ t('LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED') }}</span>
+              </p>
+
+              <!-- Codex Dry-Run / Unsupported Honest Notice -->
+              <p v-if="selectedLocalProduct === 'codex' && terminalStore.localSetup.products?.codex?.status === 'unsupported'" class="wb-local-boundary-note" role="status">
+                {{ t('codexDryRunEmpty') }}
+              </p>
+
+              <!-- Verified Live Local CLI Sessions (Per-Session Cards + Collapsible Technical Details) -->
+              <template v-else>
+                <p v-if="visibleLocalSessions.length" class="wb-local-boundary-note">{{ t('localResumeBoundary') }}</p>
+                <ul v-if="visibleLocalSessions.length" class="wb-terminal-observed-sessions is-sessions">
+                  <li v-for="session in visibleLocalSessions" :key="localSessionKey(session)" class="wb-local-session-card">
+                    <div class="wb-local-session-head">
+                      <span class="wb-cli-product-tag">
+                        <svg v-if="session.agentKind === 'claude-code'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                          <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
+                        </svg>
+                        <svg v-else class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
+                        </svg>
+                        <strong>{{ localProductName(session.agentKind) }}</strong>
+                      </span>
+                      <span class="wb-cli-state-chip">
+                        <span class="wb-online-dot is-online" aria-hidden="true"></span>
+                        <span>{{ t('observedSessionState.' + session.lifecycle) }} · {{ t('observedTaskState.' + session.taskState) }}</span>
+                      </span>
+                    </div>
+
+                    <div class="wb-local-session-id-row">
+                      <code :title="session.sessionId">{{ session.sessionId }}</code>
+                    </div>
+
+                    <div class="wb-local-session-cwd" :title="session.cwd || t('workspaceNotReported')">
+                      <svg class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
+                      </svg>
+                      <code>{{ session.cwd || t('workspaceNotReported') }}</code>
+                    </div>
+
+                    <p v-if="localSessionResumeReason(session)" class="local-cli-blocker" role="status">
+                      <span>{{ t(localSessionResumeReason(session)) }}</span>
+                      <button
+                        v-if="['LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED', 'LOCAL_SESSION_TERMINAL_FOCUS_CONSENT_REQUIRED'].includes(localSessionResumeReason(session))"
+                        type="button"
+                        class="wb-local-inline-link"
+                        @click="localConfigOpen = true"
+                      >{{ t('openAuthSettings') }}</button>
+                    </p>
+
+                    <div class="wb-local-session-actions">
+                      <el-button size="small" plain class="local-cli-open is-primary-mono" :disabled="Boolean(localSessionResumeReason(session)) || terminalStore.localSessionOpening || terminalStore.localSetupBusy"
+                        :title="localSessionResumeReason(session) ? t(localSessionResumeReason(session)) : localSessionOpenLabel(session)"
+                        @click="openLocalSession(session)">{{ localSessionOpenLabel(session) }}</el-button>
+                    </div>
+
+                    <details class="wb-local-collapsible wb-local-session-details">
+                      <summary>
+                        <span>{{ t('localSessionDetails') }}</span>
+                        <span class="wb-local-diag-tag">{{ t('localSessionSourceEvent', { source: session.source, event: session.event }) }}</span>
+                      </summary>
+                      <div class="wb-local-collapsible-body">
+                        <span>{{ t('localSessionProcessIdentity', { pid: session.processId, generation: session.lifecycleGeneration }) }}</span>
+                        <code>{{ session.instanceId }}</code>
+                        <span>{{ t('localSessionTimes', { startedAt: session.startedAt, observedAt: session.observedAt }) }}</span>
+                        <span>{{ t('localSessionCapabilities', { capabilities: session.capabilities.join(', ') || t('noneReported') }) }}</span>
+                      </div>
+                    </details>
+                  </li>
+                </ul>
+                <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
+              </template>
             </div>
           </article>
 
@@ -679,7 +797,7 @@
             </div>
           </el-dialog>
 
-          <!-- Workspace Tab Exclusive Context Block: Real Authorized Scope / KB / Session Files (Zero Fake Directories) -->
+          <!-- Workspace Tab Exclusive Context Block: Real Authorized Scope / KB / Observed CLI Workspaces / Session Files (Zero Fake Directories) -->
           <div v-if="sectionView === 'splice'" data-workspace-context class="wb-pulse-section">
             <div class="wb-module-head">
               <h2>{{ t('workspaceContext') }}</h2>
@@ -692,15 +810,42 @@
             </div>
             <div class="wb-context-list">
               <div class="wb-context-row">
-                <span class="wb-context-name">{{ t('authorizedScope') }}</span>
+                <span class="wb-context-left">
+                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                  <span class="wb-context-name">{{ t('authorizedScope') }}</span>
+                </span>
                 <span class="wb-context-state">{{ scopeSummaryText }}</span>
               </div>
               <div class="wb-context-row">
-                <span class="wb-context-name">{{ workspaceKbLabel || $t('agent.knowledge.selectorNone') }}</span>
+                <span class="wb-context-left">
+                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                  </svg>
+                  <span class="wb-context-name">{{ workspaceKbLabel || $t('agent.knowledge.selectorNone') }}</span>
+                </span>
                 <span class="wb-context-state">{{ t('knowledge') }}</span>
               </div>
+              <div v-for="dir in observedLocalWorkspaces" :key="dir.cwd" class="wb-context-row" :title="dir.cwd">
+                <span class="wb-context-left">
+                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
+                  </svg>
+                  <span class="wb-context-name wb-mono-text">{{ dir.cwd }}</span>
+                </span>
+                <span class="wb-context-state is-live">{{ t('observedWorkspaceTag', { n: dir.count }) }}</span>
+              </div>
               <div v-for="file in loadedFiles.slice(0, 4)" :key="file.id" class="wb-context-row">
-                <span class="wb-context-name wb-mono-text">{{ file.fileName }}</span>
+                <span class="wb-context-left">
+                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <path d="M14 2v6h6" />
+                  </svg>
+                  <span class="wb-context-name wb-mono-text">{{ file.fileName }}</span>
+                </span>
                 <span class="wb-context-state">{{ t('loadedFile') }}</span>
               </div>
             </div>
@@ -708,33 +853,15 @@
         </section>
       </div>
 
-      <!-- Bottom Compact Local Terminal Process Strip (Strictly Neutral Bars Without Real Process Samples) -->
       <div class="wb-monitor-strip-wrap">
         <div class="wb-monitor-strip">
-          <div class="wb-monitor-label">
-            <span class="wb-online-dot" :class="{ 'is-online': terminalStore.localMonitorActive }" aria-hidden="true"></span>
-            <span>{{ t('localProcessStrip') }}</span>
+          <div class="wb-monitor-label" :title="localObservationSummary">
+            <span class="wb-online-dot" :class="{ 'is-online': terminalStore.localObservationActive }" aria-hidden="true"></span>
+            <span class="wb-monitor-label-text">{{ localObservationSummary }}</span>
           </div>
-          <div
-            class="wb-activity-bars"
-            :data-has-process-samples="String(telemetry.hasProcessSamples)"
-            :aria-label="telemetry.hasProcessSamples ? t('processActivity') : t('processUnmonitored')"
-            :title="telemetry.hasProcessSamples ? t('processActivity') : t('processUnmonitored')"
-          >
-            <span
-              v-for="bar in telemetry.activityBars"
-              :key="bar.index"
-              class="wb-act-bar"
-              :class="`is-${bar.tone}`"
-              :style="{ height: `${bar.heightPct}%` }"
-            ></span>
-          </div>
-          <button
-            type="button"
-            class="wb-monitor-btn"
-            :disabled="terminalStore.loading"
-            @click="onCheckMonitor"
-          >{{ monitorButtonText }}</button>
+          <button type="button" class="wb-monitor-btn" :disabled="terminalStore.localSetupBusy" @click="onCheckMonitor">
+            {{ monitorButtonText }}
+          </button>
         </div>
       </div>
 
@@ -795,27 +922,34 @@
 
           <!-- 7. 外部终端 CLI 状态入口 (Real connected count only, zero fabricated CLI counts) -->
           <button
-            v-if="!terminalStore.groupedOnlineCli.length"
+            v-if="!terminalStore.groupedLocalCli.length"
             type="button"
             class="wb-foot-btn is-indigo"
             :title="terminalDockTitle"
             :aria-label="terminalDockTitle"
-            @click="onOpenTerminalDock"
+            @click="onOpenTerminalDock()"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m4 17 6-6-6-6M12 19h8" />
             </svg>
           </button>
           <button
-            v-for="group in terminalStore.groupedOnlineCli"
+            v-for="group in terminalStore.groupedLocalCli"
             :key="group.kind"
             type="button"
-            class="wb-foot-btn is-indigo"
-            :title="`${group.kind} (${group.targets.length})`"
-            :aria-label="`${group.kind} (${group.targets.length})`"
-            @click="onOpenTerminalDock"
+            class="wb-foot-btn"
+            :class="group.kind === 'claude-code' ? 'is-amber' : 'is-indigo'"
+            :title="`${localProductName(group.kind)} (${group.targets.length})`"
+            :aria-label="`${localProductName(group.kind)} (${group.targets.length})`"
+            @click="onOpenTerminalDock(group.kind)"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-if="group.kind === 'claude-code'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
+            </svg>
+            <svg v-else-if="group.kind === 'pi-cli'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m4 17 6-6-6-6M12 19h8" />
             </svg>
             <span v-if="group.targets.length > 1" class="wb-foot-badge">{{ group.targets.length }}</span>
@@ -837,6 +971,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useExternalTerminalStore } from '@/stores/externalTerminal'
 import { LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, LOCAL_OBSERVATION_PRODUCT_IDS, enabledLocalObservationProducts } from '@/services/terminalApi'
+import { localSessionKey, localSessionResumeReason as resumeReasonForLocalSession } from './externalTerminalModel.mjs'
 import { useUserStore } from '@/stores/user'
 import {
   HEATMAP_CAPACITY_FUSED,
@@ -872,14 +1007,48 @@ const { t } = useI18n({ messages: {
     legacySnapshotsNoTrace: '{n} legacy snapshot message(s) without trace are not fabricated as runs.',
     historyRunInspect: 'Selected run (read-only)', inspectingHistoryReadonly: 'Viewing historical run (read-only; live session unchanged)', backToLatestRun: 'Latest',
     localExternalTerminals: 'Local External Terminals', remoteTerminal: 'Remote Terminal',
-    enableLocalObserve: 'Check local external terminal status', enableRemoteTerminal: 'Check remote terminal connection',
+    enableLocalObserve: 'Enable or revoke observation on this computer', enableRemoteTerminal: 'Check remote terminal connection',
     localProcessStrip: 'Local terminal processes', processActivity: 'Process activity', processUnmonitored: 'No local process samples (not monitored)',
     enableMonitor: 'Check status', monitorActive: 'Connected', checking: 'Checking…',
     localSessionObservation: 'Local session observation', localProductSelection: 'Local observation products', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
+    localAuthSettings: 'Auth & scope', localSessionDetails: 'Details', localDiagnostics: 'Status & activation notes',
+    showAllProducts: 'All', codexDryRunEmpty: 'This Codex CLI version is unsupported for local session observation; no session is shown as live.',
+    observedWorkspaceTag: '{n} live', openAuthSettings: 'Configure consent',
     localSetupState: 'Setup: {state}', localDiscoveryState: 'Discovery: {state}', localObservationErrors: '{count} observation record(s) rejected.',
+    nativeHelperState: 'Native metadata helper: {state}',
+    codexLocalDryRun: 'unsupported Codex CLI version', localWorkspaceBindingConsent: 'Also record reported cwd and Pi session-file path (no file contents)',
+    localTerminalFocusConsent: 'Allow controlling TTY checks and macOS automation to focus one exact running Terminal.app tab (no commands or PTY attach)',
+    updateLocalObservationScope: 'Update local observation scope', workspaceCliSessions: 'Observed CLI sessions', workspaceNotReported: 'Workspace not reported', noneReported: 'none reported',
+    localSessionSourceEvent: '{source} · {event}', localSessionProcessIdentity: 'process {pid} · lifecycle generation {generation}', localSessionTimes: 'first observed {startedAt} · last observed {observedAt}',
+    localSessionCapabilities: 'capabilities: {capabilities}', focusExistingTerminal: 'Focus running terminal', localFocusedTerminal: 'Focused the running Terminal.app session.',
+    resumeToNewTerminal: 'Focus running terminal', restoreCopyToNewTerminal: 'Focus running terminal',
+    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: 'Workspace binding consent is required before focusing this session.', LOCAL_SESSION_WORKSPACE_UNAVAILABLE: 'Workspace path was not reported or is unavailable.',
+    LOCAL_SESSION_AUTHORIZATION_CHANGED: 'Authorization or epoch changed; refresh local observation.', LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: 'Exact terminal focus is unsupported on this platform.',
+    LOCAL_SESSION_BRIDGE_REQUIRED: 'The native local-session bridge is unavailable.', LOCAL_SESSION_PRODUCT_UNSUPPORTED: 'The CLI product process could not be verified.',
+    LOCAL_SESSION_NOT_RUNNING: 'The session is no longer live.', LOCAL_SESSION_IDENTITY_CHANGED: 'Session identity changed; refresh before focusing.',
+    LOCAL_SESSION_FILE_UNAVAILABLE: 'The exact saved session path is missing, empty, or unavailable.',
+    LOCAL_SESSION_IDENTITY_INVALID: 'The local session identity is incomplete or unsupported.',
+    LOCAL_SESSION_TERMINAL_OPEN_FAILED: 'Could not focus the existing Terminal.app tab.',
+    LOCAL_SESSION_TERMINAL_AUTOMATION_DENIED: 'macOS denied Terminal automation. Grant Nexus permission in Privacy & Security, then retry.',
+    LOCAL_SESSION_TERMINAL_TAB_NOT_FOUND: 'No Terminal.app tab has the verified process TTY.',
+    LOCAL_SESSION_TERMINAL_TAB_AMBIGUOUS: 'More than one Terminal.app tab has the verified process TTY; focus was refused.',
+    LOCAL_SESSION_PROCESS_UNVERIFIED: 'The running CLI PID, product, start identity, owner, or controlling TTY could not be verified.',
+    LOCAL_SESSION_TERMINAL_FOCUS_CONSENT_REQUIRED: 'TTY inspection and terminal automation consent are required before focusing this session.',
+    LOCAL_SESSION_TERMINAL_UNSUPPORTED: 'The running CLI does not belong to a supported Terminal.app process chain.',
+    LOCAL_SESSION_NATIVE_HELPER_UNAVAILABLE: 'The native metadata helper is unavailable; local observation requires installed macOS Command Line Tools.',
+    LOCAL_SESSION_NATIVE_HELPER_CONFLICT: 'The Nexus metadata helper was modified; installation was refused.',
+    LOCAL_SESSION_FOCUS_RESULT_UNKNOWN: 'Authorization, process identity or dispatch changed during focus. The OS action may already have occurred; it will not be retried.',
+    codexAwaitingHooks: 'Observer installed; trusted lifecycle events and loaded version identity are not yet verified. Focus is unavailable.',
+    LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED: 'The running Codex image could not be matched to the verified CLI version. Exact focus is unavailable.',
+    CODEX_HOOK_VERSION_IDENTITY_UNVERIFIED: 'Codex code-signing identity could not be verified; installation was refused.',
+    LOCAL_BRIDGE_CALLER_CHANGED: 'The page or account changed; the open request is no longer current.',
+    localNativeConsentReminder: 'Choose local products and explicitly authorize workspace paths and Terminal automation. This is not CLI product login or remote-host access.',
+    localResumeBoundary: 'Focuses the unique existing Terminal.app tab by verified process TTY. It does not start or attach a CLI, send input, or read terminal contents. iTerm2, tmux, IDE and ambiguous/missing tabs are unsupported.',
+    localOpenedTerminal: 'Focused the existing terminal.', localObserveOn: 'Local observation enabled',
+    localLastAction: 'Last local action: {state}', localObserverActivation: 'Only real lifecycle events are observed. Claude/Codex need a SessionStart; Codex hooks must be trusted in /hooks. Pi needs /reload. No history or process arguments are scanned.',
     processOnline: 'Process online', processOffline: 'Process not running', checkLocalObservation: 'Check', enableLocalObservation: 'Enable observation', revokeLocalObservation: 'Revoke observation',
-    noObservedSessions: 'No locally observed sessions. Process and session observation is metadata-only and requires native consent.',
-    observedSessionState: { live: 'Live process', ended: 'Ended', unmatched: 'Process unverified' },
+    noObservedSessions: 'No verified running local CLI sessions. Native consent and real lifecycle events are required.',
+    observedSessionState: { live: 'Session open', ended: 'Ended', unmatched: 'Process unverified' },
     observedTaskState: { idle: 'Idle', running: 'Running', aborted: 'Aborted', ended: 'Ended', unknown: 'Unknown' },
     confirmRevokeLocalObservation: 'Revoke local observation for the selected products?',
     pairRemoteHost: 'Pair remote host', revokeRemoteHost: 'Revoke remote host', remoteHostId: 'Configured host ID', remoteHostName: 'Display name',
@@ -888,11 +1057,12 @@ const { t } = useI18n({ messages: {
     localObserverNotConnected: 'Local connector not connected', claudeUnsupported: 'Attach control unsupported',
     remoteDisconnected: 'Remote node not connected', terminalServiceDisabled: 'Terminal service disabled',
     terminalUnauthorized: 'Authorization required', terminalUnavailable: 'Status unavailable', connectedTargetsCount: '{n} connected',
+    firstLocalAuthorizationRequired: 'First enable requires explicit native consent for this computer.', localObservationRevoked: 'Local observation revoked; no local sessions are shown.',
     localGuideDisabled: 'Backend terminal observation (nexus.terminal) is disabled. No local process scan is performed.',
     localGuideUnauthorized: 'Sign in or check terminal authorization before inspecting external targets.',
     localGuideUnsupported: 'Reported target does not expose a supported attach control surface (unsupported).',
-    localGuideEmpty: 'No local external terminal targets reported by Java. Register a local host and start the bounded connector.',
-    localGuideReady: 'Showing real Java-reported local targets. Select a target to read bounded events.',
+    localGuideEmpty: 'No authorized live Claude Code, Pi CLI, or Codex CLI sessions.',
+    localGuideReady: 'Only native-authorized running CLI sessions reported by Java are shown.',
     remoteGuideDisabled: 'Backend terminal service is disabled. Enable nexus.terminal and register a remote host before connecting.',
     remoteGuideUnauthorized: 'Sign in or check terminal authorization before inspecting remote targets.',
     remoteGuideUnsupported: 'Selected remote target does not expose a supported attach control surface (unsupported).',
@@ -905,7 +1075,7 @@ const { t } = useI18n({ messages: {
     noTasks: 'No loaded tasks match this view.', noFiles: 'No loaded files match this search.', loadedFile: 'Loaded session file',
     telemetry: 'Current run', tools: 'Workbench tools and terminal CLI dock',
     mcp: 'MCP services', tune: 'Tune request', providers: 'Model settings', knowledge: 'Knowledge bases',
-    memory: 'Session memory', artifacts: 'Artifacts', terminalDock: 'External terminal CLI status',
+    memory: 'Session memory', artifacts: 'Artifacts', terminalDock: 'Local CLI session status',
     actionUnavailable: 'This entry is not available in the current view.',
     state: { unknown: 'Not reported', waiting_tool: 'Waiting for tool', waiting_approval: 'Waiting for approval', stop_requested: 'Stop unconfirmed', partial: 'Partially completed', idle: 'Idle', queued: 'Queued', running: 'Running', done: 'Completed', interrupted: 'Interrupted', cancelled: 'Cancelled', error: 'Failed', limited: 'Limit reached', skipped: 'Skipped' },
     phase: { context: 'Context', knowledge: 'Knowledge', web_search: 'Web search', attachments: 'Attachments', model: 'Model call', tool: 'Tool call', tools: 'Tools', collaboration: 'Collaboration', validate_output: 'Output validation', mock: 'Mock' }
@@ -936,14 +1106,48 @@ const { t } = useI18n({ messages: {
     legacySnapshotsNoTrace: '已有 {n} 条无 trace 旧快照记录（未提供运行轨迹，不造 run）。',
     historyRunInspect: '历史运行（只读）', inspectingHistoryReadonly: '只读查看历史运行，不影响当前会话与输入', backToLatestRun: '返回最新',
     localExternalTerminals: '本机外部终端', remoteTerminal: '远程终端',
-    enableLocalObserve: '检查本机外部终端连接状态', enableRemoteTerminal: '检查远程终端连接状态',
+    enableLocalObserve: '开启或撤销这台电脑的本机观察', enableRemoteTerminal: '检查远程终端连接状态',
     localProcessStrip: '本机终端进程', processActivity: '进程活跃度', processUnmonitored: '未监控（无真实进程采样）',
     enableMonitor: '检查状态', monitorActive: '已连接', checking: '检查中…',
     localSessionObservation: '本机会话观察', localProductSelection: '本机观察产品', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
+    localAuthSettings: '授权与范围', localSessionDetails: '会话明细', localDiagnostics: '状态与生效说明',
+    showAllProducts: '全部', codexDryRunEmpty: '此 Codex CLI 版本不受本机会话观察支持；不会把会话显示为运行中。',
+    observedWorkspaceTag: '{n} 运行中', openAuthSettings: '去开启工作区授权',
     localSetupState: '设置：{state}', localDiscoveryState: '发现状态：{state}', localObservationErrors: '已拒收 {count} 条观察记录。',
+    nativeHelperState: '本机 metadata helper：{state}',
+    codexLocalDryRun: 'Codex CLI 版本不受支持', localWorkspaceBindingConsent: '同时记录上报的 cwd 和 Pi session 文件路径（不读取正文）',
+    localTerminalFocusConsent: '允许检查 controlling TTY，并通过 macOS 自动化聚焦唯一匹配的现有 Terminal.app 标签页（不输入命令、不附着 PTY）',
+    updateLocalObservationScope: '更新本机观察范围', workspaceCliSessions: '已发现的 CLI 会话', workspaceNotReported: '未上报工作区', noneReported: '未上报',
+    localSessionSourceEvent: '{source} · {event}', localSessionProcessIdentity: '进程 {pid} · 生命周期代次 {generation}', localSessionTimes: '首次观察 {startedAt} · 最近观察 {observedAt}',
+    localSessionCapabilities: '能力：{capabilities}', focusExistingTerminal: '聚焦正在运行的终端', localFocusedTerminal: '已聚焦正在运行的 Terminal.app 会话。',
+    resumeToNewTerminal: '聚焦正在运行的终端', restoreCopyToNewTerminal: '聚焦正在运行的终端',
+    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: '聚焦此会话前必须先授予工作区绑定授权。', LOCAL_SESSION_WORKSPACE_UNAVAILABLE: '未上报工作区路径或路径不可用。',
+    LOCAL_SESSION_AUTHORIZATION_CHANGED: '本机授权或 epoch 已变化，请刷新本机观察。', LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: '当前平台不支持精确聚焦本机终端。',
+    LOCAL_SESSION_BRIDGE_REQUIRED: '本机会话安全桥不可用。', LOCAL_SESSION_PRODUCT_UNSUPPORTED: '当前产品没有已核验的本机观察路径。',
+    LOCAL_SESSION_NOT_RUNNING: '会话已不再运行。', LOCAL_SESSION_IDENTITY_CHANGED: '会话身份已变化，请刷新后再聚焦。',
+    LOCAL_SESSION_FILE_UNAVAILABLE: '准确的已保存会话文件未上报、为空或不可用。',
+    LOCAL_SESSION_IDENTITY_INVALID: '本机会话身份不完整或当前不支持。',
+    LOCAL_SESSION_TERMINAL_OPEN_FAILED: '无法聚焦现有 Terminal.app 标签页。',
+    LOCAL_SESSION_TERMINAL_AUTOMATION_DENIED: 'macOS 拒绝了 Terminal 自动化。请在“隐私与安全性”中允许 Nexus 后重试。',
+    LOCAL_SESSION_TERMINAL_TAB_NOT_FOUND: '没有 Terminal.app 标签页对应此进程已验证的 TTY。',
+    LOCAL_SESSION_TERMINAL_TAB_AMBIGUOUS: '多个 Terminal.app 标签页对应同一 TTY，已拒绝聚焦。',
+    LOCAL_SESSION_PROCESS_UNVERIFIED: '无法验证运行中 CLI 的 PID、产品、启动身份、用户或 controlling TTY。',
+    LOCAL_SESSION_TERMINAL_FOCUS_CONSENT_REQUIRED: '聚焦会话前必须明确授权 TTY 检查和终端自动化。',
+    LOCAL_SESSION_TERMINAL_UNSUPPORTED: '该运行中 CLI 不属于受支持的 Terminal.app 进程祖先链。',
+    LOCAL_SESSION_NATIVE_HELPER_UNAVAILABLE: '本机 metadata helper 不可用；本机观察需要已经安装 macOS Command Line Tools。',
+    LOCAL_SESSION_NATIVE_HELPER_CONFLICT: 'Nexus metadata helper 已被修改，已拒绝安装。',
+    LOCAL_SESSION_FOCUS_RESULT_UNKNOWN: '聚焦期间授权、进程身份或派发已变化。OS 动作可能已经发生，不会自动重试。',
+    codexAwaitingHooks: '观察器已安装；已信任的生命周期事件和已加载版本身份尚未核验，暂不可聚焦。',
+    LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED: '正在运行的 Codex 加载镜像未能匹配已核 CLI 版本，暂不可精确聚焦。',
+    CODEX_HOOK_VERSION_IDENTITY_UNVERIFIED: 'Codex 代码签名身份未能核验，已拒绝安装。',
+    LOCAL_BRIDGE_CALLER_CHANGED: '页面或账号已变化，打开请求已失效。',
+    localNativeConsentReminder: '请在本机明确选择产品，并分别授权工作区路径与终端自动化；这不等于 CLI 产品登录，也不授予远程主机权限。',
+    localResumeBoundary: '按已验证的进程 TTY 聚焦唯一匹配的现有 Terminal.app 标签页。不启动或附着 CLI、不输入命令、不读取终端内容。iTerm2、tmux、IDE、缺失或重复标签页均不支持。',
+    localOpenedTerminal: '已聚焦现有终端。', localObserveOn: '本机观察已启用',
+    localLastAction: '最近本机操作：{state}', localObserverActivation: '仅观察真实生命周期事件；Claude/Codex 需产生新的 SessionStart，Codex hook 需在 /hooks 中信任，Pi 需 /reload。不倒读历史、不扫描进程参数。',
     processOnline: '进程在线', processOffline: '进程未运行', checkLocalObservation: '检查', enableLocalObservation: '启用观察', revokeLocalObservation: '撤销观察',
-    noObservedSessions: '暂无本机观察会话。进程与会话观察仅传递 metadata，并需原生授权。',
-    observedSessionState: { live: '进程在线', ended: '已结束', unmatched: '进程未确认' },
+    noObservedSessions: '暂无已核验的本机运行中 CLI 会话；需本机授权及真实生命周期事件，不把进程当会话。',
+    observedSessionState: { live: '会话未结束', ended: '已结束', unmatched: '进程未确认' },
     observedTaskState: { idle: '空闲', running: '运行中', aborted: '已中止', ended: '已结束', unknown: '未知' },
     confirmRevokeLocalObservation: '撤销所选产品的本机观察？',
     pairRemoteHost: '配对远程主机', revokeRemoteHost: '撤销远程主机', remoteHostId: '已配置主机 ID', remoteHostName: '显示名称',
@@ -952,11 +1156,12 @@ const { t } = useI18n({ messages: {
     localObserverNotConnected: '本机观察组件未连接', claudeUnsupported: '不支持 attach 控制面',
     remoteDisconnected: '远程节点未连接', terminalServiceDisabled: '终端服务未启用',
     terminalUnauthorized: '鉴权失败或未登录', terminalUnavailable: '状态读取失败', connectedTargetsCount: '已连接 {n} 项',
+    firstLocalAuthorizationRequired: '首次开启前必须明确授予“这台电脑”的本机授权。', localObservationRevoked: '本机观察已撤销，不显示本机会话。',
     localGuideDisabled: '后端终端观测（nexus.terminal）未启用；前端不越权扫描本机进程。',
     localGuideUnauthorized: '终端接口授权失败或未登录，无法读取本机外部终端。',
     localGuideUnsupported: '该目标不支持 attach 控制面，后端真实状态为 unsupported。',
-    localGuideEmpty: '暂未检测到 Java 上报的本机外部终端。请登记本机主机并启动受限连接器。',
-    localGuideReady: '以下为 Java 真实上报的本机终端目标（按 location=local），横向切换只读查看有界事件。',
+    localGuideEmpty: '暂无经过授权且正在运行的 Claude Code、Pi CLI 或 Codex CLI 会话。',
+    localGuideReady: '仅展示经过本机授权并由 Java 真实返回的运行中 CLI 会话。',
     remoteGuideDisabled: '后端终端服务未启用。请在配置启用 nexus.terminal 并登记远程主机后再连接。',
     remoteGuideUnauthorized: '终端接口授权失败或未登录，无法读取远程终端。',
     remoteGuideUnsupported: '当前选中的远程目标不支持 attach 控制面，后端真实状态为 unsupported。',
@@ -969,7 +1174,7 @@ const { t } = useI18n({ messages: {
     noTasks: '当前筛选没有已加载任务。', noFiles: '当前搜索没有已加载文件。', loadedFile: '已加载会话文件',
     telemetry: '本轮运行', tools: '底部快捷与外部终端 CLI',
     mcp: 'MCP 服务', tune: '参数调优', providers: '模型设置', knowledge: '知识库管理',
-    memory: '会话记忆', artifacts: '产物', terminalDock: '外部终端 CLI 状态',
+    memory: '会话记忆', artifacts: '产物', terminalDock: '本机 CLI 会话状态',
     actionUnavailable: '当前视图无法打开此入口。',
     state: { unknown: '未上报', waiting_tool: '等待工具', waiting_approval: '等待审批', stop_requested: '停止待确认', partial: '部分完成', idle: '空闲', queued: '排队中', running: '运行中', done: '已完成', interrupted: '已中断', cancelled: '已取消', error: '失败', limited: '已达上限', skipped: '已跳过' },
     phase: { context: '上下文', knowledge: '知识库检索', web_search: '联网检索', attachments: '附件处理', model: '模型调用', tool: '工具调用', tools: '工具编排', collaboration: '多智能体协作', validate_output: '输出校验', mock: '模拟阶段' }
@@ -984,16 +1189,58 @@ const terminalStore = useExternalTerminalStore()
 const stopTerminalObserving = terminalStore.observe()
 const user = useUserStore()
 const selectedLocalObservationProducts = ref([...LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS])
+const localWorkspaceBinding = ref(false)
+const localTerminalFocus = ref(false)
+const selectedLocalProduct = ref('all')
+const localConfigOpen = ref(null)
 const localObservationProducts = [
   { id: 'claude-code', label: 'localProductClaude' },
   { id: 'pi-cli', label: 'localProductPi' },
   { id: 'codex', label: 'localProductCodex' }
 ]
 const enabledLocalProducts = computed(() => enabledLocalObservationProducts(terminalStore.localSetup, user.currentUser?.id))
+const localAuthExpanded = computed(() => localConfigOpen.value ?? !enabledLocalProducts.value.length)
+const visibleLocalSessions = computed(() => selectedLocalProduct.value === 'all'
+  ? terminalStore.liveLocalSessions
+  : terminalStore.liveLocalSessions.filter(session => session.agentKind === selectedLocalProduct.value))
+const observedLocalWorkspaces = computed(() => {
+  const counts = new Map()
+  for (const session of terminalStore.liveLocalSessions) {
+    if (!session.cwd) continue
+    counts.set(session.cwd, (counts.get(session.cwd) || 0) + 1)
+  }
+  return [...counts.entries()].map(([cwd, count]) => ({ cwd, count }))
+})
+const selectedLocalDetailLeft = computed(() => selectedLocalProduct.value === 'all'
+  ? t('localDiscoveryState', { state: terminalStore.localDiscovery.status })
+  : selectedLocalProduct.value)
+const selectedLocalDetailRight = computed(() => selectedLocalProduct.value === 'all'
+  ? localObservationSummary.value
+  : localProductStatus(selectedLocalProduct.value))
+function selectLocalProduct(kind) {
+  selectedLocalProduct.value = selectedLocalProduct.value === kind ? 'all' : kind
+}
+function localProductSessionCount(kind) {
+  return terminalStore.liveLocalSessions.filter(session => session.agentKind === kind).length
+}
+function localProductDotClass(kind) {
+  if (terminalStore.localSetup.products?.[kind]?.status === 'unsupported') return 'is-unsupported'
+  if (terminalStore.localSetup.installErrors?.[kind]) return 'is-warn'
+  if (localProductSessionCount(kind) > 0) return 'is-online'
+  return enabledLocalProducts.value.includes(kind) ? 'is-armed' : ''
+}
 const canEnableLocalObservation = computed(() => selectedLocalObservationProducts.value.some(kind =>
   LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind) && terminalStore.localSetup.products?.[kind]?.available === true &&
-  !enabledLocalProducts.value.includes(kind)))
-const canRevokeLocalObservation = computed(() => enabledLocalProducts.value.some(kind => selectedLocalObservationProducts.value.includes(kind)))
+  (!enabledLocalProducts.value.includes(kind) || terminalStore.localSetup.products[kind].workspaceBinding !== localWorkspaceBinding.value ||
+    terminalStore.localSetup.products[kind].terminalFocus !== localTerminalFocus.value)))
+const canRevokeLocalObservation = computed(() => enabledLocalProducts.value.length > 0)
+watch(() => enabledLocalProducts.value.map(kind => [terminalStore.localSetup.products?.[kind]?.workspaceBinding,
+  terminalStore.localSetup.products?.[kind]?.terminalFocus]), scopes => {
+  if (scopes.length && scopes.every(scope => scope[0] === true)) localWorkspaceBinding.value = true
+  else if (scopes.length && scopes.every(scope => scope[0] === false)) localWorkspaceBinding.value = false
+  if (scopes.length && scopes.every(scope => scope[1] === true)) localTerminalFocus.value = true
+  else if (scopes.length && scopes.every(scope => scope[1] === false)) localTerminalFocus.value = false
+}, { immediate: true })
 const remoteHostDialogOpen = ref(false), remoteHostBusy = ref(false), remoteHostError = ref('')
 const remoteHostId = ref(''), remoteHostName = ref(''), remoteHostConfirmed = ref(false), remoteHostAccount = ref(null)
 const remoteHostSequence = ref(0)
@@ -1057,6 +1304,9 @@ async function revokeRemoteHost(host) {
 watch(() => [user.currentUser?.id, user.token, user.captureSession().revision], () => {
   ++remoteHostSequence.value; remoteHostDialogOpen.value = false; remoteHostAccount.value = null
   remoteHostBusy.value = false; remoteHostError.value = ''; remoteHostConfirmed.value = false
+  localWorkspaceBinding.value = false
+  localTerminalFocus.value = false
+  selectedLocalProduct.value = 'all'; localConfigOpen.value = null
 }, { flush: 'sync' })
 
 async function checkLocalObservation() {
@@ -1065,17 +1315,67 @@ async function checkLocalObservation() {
 }
 async function enableLocalObservation() {
   if (!canEnableLocalObservation.value || terminalStore.localSetupBusy) return false
-  return terminalStore.setupLocalObservation([...selectedLocalObservationProducts.value])
+  const ticket = actionTicket(), box = {}
+  if (!actionCurrent(ticket) || ownedConfirmation) return false
+  ownedConfirmation = box
+  try {
+    await ElMessageBox.confirm(t('localNativeConsentReminder'), t('localSessionObservation'), {
+      confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'info'
+    })
+    if (!actionCurrent(ticket)) return false
+    return await terminalStore.setupLocalObservation([...selectedLocalObservationProducts.value], {
+      workspaceBinding: localWorkspaceBinding.value, terminalFocus: localTerminalFocus.value
+    })
+  } catch { return false }
+  finally { if (ownedConfirmation === box) ownedConfirmation = null }
 }
-async function confirmRevokeLocalObservation() {
-  const products = selectedLocalObservationProducts.value.filter(kind => enabledLocalProducts.value.includes(kind))
-  if (!products.length || terminalStore.localSetupBusy) return false
+async function confirmRevokeLocalObservation(requestedProducts = selectedLocalObservationProducts.value) {
+  const products = (Array.isArray(requestedProducts) ? requestedProducts : selectedLocalObservationProducts.value)
+    .filter(kind => enabledLocalProducts.value.includes(kind))
+  const ticket = actionTicket(), box = {}
+  if (!products.length || terminalStore.localSetupBusy || !actionCurrent(ticket) || ownedConfirmation) return false
+  ownedConfirmation = box
   try {
     await ElMessageBox.confirm(t('confirmRevokeLocalObservation'), t('localSessionObservation'), {
       confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning'
     })
+    if (!actionCurrent(ticket)) return false
+    terminalStore.cancelLocalSessionOpen()
     return await terminalStore.revokeLocalObservation(products)
   } catch { return false }
+  finally { if (ownedConfirmation === box) ownedConfirmation = null }
+}
+function toggleLocalObservationProduct(kind, checked) {
+  if (!LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind)) return
+  selectedLocalObservationProducts.value = checked
+    ? [...new Set([...selectedLocalObservationProducts.value, kind])]
+    : selectedLocalObservationProducts.value.filter(product => product !== kind)
+}
+function localProductStatus(kind) {
+  if (kind === 'codex' && terminalStore.localSetup.products?.codex?.status === 'version_identity_unverified') return t('LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED')
+  if (terminalStore.localSetup.products?.[kind]?.status === 'unsupported') return t('codexLocalDryRun')
+  if (kind === 'codex' && enabledLocalProducts.value.includes(kind) && localProductSessionCount(kind) === 0) return t('codexAwaitingHooks')
+  if (enabledLocalProducts.value.includes(kind)) return t('localObserveOn')
+  const product = terminalStore.localSetup.products?.[kind]
+  return terminalStore.localSetup.installErrors?.[kind] ? t(terminalStore.localSetup.installErrors[kind]) : product?.status || terminalStore.localSetup.status
+}
+function localSessionOpenLabel() { return t('focusExistingTerminal') }
+function localSessionResumeReason(session) {
+  return resumeReasonForLocalSession(session, { setup: terminalStore.localSetup, accountId: user.currentUser?.id,
+    discoveryEpoch: terminalStore.localDiscovery.authorizationEpoch, platform: globalThis.electronAPI?.platform,
+    bridgeAvailable: typeof globalThis.electronAPI?.openLocalAgentSession === 'function' })
+}
+async function openLocalSession(session) {
+  const ticket = actionTicket()
+  if (!actionCurrent(ticket) || localSessionResumeReason(session)) return false
+  try {
+    const result = await terminalStore.openLocalSession(session)
+    if (actionCurrent(ticket) && result?.status === 'focused_existing_terminal') ElMessage.success(t('localFocusedTerminal'))
+    return Boolean(result)
+  } catch (error) {
+    if (actionCurrent(ticket)) ElMessage.error(t(error?.code || error?.message || 'LOCAL_SESSION_IDENTITY_CHANGED'))
+    return false
+  }
 }
 function localProductName(kind) {
   const label = localObservationProducts.find(product => product.id === kind)?.label
@@ -1120,12 +1420,14 @@ watch(
     feedback.value = ''
     selectedRunKey.value = null
     closeOwnedConfirmation()
+    terminalStore.cancelLocalSessionOpen()
   },
   { flush: 'sync' }
 )
 onBeforeUnmount(() => {
   listAlive = false
   stopTerminalObserving()
+  terminalStore.cancelLocalSessionOpen()
   closeRemoteHostDialog()
   ++actionGeneration
   terminalStore.clearSelectedTargetEvents()
@@ -1196,8 +1498,14 @@ async function toggleWorkspaceSection() {
 }
 
 async function onToggleLocalTerminals() {
-  terminalGuide.value = terminalGuide.value === 'local' ? '' : 'local'
-  await terminalStore.refresh()
+  if (terminalStore.localSetupBusy) return false
+  terminalGuide.value = 'local'
+  if (!enabledLocalProducts.value.length) localConfigOpen.value = true
+  const ticket = actionTicket()
+  await terminalStore.refreshLocalSetup()
+  if (!actionCurrent(ticket)) return false
+  if (enabledLocalProducts.value.length) return confirmRevokeLocalObservation([...enabledLocalProducts.value])
+  return enableLocalObservation()
 }
 
 async function onToggleRemoteTerminals() {
@@ -1214,25 +1522,30 @@ async function onSelectTerminalTarget(target, group) {
 async function onCheckMonitor() {
   if (sectionView.value !== 'all' && sectionView.value !== 'splice') sectionView.value = 'splice'
   terminalGuide.value = 'local'
-  await terminalStore.refresh()
+  if (!enabledLocalProducts.value.length) localConfigOpen.value = true
+  await checkLocalObservation()
 }
 
-async function onOpenTerminalDock() {
+async function onOpenTerminalDock(kind = '') {
   sectionView.value = 'splice'
-  terminalGuide.value = terminalStore.remoteTargets.length && !terminalStore.localTargets.length ? 'remote' : 'local'
-  await terminalStore.refresh()
+  terminalGuide.value = 'local'
+  if (kind) selectedLocalProduct.value = kind
+  else if (!enabledLocalProducts.value.length) localConfigOpen.value = true
+  await checkLocalObservation()
 }
-
-const selectedLocalTarget = computed(() => {
-  const matched = terminalStore.localTargets.find(item => item.targetId === terminalStore.selectedTargetId)
-  return matched || terminalStore.localTargets[0] || null
-})
 
 const selectedRemoteTarget = computed(() => {
   const matched = terminalStore.remoteTargets.find(item => item.targetId === terminalStore.selectedTargetId)
   return matched || terminalStore.remoteTargets[0] || null
 })
 
+const localObservationSummary = computed(() => {
+  if (terminalStore.localLiveSessionCount) return t('onlineCount', { n: terminalStore.localLiveSessionCount })
+  if (terminalStore.localSetup.status === 'authorization_required') return t('firstLocalAuthorizationRequired')
+  if (terminalStore.localSetup.status === 'revoked') return t('localObservationRevoked')
+  if (enabledLocalProducts.value.length) return t('noObservedSessions')
+  return t('localSetupState', { state: terminalStore.localSetup.status })
+})
 function targetDisplayName(target) {
   return target?.name || target?.externalSessionId || target?.kind || target?.targetId || t('unwiredShort')
 }
@@ -1254,16 +1567,6 @@ function terminalDotClass(target) {
   return ''
 }
 
-const localTerminalStatusText = computed(() => {
-  const connected = terminalStore.localTargets.filter(item => item.connectionState === 'connected' && item.taskState !== 'unsupported' && !item.unsupportedReason).length
-  if (connected > 0) return t('connectedTargetsCount', { n: connected })
-  if (terminalStore.localTargets.some(item => item.taskState === 'unsupported' || item.unsupportedReason)) return t('claudeUnsupported')
-  if (terminalStore.serviceState === 'disabled') return t('terminalServiceDisabled')
-  if (terminalStore.serviceState === 'unauthorized') return t('terminalUnauthorized')
-  if (terminalStore.serviceState === 'unavailable') return t('terminalUnavailable')
-  return t('localObserverNotConnected')
-})
-
 function resolveTargetGuide(selectedTarget, targets, serviceState, labels) {
   if (serviceState === 'disabled') return labels.disabled
   if (serviceState === 'unauthorized') return labels.unauthorized
@@ -1275,18 +1578,7 @@ function resolveTargetGuide(selectedTarget, targets, serviceState, labels) {
   return targets.length ? labels.ready : labels.empty
 }
 
-const localGuideText = computed(() => resolveTargetGuide(
-  selectedLocalTarget.value,
-  terminalStore.localTargets,
-  terminalStore.serviceState,
-  {
-    disabled: t('localGuideDisabled'),
-    unauthorized: t('localGuideUnauthorized'),
-    unsupported: t('localGuideUnsupported'),
-    ready: t('localGuideReady'),
-    empty: t('localGuideEmpty')
-  }
-))
+const localGuideText = computed(() => `${t('localNativeConsentReminder')} ${t('localResumeBoundary')}`)
 
 const remoteStatusText = computed(() => {
   const connected = terminalStore.remoteTargets.filter(item => item.connectionState === 'connected' && item.taskState !== 'unsupported' && !item.unsupportedReason).length
@@ -1311,13 +1603,10 @@ const remoteGuideText = computed(() => resolveTargetGuide(
   }
 ))
 
-const monitorButtonText = computed(() => {
-  if (terminalStore.loading) return t('checking')
-  if (terminalStore.localMonitorActive) return t('monitorActive')
-  return t('enableMonitor')
-})
+const monitorButtonText = computed(() => terminalStore.localSetupBusy || terminalStore.localDiscovery.status === 'loading'
+  ? t('checking') : t('checkLocalObservation'))
 
-const terminalDockTitle = computed(() => `${t('terminalDock')} (${t('onlineCount', { n: terminalStore.onlineCount })})`)
+const terminalDockTitle = computed(() => `${t('terminalDock')} (${t('onlineCount', { n: terminalStore.localLiveSessionCount })})`)
 
 const enabledMcpCount = computed(() => String(workspace.mcp.owner) === String(user.currentUser?.id) ? workspace.mcp.servers.filter(server => server.enabled).length : 0)
 const artifactCount = computed(() => agentStore.messages.reduce((n, msg) => n + (msg.artifacts?.length || 0), 0))
@@ -1564,6 +1853,479 @@ async function onDelete(s) {
 .agent-history :is(button, input):focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .agent-history button:disabled { cursor: default; opacity: .55; }
 .agent-history input[type='search']::-webkit-search-cancel-button { display: none; }
+
+/* Card 1: Workspace collapsible summary chevron & bounded CLI session cards */
+.wb-splice-summary-btn { display: inline-flex; align-items: center; gap: 4px; }
+.wb-summary-chevron { width: 13px; height: 13px; flex-shrink: 0; transition: transform 120ms ease; }
+.wb-summary-chevron.is-collapsed { transform: rotate(-90deg); }
+.wb-local-view { border-top: 1px solid var(--wb-border-soft); padding-top: 8px; margin-top: 2px; }
+.wb-ws-cli-list { grid-column: 1 / -1; max-height: 184px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.local-cli-workspace {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 8px;
+  background: var(--nx-surface-card);
+  min-width: 0;
+}
+.local-cli-ws-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.local-cli-ws-id {
+  display: block;
+  font: 500 10.5px/15px var(--wb-mono);
+  color: var(--nx-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-cli-ws-cwd {
+  font-family: var(--wb-mono);
+  color: var(--nx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-cli-ws-source { color: var(--nx-text-muted); }
+
+/* Shared CLI product icon, tags, and monochrome button geometry */
+.wb-cli-svg { width: 13px; height: 13px; flex-shrink: 0; color: var(--nx-text-secondary); }
+.wb-cli-product-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--nx-text-strong);
+}
+.wb-cli-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--wb-inset-bg);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--nx-text-secondary);
+}
+
+/* Card 2: Local External Terminals — Reference Monochrome Card Geometry */
+[data-terminal-group='local'] {
+  padding: 10px 12px;
+  gap: 8px;
+  border-radius: 12px;
+  background: var(--nx-surface-card);
+}
+.wb-local-product-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wb-local-product-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 8px;
+  background: var(--wb-inset-bg);
+  color: var(--nx-text-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.wb-local-product-pill:hover {
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
+}
+.wb-local-product-pill.is-active {
+  background: var(--nx-surface-active);
+  border-color: var(--nx-primary);
+  color: var(--nx-text-strong);
+}
+.wb-local-product-pill.is-active .wb-cli-svg { color: var(--nx-text-strong); }
+.wb-local-product-pill.is-unsupported { opacity: .78; }
+.wb-local-product-name { white-space: nowrap; }
+.wb-local-product-count {
+  padding: 0 4px;
+  border-radius: 9999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-card);
+  color: var(--nx-text-primary);
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+[data-terminal-group='local'] .wb-online-dot.is-armed {
+  border-color: var(--nx-text-secondary);
+  background: var(--nx-text-muted);
+  opacity: .9;
+}
+[data-terminal-group='local'] .wb-online-dot.is-unsupported {
+  border-style: dashed;
+  border-color: var(--nx-text-subtle);
+  background: transparent;
+  opacity: .75;
+}
+
+.wb-local-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--nx-border-subtle);
+  min-width: 0;
+}
+.wb-local-detail-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.wb-local-detail-cmd-text {
+  font: 500 10.5px/15px var(--wb-mono);
+  color: var(--nx-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-local-filter-reset {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--nx-border);
+  border-radius: 4px;
+  background: var(--wb-inset-bg);
+  color: var(--nx-text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  cursor: pointer;
+}
+.wb-local-filter-reset:hover { color: var(--nx-text-strong); border-color: var(--nx-border-hover); }
+.wb-local-detail-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 65%;
+  min-width: 0;
+}
+.wb-local-detail-status {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--nx-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-local-config-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 6px;
+  background: var(--wb-inset-bg);
+  color: var(--nx-text-secondary);
+  font-size: 10.5px;
+  line-height: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.wb-local-config-toggle:hover {
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
+}
+
+/* Authorization & Scope Panel + Live Session Cards */
+.wb-local-obs-shell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wb-local-auth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 9px;
+  background: var(--wb-inset-bg);
+  min-width: 0;
+}
+.wb-local-auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.wb-local-auth-head strong { font-size: 11.5px; line-height: 16px; font-weight: 600; color: var(--nx-text-strong); }
+.wb-local-state-pill {
+  padding: 1px 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-card);
+  font: 500 10px/14px var(--wb-mono);
+  color: var(--nx-text-muted);
+  flex-shrink: 0;
+}
+.wb-local-consent-callout {
+  margin: 0;
+  padding: 5px 8px;
+  border-left: 2px solid var(--nx-primary);
+  border-radius: 0 6px 6px 0;
+  background: var(--nx-surface-card);
+  color: var(--nx-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.local-product-options { display: flex; flex-direction: column; gap: 4px; }
+.local-product-option-row,
+.local-workspace-consent-row {
+  padding: 5px 8px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 7px;
+  background: var(--nx-surface-card);
+}
+.local-product-option-row.is-unsupported { opacity: .78; }
+.local-product-opt-name { font-weight: 600; color: var(--nx-text-primary); margin-right: 6px; }
+.local-product-opt-status { font-size: 10.5px; color: var(--nx-text-muted); }
+
+[data-purpose='local-session-observation'] :deep(.el-checkbox) {
+  height: auto;
+  width: 100%;
+  margin-right: 0;
+  align-items: flex-start;
+  --el-checkbox-checked-bg-color: var(--nx-primary);
+  --el-checkbox-checked-input-border-color: var(--nx-primary);
+  --el-checkbox-checked-text-color: var(--nx-text-primary);
+  --el-checkbox-checked-icon-color: var(--nx-on-primary);
+  --el-checkbox-input-border-color-hover: var(--nx-primary);
+  --el-checkbox-bg-color: var(--nx-surface-card);
+  --el-checkbox-text-color: var(--nx-text-secondary);
+}
+[data-purpose='local-session-observation'] :deep(.el-checkbox__input) { margin-top: 2px; }
+[data-purpose='local-session-observation'] :deep(.el-checkbox__label) {
+  white-space: normal;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.wb-local-auth-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+[data-purpose='local-session-observation'] :deep(.el-button),
+.local-cli-workspace :deep(.el-button) {
+  margin-left: 0;
+  height: auto;
+  min-height: 26px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 500;
+  --el-button-bg-color: var(--nx-surface-card);
+  --el-button-border-color: var(--nx-border);
+  --el-button-text-color: var(--nx-text-primary);
+  --el-button-hover-bg-color: var(--nx-surface-hover);
+  --el-button-hover-border-color: var(--nx-border-hover);
+  --el-button-hover-text-color: var(--nx-text-strong);
+  --el-button-active-bg-color: var(--nx-surface-active);
+  --el-button-active-border-color: var(--nx-primary);
+  --el-button-active-text-color: var(--nx-text-strong);
+  --el-button-disabled-bg-color: var(--wb-inset-bg);
+  --el-button-disabled-border-color: var(--nx-border-subtle);
+  --el-button-disabled-text-color: var(--nx-text-muted);
+}
+[data-purpose='local-session-observation'] :deep(.el-button.is-primary-mono),
+.local-cli-workspace :deep(.el-button.local-cli-open) {
+  --el-button-bg-color: var(--nx-primary);
+  --el-button-border-color: var(--nx-primary);
+  --el-button-text-color: var(--nx-on-primary);
+  --el-button-hover-bg-color: var(--nx-primary-hover, var(--nx-primary));
+  --el-button-hover-border-color: var(--nx-primary-hover, var(--nx-primary));
+  --el-button-hover-text-color: var(--nx-on-primary);
+}
+
+.wb-local-boundary-note,
+.wb-local-error-banner {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--wb-inset-bg);
+  color: var(--nx-text-secondary);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.wb-local-error-banner { border-color: var(--nx-border-hover); color: var(--nx-text-strong); }
+
+[data-purpose='local-session-observation'] .wb-terminal-observed-sessions.is-sessions {
+  margin: 0;
+  padding: 0;
+  border-left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-purpose='local-session-observation'] .wb-terminal-observed-sessions.is-sessions > li.wb-local-session-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid var(--nx-border);
+  border-radius: 9px;
+  background: var(--nx-surface-card);
+}
+[data-purpose='local-session-observation'] .wb-terminal-observed-sessions.is-sessions > li.wb-local-session-card::before {
+  display: none;
+}
+.wb-local-session-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wb-local-session-id-row code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--wb-inset-bg);
+  font: 500 10.5px/15px var(--wb-mono);
+  color: var(--nx-text-primary);
+  overflow-wrap: anywhere;
+}
+.wb-local-session-cwd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--wb-inset-bg);
+  min-width: 0;
+}
+.wb-local-session-cwd code {
+  font: 400 10.5px/14px var(--wb-mono);
+  color: var(--nx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.wb-local-session-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+.local-cli-open { align-self: flex-start; width: auto; min-height: 26px; }
+.local-cli-blocker {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--nx-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.wb-local-inline-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nx-text-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Collapsible Details ("折叠明细") */
+.wb-local-collapsible {
+  border-top: 1px solid var(--nx-border-subtle);
+  padding-top: 5px;
+  margin-top: 2px;
+}
+.wb-local-collapsible > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 10.5px;
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--nx-text-muted);
+  user-select: none;
+}
+.wb-local-collapsible > summary::-webkit-details-marker { display: none; }
+.wb-local-collapsible > summary:hover { color: var(--nx-text-strong); }
+.wb-local-diag-tag {
+  font: 400 10px/14px var(--wb-mono);
+  color: var(--nx-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-local-collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 5px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--nx-text-muted);
+  overflow-wrap: anywhere;
+}
+.wb-local-collapsible-body p { margin: 0; }
+.wb-local-collapsible-body code {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--wb-inset-bg);
+  font: 400 10px/14px var(--wb-mono);
+  color: var(--nx-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Workspace Context Card (Reference Monochrome Divided List) */
+[data-workspace-context] .wb-context-list {
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 10px;
+  background: var(--nx-surface-card);
+  overflow: hidden;
+}
+[data-workspace-context] .wb-context-row {
+  border-radius: 0;
+  background: transparent;
+  padding: 7px 10px;
+}
+[data-workspace-context] .wb-context-row + .wb-context-row {
+  border-top: 1px solid var(--nx-border-subtle);
+}
+.wb-context-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.wb-context-icon { width: 14px; height: 14px; flex-shrink: 0; color: var(--nx-text-muted); }
+.wb-context-state.is-live { color: var(--nx-text-strong); font-weight: 500; font-variant-numeric: tabular-nums; }
+
+/* Bottom Local Monitor Strip — Monochrome Border & Ellipsis Guard */
+.wb-monitor-strip { border: 1px solid var(--nx-border-subtle); }
+.wb-monitor-label { flex: 1 1 auto; min-width: 0; }
+.wb-monitor-label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-monitor-btn { border: 1px solid var(--nx-border-subtle); }
+
 @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .agent-history input { font-size: 16px; }
   .agent-history button { min-height: 44px; }

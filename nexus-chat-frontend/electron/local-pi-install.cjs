@@ -9,7 +9,9 @@ const EXTENSION_NAME = 'nexus-local-agent-discovery'
 const FILES = Object.freeze([
   ['local-pi-extension.ts', 'index.ts'],
   ['local-pi-monitor.cjs', 'monitor.cjs'],
-  ['local-discovery-files.cjs', 'local-discovery-files.cjs']
+  ['local-discovery-files.cjs', 'local-discovery-files.cjs'],
+  ['local-terminal-focus.cjs', 'local-terminal-focus.cjs'],
+  ['local-terminal-metadata.m', 'local-terminal-metadata.m']
 ])
 const UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 function sha(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex') }
@@ -35,7 +37,7 @@ function ownDirectory(dir) {
 }
 function validManifest(value) {
   return value && !Array.isArray(value) && value.version === 1 && value.extension === EXTENSION_NAME && value.phase === 'installed' &&
-    Array.isArray(value.files) && value.files.length === FILES.length && value.files.every((row, index) =>
+    Array.isArray(value.files) && [3, FILES.length].includes(value.files.length) && value.files.every((row, index) =>
       row && row.name === FILES[index][1] && typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256))
 }
 function readManifest(p) {
@@ -51,10 +53,11 @@ function filesMatch(paths, manifest) {
   }
   return true
 }
-function monitorState({ home, epoch, enabled }) {
-  if (!UUID.test(epoch || '') || typeof enabled !== 'boolean') throw new Error('PI_MONITOR_INVALID_CONSENT')
+function monitorState({ home, epoch, enabled, workspaceBinding = false, terminalFocus = false }) {
+  if (!UUID.test(epoch || '') || typeof enabled !== 'boolean' || typeof workspaceBinding !== 'boolean' || typeof terminalFocus !== 'boolean') throw new Error('PI_MONITOR_INVALID_CONSENT')
   const p = F.paths(home); F.prepare(p)
-  F.writeJson(p.piMonitorState, { version: 1, enabled, authorizationEpoch: epoch })
+  F.writeJson(p.piMonitorState, { version: 1, enabled, authorizationEpoch: epoch,
+    ...(workspaceBinding ? { workspaceBinding: true } : {}), ...(terminalFocus ? { terminalFocus: true } : {}) })
 }
 function installationStatus(home) {
   try {
@@ -74,15 +77,38 @@ function installationStatus(home) {
     return error.code === 'ENOENT' ? 'not_installed' : 'unavailable'
   }
 }
-function installMonitor({ home, epoch, sourceDir = __dirname } = {}) {
-  if (!UUID.test(epoch || '')) throw new Error('PI_MONITOR_INVALID_CONSENT')
+function installMonitor({ home, epoch, workspaceBinding = false, terminalFocus = false, sourceDir = __dirname } = {}) {
+  if (!UUID.test(epoch || '') || typeof workspaceBinding !== 'boolean' || typeof terminalFocus !== 'boolean') throw new Error('PI_MONITOR_INVALID_CONSENT')
   const p = F.paths(home); F.prepare(p)
   const manifest = readManifest(p), paths = extensionPaths(p.home)
   if (manifest) {
     ownDirectory(paths.dir)
     if (!filesMatch(paths, manifest)) throw new Error('PI_MONITOR_INSTALL_CONFLICT')
-    monitorState({ home: p.home, epoch, enabled: false })
-    return { status: 'installed', alreadyOwned: true }
+    const manifestHash = sha(F.readBytes(p.piManifest, 16384))
+    monitorState({ home: p.home, epoch, enabled: false, workspaceBinding, terminalFocus })
+    clearOwnedRecords(p)
+    // Explicit native consent may upgrade only byte-verified Nexus-owned files, never user extensions.
+    const updated = []
+    try {
+      const prepared = FILES.map(([source, name]) => ({ name,
+        bytes: fs.readFileSync(path.join(sourceDir, source)),
+        previous: F.readBytes(paths.files.get(name), 65536, { missing: true }) }))
+      for (const row of prepared) {
+        const hash = sha(row.bytes)
+        F.atomicWrite(paths.files.get(row.name), row.bytes, { expected: row.previous === null ? null : sha(row.previous) })
+        updated.push({ ...row, hash })
+      }
+      F.writeJson(p.piManifest, { ...manifest, files: updated.map(row => ({ name: row.name, sha256: row.hash })) }, { expected: manifestHash })
+      return { status: 'installed', alreadyOwned: true }
+    } catch (error) {
+      for (const row of updated.reverse()) {
+        try {
+          if (row.previous === null) F.removeFile(paths.files.get(row.name), row.hash)
+          else F.atomicWrite(paths.files.get(row.name), row.previous, { expected: row.hash })
+        } catch {}
+      }
+      throw error
+    }
   }
   ensurePiDirectories(p.home)
   let madeDirectory = false
@@ -93,14 +119,14 @@ function installMonitor({ home, epoch, sourceDir = __dirname } = {}) {
     fs.mkdirSync(paths.dir, { mode: 0o700 }); madeDirectory = true
     ownDirectory(paths.dir)
     const prepared = FILES.map(([sourceName, targetName]) => {
-      const bytes = F.readBytes(path.join(sourceDir, sourceName), 65536, { privateFile: false })
+      const bytes = fs.readFileSync(path.join(sourceDir, sourceName))
       return { name: targetName, bytes, sha256: sha(bytes) }
     })
     for (const row of prepared) {
       F.atomicWrite(paths.files.get(row.name), row.bytes, { expected: null })
       createdFiles.push({ file: paths.files.get(row.name), hash: row.sha256 })
     }
-    monitorState({ home: p.home, epoch, enabled: false })
+    monitorState({ home: p.home, epoch, enabled: false, workspaceBinding, terminalFocus })
     F.writeJson(p.piManifest, { version: 1, extension: EXTENSION_NAME, phase: 'installed', files: prepared.map(({ name, sha256 }) => ({ name, sha256 })) }, { expected: null })
     return { status: 'installed', alreadyOwned: false }
   } catch (error) {
@@ -115,7 +141,8 @@ function clearOwnedRecords(p) {
   const owned = names.map(name => {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error('PI_MONITOR_INVALID_REGISTRY')
     const file = path.join(p.piSessions, name), bytes = F.readBytes(file, 16384), record = JSON.parse(bytes.toString('utf8'))
-    if (!M.validRecord(record) || name !== M.sessionKey(record.sessionId, record.pid, record.processStartEpochSeconds) + '.json') throw new Error('PI_MONITOR_INVALID_REGISTRY')
+    if (!M.validRecord(record) || name !== F.sessionKey(record.sessionId, record.pid,
+      record.processStartEpochSeconds, record.processStartNanos) + '.json') throw new Error('PI_MONITOR_INVALID_REGISTRY')
     return { file, hash: sha(bytes) }
   })
   for (const item of owned) F.removeFile(item.file, item.hash)

@@ -3,7 +3,8 @@ const os = require('node:os')
 const { app, BrowserWindow, ipcMain, Notification, shell, powerSaveBlocker, session, systemPreferences, Menu, dialog } = require('electron')
 
 const pkg = require('../package.json')
-const { createLocalDiscoveryBridge, validLocalDiscoverySender } = require('./local-discovery-bridge.cjs')
+const { createLocalDiscoveryBridge, validLocalDiscoverySender } = require(app.isPackaged && process.platform === 'darwin'
+  ? path.join(process.resourcesPath, 'local-agent-discovery', 'local-discovery-bridge.cjs') : './local-discovery-bridge.cjs')
 
 app.setName('Nexus')
 
@@ -13,6 +14,7 @@ const UPDATE_REPO = process.env.NEXUS_UPDATE_REPO || 'AngkinV/Nexus-Chat'
 let mainWindow = null
 let sleepBlockerId = null
 const localDiscoveryWatches = new Map()
+let localSessionOpenGeneration = 0, localDiscoveryToken = ''
 
 // Never rewrite CORS: it is a server authorization boundary.
 function enableCorsForBackend() {}
@@ -118,7 +120,7 @@ function createMainWindow() {
     mainWindow = null
   })
   mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) stopLocalDiscoveryWatch(mainWindow?.webContents?.id)
+    if (isMainFrame && !isInPlace) { ++localSessionOpenGeneration; stopLocalDiscoveryWatch(mainWindow?.webContents?.id) }
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -242,11 +244,27 @@ const localDiscoveryBridge = createLocalDiscoveryBridge({
     const unsupported = (consent.unsupportedProducts || []).map(kind => labels[kind]).filter(Boolean)
     const unavailable = (consent.unavailableProducts || []).map(kind => labels[kind]).filter(Boolean)
     const installed = Object.entries(setup.products || {}).filter(([, product]) => product.installed).map(([kind]) => labels[kind]).filter(Boolean)
+    const binding = consent.workspaceBinding === true
+      ? '同时记录 CLI 实际上报的工作目录 cwd；Pi 还记录 SDK 上报的 session 文件路径（不读取文件正文）。只在明确同意工作区绑定后记录这些路径，不读取命令参数。'
+      : '不记录工作区或 session 文件路径。'
+    const terminalFocus = consent.terminalFocus === true
+      ? '同时允许 Nexus 读取所选 CLI 的 controlling TTY，并通过 macOS 自动化只聚焦唯一匹配的现有 Terminal.app tab；不启动进程、不附着 PTY、不向终端输入命令。'
+      : '不授权 TTY 读取或终端自动化聚焦。'
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'question', buttons: ['取消 / Cancel', '授权本机观察 / Allow local observation'], defaultId: 0, cancelId: 0,
       title: 'Nexus 本机会话观察',
       message: '将本机 ' + (selected.join('、') || '所选 CLI') + ' 会话 metadata 观察绑定到 Nexus 账号 ' + setup.accountId + '？',
-      detail: '本次安装或启用：' + (installing.join('、') || '无') + '。已安装：' + (installed.join('、') || '无') + '。暂不可用：' + (unavailable.join('、') || '无') + '。暂不支持：' + (unsupported.join('、') || '无') + '。Codex 当前没有本地安装器，不会安装或读取 Codex 配置。只登记真实 session ID、Pi/Claude 进程 PID 与出生身份、生命周期和白名单任务状态；不读取 cwd、工作区、提示词、正文、工具内容或历史。Pi 使用 Nexus 自有全局扩展文件，不改 Pi settings；已有 Pi 需 /reload 或下次恢复会话后才开始观察。Claude 仅添加 Nexus 自有 hooks 并保留其他 hooks/设置。此授权不授予发送或停止能力。'
+      detail: '这是“这台电脑”的本机授权：本次安装或启用 ' + (installing.join('、') || '无') + '；已安装 ' + (installed.join('、') || '无') + '；暂不可用 ' + (unavailable.join('、') || '无') + '；暂不支持 ' + (unsupported.join('、') || '无') + '。本次会用已安装的 macOS Command Line Tools 构建 Nexus 自有的进程 metadata helper，不自动安装开发工具。Codex 仅支持已核对的 CLI 0.173.0，配置目录为 ' + (consent.codexHome || '未选择 Codex') + '；只向 hooks.json 添加 SessionStart/SessionEnd observer，保留原 hooks、config.toml 和信任策略。新 hook 仍须你在 Codex 的 /hooks 页面审核并信任，Nexus 不绕过信任。' + binding + terminalFocus + '不读取提示词、正文、transcript、工具内容或历史。Pi 使用 Nexus 自有全局扩展文件，不改 Pi settings；已有 Pi 需 /reload 或后续 session_start 后才开始观察。Claude 仅添加 Nexus 自有 hooks 并保留其他 hooks/设置。此授权不授予远程接入、发送或停止能力。'
+    })
+    return result.response === 1
+  },
+  confirmOpen: async session => {
+    if (!mainWindow || mainWindow.isDestroyed() || !session || !['claude-code', 'pi-cli', 'codex'].includes(session.agentKind)) return false
+    const label = { 'claude-code': 'Claude Code', 'pi-cli': 'Pi CLI', codex: 'Codex' }[session.agentKind]
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['取消 / Cancel', '聚焦现有终端 / Focus existing terminal'], defaultId: 0, cancelId: 0,
+      title: 'Nexus 本机会话', message: '聚焦正在运行的 ' + label + ' 终端：' + session.sessionId + '？',
+      detail: '工作区：' + session.cwd + '。Nexus 只用已验证的 PID 出生身份和 controlling TTY 匹配 Terminal.app 的唯一 tab 并将原窗口置前。不会启动 CLI、恢复副本、附着 PTY、读取屏幕/历史或向终端输入命令。iTerm2、tmux、IDE 与未找到或重复匹配会拒绝。macOS 可能显示 Terminal 自动化授权。'
     })
     return result.response === 1
   }
@@ -259,16 +277,23 @@ function stopLocalDiscoveryWatch(senderId, streamId) {
   return true
 }
 function localDiscoveryHandle(channel, action) {
-  ipcMain.handle(channel, async (event, token, products) => {
+  ipcMain.handle(channel, async (event, token, products, workspaceBinding = false, terminalFocus = false) => {
     const frame = event.senderFrame
-    const current = () => event.senderFrame === frame && validLocalDiscoverySender(event, mainWindow,
+    const trusted = () => event.senderFrame === frame && validLocalDiscoverySender(event, mainWindow,
       { dev: isDev(), devUrl: DEV_SERVER_URL, indexPath: getIndexPath() })
-    if (!current()) throw new Error('Untrusted local discovery IPC sender')
+    if (!trusted()) throw new Error('Untrusted local discovery IPC sender')
+    if (localDiscoveryToken !== token || ['authorize', 'revoke', 'openSession'].includes(action)) ++localSessionOpenGeneration
+    localDiscoveryToken = token
+    const openGeneration = localSessionOpenGeneration
+    const current = () => trusted() && localDiscoveryToken === token &&
+      (action !== 'openSession' || openGeneration === localSessionOpenGeneration)
     let result
-    if (action === 'authorize') result = await localDiscoveryBridge.authorize(token, current, products)
+    if (action === 'authorize') result = await localDiscoveryBridge.authorize(token, current, products, workspaceBinding, terminalFocus)
+    else if (action === 'openSession') result = await localDiscoveryBridge.openSession(token, products, current)
     else if (action === 'setup' || action === 'revoke') result = await localDiscoveryBridge[action](token, products)
     else result = await localDiscoveryBridge[action](token)
-    if (!current()) throw new Error('Local discovery caller changed')
+    if (!current()) throw new Error(action === 'openSession' && result?.status === 'focused_existing_terminal'
+      ? 'LOCAL_SESSION_FOCUS_RESULT_UNKNOWN' : 'LOCAL_BRIDGE_CALLER_CHANGED')
     return result
   })
 }
@@ -276,14 +301,19 @@ localDiscoveryHandle('local-discovery:setup', 'setup')
 localDiscoveryHandle('local-discovery:authorize', 'authorize')
 localDiscoveryHandle('local-discovery:revoke', 'revoke')
 localDiscoveryHandle('local-discovery:processes', 'processes')
+localDiscoveryHandle('local-discovery:open-session', 'openSession')
+trustedHandle('local-discovery:cancel-open-session', () => { ++localSessionOpenGeneration; return true })
 trustedHandle('local-discovery:unwatch', (event, streamId) =>
   typeof streamId === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(streamId)
     ? stopLocalDiscoveryWatch(event.sender.id, streamId) : false)
 ipcMain.handle('local-discovery:watch', async (event, token) => {
   const frame = event.senderFrame, sender = event.sender
-  const current = () => event.senderFrame === frame && sender === mainWindow?.webContents &&
+  const trusted = () => event.senderFrame === frame && sender === mainWindow?.webContents &&
     validLocalDiscoverySender(event, mainWindow, { dev: isDev(), devUrl: DEV_SERVER_URL, indexPath: getIndexPath() })
-  if (!current()) throw new Error('Untrusted local discovery IPC sender')
+  if (!trusted()) throw new Error('Untrusted local discovery IPC sender')
+  if (localDiscoveryToken !== token) ++localSessionOpenGeneration
+  localDiscoveryToken = token
+  const current = () => trusted() && localDiscoveryToken === token
   stopLocalDiscoveryWatch(sender.id)
   const entry = { stop: null, streamId: null }
   localDiscoveryWatches.set(sender.id, entry)

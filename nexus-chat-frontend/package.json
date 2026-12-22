@@ -57,7 +57,22 @@
     ],
     "mac": {
       "target": "dmg",
-      "icon": "public/icons/icon.icns"
+      "icon": "public/icons/icon.icns",
+      "extraResources": [
+        {
+          "from": "electron",
+          "to": "local-agent-discovery",
+          "filter": [
+            "local-*.cjs",
+            "local-pi-extension.ts",
+            "local-terminal-metadata.m",
+            "!*.test.cjs"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "Nexus only selects and focuses the existing Terminal tab for a locally authorized CLI session."
+      }
     },
     "win": {
       "target": [

@@ -5,6 +5,9 @@ const os = require('node:os')
 const crypto = require('node:crypto')
 const UID = () => { if (typeof process.getuid !== 'function') throw new Error('LOCAL_BRIDGE_UNSUPPORTED_OS'); return process.getuid() }
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const sessionKey = (sessionId, pid, seconds, nanos) => digest(sessionId + '\n' + pid + '\n' + seconds + (nanos === undefined ? '' : '.' + nanos))
+const sameFileVersion = (before, after) => before.dev === after.dev && before.ino === after.ino &&
+  before.ctimeNs === after.ctimeNs && before.birthtimeNs === after.birthtimeNs
 
 function ownedDir(dir, { privateDir = false } = {}) {
   const s = fs.lstatSync(dir)
@@ -34,13 +37,15 @@ function paths(home = os.homedir()) {
   const nexus = path.join(home, '.nexus'), root = path.join(nexus, 'local-agent-discovery')
   const claude = path.join(root, 'claude'), claudeSessions = path.join(claude, 'sessions')
   const pi = path.join(root, 'pi'), piSessions = path.join(pi, 'sessions')
+  const codex = path.join(root, 'codex'), codexSessions = path.join(codex, 'sessions')
   return { home, nexus, root, native: path.join(root, 'native'), claude, sessions: claudeSessions, claudeSessions,
     pi, piSessions, piMonitorState: path.join(pi, 'monitor-state.json'), piManifest: path.join(pi, 'install.json'),
+    codex, codexSessions, codexMonitorState: path.join(codex, 'monitor-state.json'), codexManifest: path.join(codex, 'install.json'),
     settingsDir: path.join(home, '.claude'), settings: path.join(home, '.claude', 'settings.json'), server: path.join(root, 'server.json'),
     device: path.join(root, 'device.json'), hookState: path.join(claude, 'hook-state.json'), manifest: path.join(claude, 'install.json') }
 }
 function prepare(p) {
-  for (const dir of [p.nexus, p.root, p.native, p.claude, p.claudeSessions, p.pi, p.piSessions]) privateDir(dir)
+  for (const dir of [p.nexus, p.root, p.native, p.claude, p.claudeSessions, p.pi, p.piSessions, p.codex, p.codexSessions]) privateDir(dir)
 }
 function readBytes(file, max = 16384, { missing = false, privateFile = true } = {}) {
   noSymlinkParents(path.dirname(file))
@@ -102,5 +107,5 @@ function withLock(file, fn) {
     if (current.ino === s.ino && current.dev === s.dev) fs.unlinkSync(file)
   }
 }
-module.exports = { UID, digest, paths, prepare, ownedDir, noSymlinkParents, privateDir,
+module.exports = { UID, digest, sessionKey, sameFileVersion, paths, prepare, ownedDir, noSymlinkParents, privateDir,
   readBytes, readJson, atomicWrite, writeJson, removeFile, withLock }
