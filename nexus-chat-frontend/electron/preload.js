@@ -6,6 +6,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  getLocalAgentDiscoverySetup: (token, products) => products === undefined
+    ? ipcRenderer.invoke('local-discovery:setup', token) : ipcRenderer.invoke('local-discovery:setup', token, products),
+  authorizeLocalAgentDiscovery: (token, products) => products === undefined
+    ? ipcRenderer.invoke('local-discovery:authorize', token) : ipcRenderer.invoke('local-discovery:authorize', token, products),
+  revokeLocalAgentDiscovery: (token, products) => products === undefined
+    ? ipcRenderer.invoke('local-discovery:revoke', token) : ipcRenderer.invoke('local-discovery:revoke', token, products),
+  getLocalAgentProcesses: token => ipcRenderer.invoke('local-discovery:processes', token),
+  watchLocalAgentDiscovery: token => ipcRenderer.invoke('local-discovery:watch', token),
+  stopLocalAgentDiscoveryWatch: streamId => ipcRenderer.invoke('local-discovery:unwatch', streamId),
+  onLocalAgentDiscoveryChanged: handler => {
+    if (typeof handler !== 'function') return () => {}
+    const listener = (_event, payload) => handler(payload)
+    ipcRenderer.on('local-discovery:changed', listener)
+    return () => ipcRenderer.removeListener('local-discovery:changed', listener)
+  },
   showNotification: (title, body) => ipcRenderer.invoke('app:show-notification', title, body),
   checkForUpdates: () => ipcRenderer.invoke('app:check-for-updates'),
   getGpuStatus: () => ipcRenderer.invoke('system:gpu-status'),

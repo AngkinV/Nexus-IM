@@ -116,7 +116,7 @@ def thread_snapshot(thread: dict, instance_id: str, adapter=None) -> dict:
                 capabilities = ["reconnect"]
             else:
                 reason = "CODEX_THREAD_STATE_UNSUPPORTED"
-    return {"externalSessionId": thread_id, "instanceId": instance_id, "kind": "codex",
+    return {"externalSessionId": thread_id, "instanceId": instance_id, "kind": "codex", "product": "codex",
             "name": truncate_utf16(scrub_text(thread.get("name") or thread.get("preview") or thread_id), MAX_NAME_UNITS),
             "taskState": state, "activeTurnId": active_turn, "capabilities": capabilities,
             "unsupportedReason": reason or thread.get("_unsupportedReason"), "protocolCommit": PROTOCOL_COMMIT,

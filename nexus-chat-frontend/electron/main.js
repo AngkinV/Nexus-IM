@@ -1,8 +1,9 @@
 const path = require('node:path')
 const os = require('node:os')
-const { app, BrowserWindow, ipcMain, Notification, shell, powerSaveBlocker, session, systemPreferences, Menu } = require('electron')
+const { app, BrowserWindow, ipcMain, Notification, shell, powerSaveBlocker, session, systemPreferences, Menu, dialog } = require('electron')
 
 const pkg = require('../package.json')
+const { createLocalDiscoveryBridge, validLocalDiscoverySender } = require('./local-discovery-bridge.cjs')
 
 app.setName('Nexus')
 
@@ -11,6 +12,7 @@ const UPDATE_REPO = process.env.NEXUS_UPDATE_REPO || 'AngkinV/Nexus-Chat'
 
 let mainWindow = null
 let sleepBlockerId = null
+const localDiscoveryWatches = new Map()
 
 // Never rewrite CORS: it is a server authorization boundary.
 function enableCorsForBackend() {}
@@ -112,7 +114,11 @@ function createMainWindow() {
   })
 
   mainWindow.on('closed', () => {
+    stopLocalDiscoveryWatch(mainWindow?.webContents?.id)
     mainWindow = null
+  })
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) stopLocalDiscoveryWatch(mainWindow?.webContents?.id)
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -222,6 +228,78 @@ trustedHandle('window:maximize', () => {
 
 trustedHandle('window:close', () => {
   mainWindow?.close()
+})
+
+// Local observation is deliberately separate from generic IPC. Only this window's live main frame,
+// exact app origin, fixed files/API, and native user confirmation can enable it.
+const localDiscoveryBridge = createLocalDiscoveryBridge({
+  confirm: async setup => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false
+    const labels = { 'claude-code': 'Claude Code', 'pi-cli': 'Pi CLI', codex: 'Codex' }
+    const consent = setup.consent || {}
+    const selected = (consent.selectedProducts || setup.selectedProducts || ['claude-code', 'pi-cli']).map(kind => labels[kind]).filter(Boolean)
+    const installing = (consent.installProducts || setup.installProducts || []).map(kind => labels[kind]).filter(Boolean)
+    const unsupported = (consent.unsupportedProducts || []).map(kind => labels[kind]).filter(Boolean)
+    const unavailable = (consent.unavailableProducts || []).map(kind => labels[kind]).filter(Boolean)
+    const installed = Object.entries(setup.products || {}).filter(([, product]) => product.installed).map(([kind]) => labels[kind]).filter(Boolean)
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['取消 / Cancel', '授权本机观察 / Allow local observation'], defaultId: 0, cancelId: 0,
+      title: 'Nexus 本机会话观察',
+      message: '将本机 ' + (selected.join('、') || '所选 CLI') + ' 会话 metadata 观察绑定到 Nexus 账号 ' + setup.accountId + '？',
+      detail: '本次安装或启用：' + (installing.join('、') || '无') + '。已安装：' + (installed.join('、') || '无') + '。暂不可用：' + (unavailable.join('、') || '无') + '。暂不支持：' + (unsupported.join('、') || '无') + '。Codex 当前没有本地安装器，不会安装或读取 Codex 配置。只登记真实 session ID、Pi/Claude 进程 PID 与出生身份、生命周期和白名单任务状态；不读取 cwd、工作区、提示词、正文、工具内容或历史。Pi 使用 Nexus 自有全局扩展文件，不改 Pi settings；已有 Pi 需 /reload 或下次恢复会话后才开始观察。Claude 仅添加 Nexus 自有 hooks 并保留其他 hooks/设置。此授权不授予发送或停止能力。'
+    })
+    return result.response === 1
+  }
+})
+function stopLocalDiscoveryWatch(senderId, streamId) {
+  const current = localDiscoveryWatches.get(senderId)
+  if (!current || (streamId !== undefined && current.streamId !== streamId)) return false
+  localDiscoveryWatches.delete(senderId)
+  try { current.stop?.() } catch {}
+  return true
+}
+function localDiscoveryHandle(channel, action) {
+  ipcMain.handle(channel, async (event, token, products) => {
+    const frame = event.senderFrame
+    const current = () => event.senderFrame === frame && validLocalDiscoverySender(event, mainWindow,
+      { dev: isDev(), devUrl: DEV_SERVER_URL, indexPath: getIndexPath() })
+    if (!current()) throw new Error('Untrusted local discovery IPC sender')
+    let result
+    if (action === 'authorize') result = await localDiscoveryBridge.authorize(token, current, products)
+    else if (action === 'setup' || action === 'revoke') result = await localDiscoveryBridge[action](token, products)
+    else result = await localDiscoveryBridge[action](token)
+    if (!current()) throw new Error('Local discovery caller changed')
+    return result
+  })
+}
+localDiscoveryHandle('local-discovery:setup', 'setup')
+localDiscoveryHandle('local-discovery:authorize', 'authorize')
+localDiscoveryHandle('local-discovery:revoke', 'revoke')
+localDiscoveryHandle('local-discovery:processes', 'processes')
+trustedHandle('local-discovery:unwatch', (event, streamId) =>
+  typeof streamId === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(streamId)
+    ? stopLocalDiscoveryWatch(event.sender.id, streamId) : false)
+ipcMain.handle('local-discovery:watch', async (event, token) => {
+  const frame = event.senderFrame, sender = event.sender
+  const current = () => event.senderFrame === frame && sender === mainWindow?.webContents &&
+    validLocalDiscoverySender(event, mainWindow, { dev: isDev(), devUrl: DEV_SERVER_URL, indexPath: getIndexPath() })
+  if (!current()) throw new Error('Untrusted local discovery IPC sender')
+  stopLocalDiscoveryWatch(sender.id)
+  const entry = { stop: null, streamId: null }
+  localDiscoveryWatches.set(sender.id, entry)
+  try {
+    const result = await localDiscoveryBridge.watch(token, payload => {
+      if (localDiscoveryWatches.get(sender.id) === entry && current()) sender.send('local-discovery:changed', payload)
+    }, current)
+    if (!current() || localDiscoveryWatches.get(sender.id) !== entry) {
+      result.stop(); throw new Error('Local discovery caller changed')
+    }
+    entry.stop = result.stop; entry.streamId = result.streamId
+    return { streamId: result.streamId, sequence: result.sequence, snapshot: result.snapshot, watchAvailable: result.watchAvailable }
+  } catch (error) {
+    if (localDiscoveryWatches.get(sender.id) === entry) stopLocalDiscoveryWatch(sender.id)
+    throw error
+  }
 })
 
 trustedHandle('app:get-version', () => app.getVersion())
