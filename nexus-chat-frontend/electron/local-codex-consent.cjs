@@ -1,14 +1,13 @@
 'use strict'
 
-const EVENTS = Object.freeze(['SessionStart', 'UserPromptSubmit', 'Stop', 'Interrupt', 'SessionEnd'])
-const INPUT_FIELDS = Object.freeze(['hook_event_name', 'session_id', 'source', 'reason', 'turn_id', 'cwd', 'model', 'transcript_path'])
-const CONTEXT_FIELDS = Object.freeze(['accountId', 'authorizationEpoch', 'hmacKey', 'previous', 'expectedGeneration'])
+const EVENTS = Object.freeze(['SessionStart', 'SessionEnd'])
+const INPUT_FIELDS = Object.freeze(['hook_event_name', 'session_id', 'source', 'reason', 'cwd'])
+const CONTEXT_FIELDS = Object.freeze(['accountId', 'authorizationEpoch', 'verifiedProcessIdentity', 'instanceId', 'generation'])
 const BLOCKERS = Object.freeze([
-  'CODEX_PRODUCT_SELECTION_IPC_PENDING',
-  'CODEX_PRODUCT_CONSENT_PENDING',
-  'CODEX_METADATA_WRITER_PENDING',
-  'CODEX_JAVA_REGISTRY_PENDING',
-  'CODEX_PARSER_PENDING',
+  'CODEX_0_173_0_VERSION_VERIFICATION_REQUIRED',
+  'CODEX_HOOK_REVIEW_AND_TRUST_REQUIRED',
+  'NEXUS_NATIVE_METADATA_HELPER_REQUIRED',
+  'LOCAL_TERMINAL_FOCUS_CONSENT_REQUIRED',
   'CODEX_REAL_CLIENT_VALIDATION_PENDING'
 ])
 const ALLOWED_OPTIONS = new Set(['selected', 'consented'])
@@ -28,7 +27,7 @@ function buildCodexConsentDescriptor(options = {}) {
   const consented = Object.hasOwn(options, 'consented') ? options.consented : false
   if (consented && !selected) throw new Error('CODEX_CONSENT_REQUIRES_EXPLICIT_SELECTION')
 
-  const status = !selected ? 'not_selected' : consented ? 'blocked_dry_run_only' : 'consent_required'
+  const status = !selected ? 'not_selected' : consented ? 'installation_checks_required' : 'consent_required'
   return Object.freeze({
     product: 'codex',
     selected,
@@ -42,9 +41,9 @@ function buildCodexConsentDescriptor(options = {}) {
     hookDefinition: null,
     writesUserConfig: false,
     writesUserDirectory: false,
-    metadataSinkAvailable: false,
-    identityPolicy: 'account_scoped_hmac_required',
-    generationPolicy: 'trusted_previous_metadata_and_expected_generation_required',
+    metadataSinkAvailable: true,
+    identityPolicy: 'account_device_epoch_and_verified_cli_birth_required',
+    generationPolicy: 'observer_instance_and_generation_required',
     observationOnly: true,
     capabilities: Object.freeze([]),
     processId: null,

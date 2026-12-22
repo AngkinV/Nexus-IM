@@ -37,12 +37,14 @@ export async function terminalRequest(path, options = {}) {
 const DISCOVERY_STATUSES = new Set(['disabled', 'unavailable', 'degraded', 'ready', 'bridge_required',
   'authorization_required', 'bound_elsewhere', 'setup_required', 'revoked'])
 const DISCOVERABLE_AGENT_KINDS = new Set(['claude-code', 'codex', 'pi-cli'])
-const OBSERVED_SESSION_KINDS = new Map([['claude-code', 'claude-hook'], ['pi-cli', 'pi-monitor']])
+const OBSERVED_SESSION_KINDS = new Map([['claude-code', 'claude-hook'], ['pi-cli', 'pi-monitor'], ['codex', 'codex-hook']])
+const SESSION_START_SOURCES = new Set(['startup', 'resume', 'clear', 'compact', 'fork'])
 const PI_TASK_STATES = new Set(['idle', 'running', 'aborted', 'ended'])
 const PI_SESSION_EVENTS = new Set(['session_start', 'session_shutdown', 'agent_start', 'agent_settled',
   'turn_start', 'turn_end', 'tool_execution_start', 'tool_execution_update', 'tool_execution_end'])
 const PI_START_REASONS = new Set(['startup', 'reload', 'new', 'resume', 'fork'])
 const INSTANCE_ID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const LOCAL_METADATA_PATH = value => typeof value === 'string' && value.startsWith('/') && value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value)
 export const LOCAL_OBSERVATION_PRODUCT_IDS = Object.freeze(['claude-code', 'pi-cli', 'codex'])
 export const LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS = Object.freeze(['claude-code', 'pi-cli'])
 const LOCAL_PRODUCT_ACTIONS = new Set(['getLocalAgentDiscoverySetup', 'authorizeLocalAgentDiscovery', 'revokeLocalAgentDiscovery'])
@@ -72,15 +74,16 @@ export function normalizeLocalObservationProducts(products) {
 // Installation is not consent. Use the native setup projection and the current account, not process guesses.
 export function enabledLocalObservationProducts(setup, accountId) {
   if (!setup || setup.status !== 'ready' || setup.authorized !== true || setup.observationOnly !== true ||
+      setup.nativeHelperStatus !== 'ready' ||
       accountId == null || setup.accountId !== String(accountId) || typeof setup.authorizationEpoch !== 'string' ||
       !INSTANCE_ID.test(setup.authorizationEpoch)) return []
   const selectedProducts = setup.selectedProducts === undefined
     ? new Set(LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS)
     : (() => { try { return new Set(normalizeLocalObservationProducts(setup.selectedProducts)) } catch { return new Set() } })()
-  return [['claude-code', 'claudeHookStatus'], ['pi-cli', 'piMonitorStatus']].filter(([kind, field]) => {
+  return [['claude-code', 'claudeHookStatus'], ['pi-cli', 'piMonitorStatus'], ['codex', null]].filter(([kind, field]) => {
     const product = setup.products?.[kind]
     return selectedProducts.has(kind) && !Object.hasOwn(setup.installErrors || {}, kind) &&
-      setup[field] === 'installed' && product?.available === true && product.installed === true && product.status === 'installed'
+      (field === null || setup[field] === 'installed') && product?.available === true && product.installed === true && product.status === 'installed'
   }).map(([kind]) => kind)
 }
 
@@ -96,14 +99,18 @@ export function parseLocalAgentDiscoveryResponse(payload) {
   if (accountId !== undefined && (typeof accountId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(accountId))) {
     throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_ACCOUNT'), { code: 'TERMINAL_DISCOVERY_INVALID_ACCOUNT' })
   }
-  const account = accountId === undefined ? {} : { accountId }
+  if (payload.authorizationEpoch != null &&
+      (typeof payload.authorizationEpoch !== 'string' || !INSTANCE_ID.test(payload.authorizationEpoch))) {
+    throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_EPOCH'), { code: 'TERMINAL_DISCOVERY_INVALID_EPOCH' })
+  }
+  const account = { ...(accountId === undefined ? {} : { accountId }), authorizationEpoch: payload.authorizationEpoch ?? null }
   if (payload.status !== 'ready' && payload.status !== 'degraded') {
     return { status: payload.status, ...account, processes: [], sessions: [] }
   }
 
   const processes = payload.processes.map(process => {
     if (!process || typeof process !== 'object' || Array.isArray(process) ||
-        typeof process.id !== 'string' || !process.id ||
+        typeof process.id !== 'string' || !/^[1-9][0-9]*@[0-9]+\.[0-9]{1,9}$/.test(process.id) ||
         !DISCOVERABLE_AGENT_KINDS.has(process.agentKind) ||
         typeof process.processAlive !== 'boolean') {
       throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_PROCESS'), { code: 'TERMINAL_DISCOVERY_INVALID_PROCESS' })
@@ -124,25 +131,30 @@ export function parseLocalAgentDiscoveryResponse(payload) {
   }
   const observationErrors = (payload.observationErrors || []).map(error => {
     if (!error || typeof error !== 'object' || Array.isArray(error) || Object.keys(error).length !== 2 ||
-        !Object.keys(error).every(key => key === 'agentKind' || key === 'code') || error.agentKind !== 'pi-cli' ||
-        error.code !== 'LOCAL_PI_REGISTRY_UNAVAILABLE') {
+        !Object.keys(error).every(key => key === 'agentKind' || key === 'code') ||
+        !(OBSERVED_SESSION_KINDS.has(error.agentKind) && error.code === 'LOCAL_SESSION_IDENTITY_AMBIGUOUS' ||
+          error.agentKind === 'pi-cli' && error.code === 'LOCAL_PI_REGISTRY_UNAVAILABLE' ||
+          error.agentKind === 'claude-code' && ['LOCAL_CLAUDE_REGISTRY_UNAVAILABLE', 'LOCAL_CLAUDE_PROCESS_UNAVAILABLE'].includes(error.code) ||
+          error.agentKind === 'codex' && ['LOCAL_CODEX_REGISTRY_UNAVAILABLE', 'LOCAL_CODEX_PROCESS_UNAVAILABLE',
+            'LOCAL_SESSION_CODEX_VERSION_IDENTITY_UNVERIFIED'].includes(error.code))) {
       throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_RESPONSE'), { code: 'TERMINAL_DISCOVERY_INVALID_RESPONSE' })
     }
     return { agentKind: error.agentKind, code: error.code }
   })
   const seen = new Set()
+  const sessionIdentity = session => JSON.stringify([session?.agentKind, session?.sessionId, session?.instanceId, session?.lifecycleGeneration])
   const parseSession = session => {
     const kind = session?.agentKind, source = OBSERVED_SESSION_KINDS.get(kind)
     const live = session?.lifecycle === 'live', ended = session?.lifecycle === 'ended'
     const piEvent = kind === 'pi-cli' && PI_SESSION_EVENTS.has(session?.event)
-    const claudeEvent = kind === 'claude-code' && ['SessionStart', 'SessionEnd'].includes(session?.event)
-    const validStartSource = kind === 'claude-code'
-      ? ['startup', 'resume', 'clear', 'compact', 'fork'].includes(session?.startSource) ||
-        (ended && session?.event === 'SessionEnd' && session?.startSource === 'end')
-      : kind === 'pi-cli' && PI_START_REASONS.has(session?.startSource)
+    const lifecycleHook = kind === 'claude-code' || kind === 'codex'
+    const claudeEvent = lifecycleHook && ['SessionStart', 'SessionEnd'].includes(session?.event)
+    const validStartSource = lifecycleHook
+      ? SESSION_START_SOURCES.has(session?.startSource) || (ended && session?.event === 'SessionEnd' && session?.startSource === 'end')
+      : kind === 'pi-cli' && (PI_START_REASONS.has(session?.startSource) || ended && session?.event === 'session_shutdown' && session?.startSource === 'unobserved')
     const validLifecycleEvent = ended
-      ? (kind === 'claude-code' ? session?.event === 'SessionEnd' : kind === 'pi-cli' && session?.event === 'session_shutdown')
-      : (kind === 'claude-code' ? session?.event === 'SessionStart' : kind === 'pi-cli' && session?.event !== 'session_shutdown')
+      ? (lifecycleHook ? session?.event === 'SessionEnd' : kind === 'pi-cli' && session?.event === 'session_shutdown')
+      : (lifecycleHook ? session?.event === 'SessionStart' : kind === 'pi-cli' && session?.event !== 'session_shutdown')
     const instanceId = session?.instanceId
     const validTaskState = kind !== 'pi-cli' || (PI_TASK_STATES.has(session?.taskState) &&
       (session.event === 'session_start' ? session.taskState === 'idle'
@@ -150,62 +162,73 @@ export function parseLocalAgentDiscoveryResponse(payload) {
           : session.event === 'agent_settled' ? ['idle', 'aborted'].includes(session.taskState)
             : session.taskState === 'running'))
     if (!session || typeof session !== 'object' || Array.isArray(session) || !source || session.source !== source ||
-        session.observationOnly !== true || typeof session.id !== 'string' || !/^[a-f0-9]{64}$/.test(session.id) || seen.has(session.id) ||
+        session.observationOnly !== true || typeof session.id !== 'string' || !/^[a-f0-9]{64}$/.test(session.id) || seen.has(sessionIdentity(session)) ||
         !['live', 'ended', 'unmatched'].includes(session.lifecycle) || !validLifecycleEvent || !validStartSource ||
-        (kind === 'claude-code' ? !claudeEvent : !piEvent) ||
+        (lifecycleHook ? !claudeEvent : !piEvent) ||
         !Number.isSafeInteger(session.lifecycleGeneration) || session.lifecycleGeneration < 1 ||
         typeof instanceId !== 'string' || !INSTANCE_ID.test(instanceId) ||
         typeof session.startedAt !== 'string' || !Number.isFinite(Date.parse(session.startedAt)) ||
         typeof session.observedAt !== 'string' || !Number.isFinite(Date.parse(session.observedAt)) ||
-        Date.parse(session.observedAt) < Date.parse(session.startedAt) || !validTaskState ||
-        (live && (session.processAlive !== true || typeof session.sessionId !== 'string' ||
-          !/^[A-Za-z0-9](?:[A-Za-z0-9_.:-]{0,158}[A-Za-z0-9])?$/.test(session.sessionId) ||
-          typeof session.processId !== 'string' || !processes.some(p => p.id === session.processId && p.agentKind === kind && p.processAlive)))) {
+        Date.parse(session.observedAt) < Date.parse(session.startedAt) || typeof session.taskState !== 'string' || !validTaskState ||
+        (session.cwd != null && !LOCAL_METADATA_PATH(session.cwd)) ||
+        (session.controllingTty != null && (typeof session.controllingTty !== 'string' || !/^\/dev\/ttys\d+$/.test(session.controllingTty))) ||
+        (session.sessionFile != null && (kind !== 'pi-cli' || !LOCAL_METADATA_PATH(session.sessionFile) || !session.sessionFile.endsWith('.jsonl'))) ||
+        !Array.isArray(session.capabilities) || session.capabilities.some(capability => typeof capability !== 'string') ||
+        typeof session.processAlive !== 'boolean' ||
+        (session.processId != null && (typeof session.processId !== 'string' || !/^[1-9][0-9]*@[0-9]+\.[0-9]{1,9}$/.test(session.processId))) ||
+        (session.processAlive && (typeof session.processId !== 'string' ||
+          !processes.some(p => p.id === session.processId && p.agentKind === kind && p.processAlive))) ||
+        (session.sessionId != null && (typeof session.sessionId !== 'string' || !/^[A-Za-z0-9](?:[A-Za-z0-9_.:-]{0,158}[A-Za-z0-9])?$/.test(session.sessionId))) ||
+        (live && (typeof session.sessionId !== 'string' ||
+          !/^[A-Za-z0-9](?:[A-Za-z0-9_.:-]{0,158}[A-Za-z0-9])?$/.test(session.sessionId)))) {
       throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_SESSION'), { code: 'TERMINAL_DISCOVERY_INVALID_SESSION' })
     }
-    seen.add(session.id)
-    return { id: session.id, agentKind: kind, sessionId: live ? session.sessionId : null,
+    seen.add(sessionIdentity(session))
+    return { id: session.id, agentKind: kind, sessionId: session.sessionId,
       lifecycle: session.lifecycle, source, observationOnly: true, instanceId,
       lifecycleGeneration: session.lifecycleGeneration,
-      processId: live ? session.processId : null, processAlive: live,
+      processId: session.processId ?? null, processAlive: session.processAlive,
       event: session.event, startSource: session.startSource, startedAt: session.startedAt, observedAt: session.observedAt,
-      taskState: kind === 'pi-cli' && (live || ended) ? session.taskState : 'unknown', capabilities: [] }
+      cwd: session.cwd ?? null, sessionFile: session.sessionFile ?? null,
+      controllingTty: session.controllingTty ?? null,
+      taskState: session.taskState, capabilities: [...session.capabilities] }
   }
-  const rows = payload.sessions || [], parsed = new Map(), piIds = new Map()
-  // Validate the required product first. An optional Pi identity must never claim a Claude slot.
+  const rows = payload.sessions || [], parsed = new Map(), ids = new Map()
+  rows.forEach(session => ids.set(sessionIdentity(session), (ids.get(sessionIdentity(session)) || 0) + 1))
   rows.forEach((session, index) => {
-    if (session?.agentKind === 'pi-cli') piIds.set(session.id, (piIds.get(session.id) || 0) + 1)
-    else parsed.set(index, parseSession(session))
-  })
-  rows.forEach((session, index) => {
-    if (session?.agentKind !== 'pi-cli') return
+    // Product-local schema failures never authorize that product or erase the valid sibling product.
+    if (!OBSERVED_SESSION_KINDS.has(session?.agentKind)) {
+      throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_SESSION'), { code: 'TERMINAL_DISCOVERY_INVALID_SESSION' })
+    }
     try {
-      // Reject ALL ambiguous Pi duplicates, not an arbitrary first record.
-      if (piIds.get(session.id) !== 1) {
+      if (ids.get(sessionIdentity(session)) !== 1) {
         throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_SESSION'), { code: 'TERMINAL_DISCOVERY_INVALID_SESSION' })
       }
       parsed.set(index, parseSession(session))
     } catch (error) {
       if (error.code !== 'TERMINAL_DISCOVERY_INVALID_SESSION') throw error
-      observationErrors.push({ agentKind: 'pi-cli', code: error.code })
+      observationErrors.push({ agentKind: session.agentKind, code: error.code })
     }
   })
   const sessions = [...parsed].sort(([first], [second]) => first - second).map(([, session]) => session)
   return { status: observationErrors.length ? 'degraded' : payload.status, ...account, processes, sessions, observationErrors }
 }
 
-async function nativeDiscoveryAction(action, { token, signal, products } = {}) {
+async function nativeDiscoveryAction(action, { token, signal, products, workspaceBinding = false, terminalFocus = false } = {}) {
   if (!token) throw Object.assign(new Error('TERMINAL_SIGN_IN_REQUIRED'), { code: 'TERMINAL_SIGN_IN_REQUIRED' })
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+  if (action === 'authorizeLocalAgentDiscovery' && (typeof workspaceBinding !== 'boolean' || typeof terminalFocus !== 'boolean')) {
+    throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_SCOPE'), { code: 'TERMINAL_DISCOVERY_INVALID_SCOPE' })
+  }
   if (products !== undefined && !LOCAL_PRODUCT_ACTIONS.has(action)) {
     throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_PRODUCTS'), { code: 'TERMINAL_DISCOVERY_INVALID_PRODUCTS' })
   }
   const selectedProducts = products === undefined ? undefined : normalizeLocalObservationProducts(products)
   const bridge = globalThis.electronAPI
   if (!bridge || typeof bridge[action] !== 'function') return { status: 'bridge_required', authorized: false, processes: [], sessions: [], observationOnly: true }
-  const result = selectedProducts === undefined
-    ? await bridge[action](token)
-    : await bridge[action](token, selectedProducts)
+  const result = action === 'authorizeLocalAgentDiscovery'
+    ? await bridge[action](token, selectedProducts, workspaceBinding, terminalFocus)
+    : selectedProducts === undefined ? await bridge[action](token) : await bridge[action](token, selectedProducts)
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
   return result
 }
@@ -287,7 +310,22 @@ export const terminalAPI = {
   subscribeLocalAgentDiscovery,
   localDiscoverySetup: options => nativeDiscoveryAction('getLocalAgentDiscoverySetup', options),
   authorizeLocalDiscovery: options => nativeDiscoveryAction('authorizeLocalAgentDiscovery', options),
-  revokeLocalDiscovery: options => nativeDiscoveryAction('revokeLocalAgentDiscovery', options)
+  revokeLocalDiscovery: options => nativeDiscoveryAction('revokeLocalAgentDiscovery', options),
+  cancelLocalAgentSessionOpen: () => globalThis.electronAPI?.cancelLocalAgentSessionOpen?.(),
+  openLocalAgentSession: async ({ token, session } = {}) => {
+    if (!token) throw Object.assign(new Error('TERMINAL_SIGN_IN_REQUIRED'), { code: 'TERMINAL_SIGN_IN_REQUIRED' })
+    const bridge = globalThis.electronAPI
+    if (!bridge || typeof bridge.openLocalAgentSession !== 'function') {
+      throw Object.assign(new Error('LOCAL_SESSION_BRIDGE_REQUIRED'), { code: 'LOCAL_SESSION_BRIDGE_REQUIRED' })
+    }
+    try { return await bridge.openLocalAgentSession(token, session) }
+    catch (error) {
+      // Electron prefixes IPC rejection messages; expose only the bridge's fixed diagnostic code.
+      const code = String(error?.message || '').match(/\bLOCAL_(?:SESSION|BRIDGE)_[A-Z0-9_]+\b/)?.[0]
+      if (!code) throw error
+      throw Object.assign(new Error(code), { code })
+    }
+  }
 }
 
 // Compatibility surface for the fused Workbench store. The legacy methods above remain

@@ -4,6 +4,67 @@ export const CONTROL_SEMANTICS = Object.freeze({
   reconnect: 'reattach-best-effort-observation-replay'
 })
 
+export const LOCAL_CLI_KINDS = Object.freeze(['claude-code', 'codex', 'pi-cli'])
+const LOCAL_SOURCES = Object.freeze({ 'claude-code': 'claude-hook', 'pi-cli': 'pi-monitor', codex: 'codex-hook' })
+const LOCAL_UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const LOCAL_SESSION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9_.:-]{0,158}[A-Za-z0-9])?$/
+const PI_LIVE_EVENTS = new Set(['session_start', 'agent_start', 'agent_settled', 'turn_start', 'turn_end',
+  'tool_execution_start', 'tool_execution_update', 'tool_execution_end'])
+export const localMetadataPath = value => typeof value === 'string' && value.startsWith('/') &&
+  value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value)
+
+// Never key a local session by product name, PID alone, or a remote Terminal TargetView.
+export function localSessionKey(session) {
+  return session && LOCAL_CLI_KINDS.includes(session.agentKind) && typeof session.sessionId === 'string' && LOCAL_SESSION_ID.test(session.sessionId) &&
+    typeof session.instanceId === 'string' && LOCAL_UUID.test(session.instanceId) &&
+    Number.isSafeInteger(session.lifecycleGeneration) && session.lifecycleGeneration > 0
+    ? JSON.stringify([session.agentKind, session.sessionId, session.instanceId, session.lifecycleGeneration]) : ''
+}
+export function isLiveLocalSession(session) {
+  return Boolean(localSessionKey(session) && session.lifecycle === 'live' && session.processAlive === true &&
+    session.observationOnly === true && Object.hasOwn(LOCAL_SOURCES, session.agentKind) && LOCAL_SOURCES[session.agentKind] === session.source &&
+    typeof session.id === 'string' && /^[a-f0-9]{64}$/.test(session.id) &&
+    (session.agentKind === 'claude-code' || session.agentKind === 'codex' ? session.event === 'SessionStart' : PI_LIVE_EVENTS.has(session.event)) &&
+    typeof session.startedAt === 'string' && Number.isFinite(Date.parse(session.startedAt)) &&
+    typeof session.observedAt === 'string' && Date.parse(session.observedAt) >= Date.parse(session.startedAt) &&
+    typeof session.processId === 'string' && /^[1-9][0-9]*@[0-9]+\.[0-9]{1,9}$/.test(session.processId))
+}
+export function runningLocalSessions(sessions, enabledProducts) {
+  if (!Array.isArray(sessions) || !Array.isArray(enabledProducts)) return []
+  const candidates = sessions.filter(session => session && enabledProducts.includes(session.agentKind) && localSessionKey(session))
+  const counts = new Map()
+  const activeProcesses = new Map()
+  for (const session of candidates) counts.set(localSessionKey(session), (counts.get(localSessionKey(session)) || 0) + 1)
+  const live = candidates.filter(isLiveLocalSession)
+  for (const session of live) {
+    const identity = JSON.stringify([session.agentKind, session.processId])
+    activeProcesses.set(identity, (activeProcesses.get(identity) || 0) + 1)
+  }
+  // Conflicting live/ended rows are also ambiguous, not a reason to invent a surviving process.
+  return live.filter(session => counts.get(localSessionKey(session)) === 1 &&
+    activeProcesses.get(JSON.stringify([session.agentKind, session.processId])) === 1)
+}
+export function localSessionOpenMode(session) {
+  return session && LOCAL_CLI_KINDS.includes(session.agentKind) ? 'focus_existing_terminal' : ''
+}
+export function localSessionResumeReason(session, { setup, accountId, discoveryEpoch, platform, bridgeAvailable } = {}) {
+  if (!isLiveLocalSession(session)) return 'LOCAL_SESSION_NOT_RUNNING'
+  if (!bridgeAvailable) return 'LOCAL_SESSION_BRIDGE_REQUIRED'
+  if (platform !== 'darwin') return 'LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM'
+  if (setup.nativeHelperStatus !== 'ready') return 'LOCAL_SESSION_NATIVE_HELPER_UNAVAILABLE'
+  if (!setup?.authorized || setup.status !== 'ready' || setup.observationOnly !== true || setup.accountId !== String(accountId) ||
+      !LOCAL_UUID.test(setup.authorizationEpoch || '') || setup.authorizationEpoch !== discoveryEpoch) return 'LOCAL_SESSION_AUTHORIZATION_CHANGED'
+  const product = setup.products?.[session.agentKind]
+  if (!product?.available || !product.installed || product.status !== 'installed' ||
+      Object.hasOwn(setup.installErrors || {}, session.agentKind) ||
+      (setup.selectedProducts !== undefined && (!Array.isArray(setup.selectedProducts) || !setup.selectedProducts.includes(session.agentKind)))) return 'LOCAL_SESSION_PRODUCT_UNSUPPORTED'
+  if (product.workspaceBinding !== true) return 'LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED'
+  if (product.terminalFocus !== true) return 'LOCAL_SESSION_TERMINAL_FOCUS_CONSENT_REQUIRED'
+  if (!/^\/dev\/ttys\d+$/.test(session.controllingTty || '')) return 'LOCAL_SESSION_PROCESS_UNVERIFIED'
+  if (!localMetadataPath(session.cwd)) return 'LOCAL_SESSION_WORKSPACE_UNAVAILABLE'
+  return ''
+}
+
 export function resetHostRegistrationDraft(state) {
   Object.assign(state, { hostsOpen: false, revokeOpen: false, revokeTicket: null,
     hostId: '', hostName: '', location: 'remote', confirmed: false, hostBusy: false, hostError: '' })

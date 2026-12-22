@@ -4,7 +4,7 @@ import { useUserStore } from '@/stores/user'
 import { terminalAPI, terminalData, subscribeLocalAgentDiscovery, enabledLocalObservationProducts,
   LOCAL_OBSERVATION_PRODUCT_IDS, LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, normalizeLocalObservationProducts } from '@/services/terminalApi'
 import { sameExternalTarget, samePageBinding, mayIssueControl, createTerminalPane, resetTerminalPages,
-  mergeTerminalPage } from '@/components/agent/externalTerminalModel.mjs'
+  mergeTerminalPage, localSessionResumeReason, runningLocalSessions } from '@/components/agent/externalTerminalModel.mjs'
 
 const LOCAL_DISCOVERY_POLL_MS = 30_000
 const AUTO_POLL_DISCOVERY_STATUSES = new Set(['ready', 'degraded', 'unavailable'])
@@ -17,10 +17,15 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
   const localProcesses = ref([]), localSessions = ref([]), localDiscovery = ref({ status: 'idle' })
   const selectedTargetBinding = ref(null)
   const localSetup = ref({ status: 'idle' }), localSetupBusy = ref(false), localProductAction = ref({ status: 'idle' })
+  const localSessionOpening = ref(false)
+  let localSessionOpenSequence = 0
   const suppressedLocalProducts = new Set()
   let localInstallErrors = {}, localSharedRevocationStatus = ''
   const localOnlineCount = computed(() => localProcesses.value.filter(process => process.processAlive === true).length)
-  const localLiveSessionCount = computed(() => localSessions.value.filter(session => session.lifecycle === 'live' && session.sessionId).length)
+  const liveLocalSessions = computed(() => ['ready', 'degraded'].includes(localDiscovery.value.status) &&
+    localDiscovery.value.authorizationEpoch === localSetup.value.authorizationEpoch
+    ? runningLocalSessions(localSessions.value, enabledLocalObservationProducts(localSetup.value, user.currentUser?.id)) : [])
+  const localLiveSessionCount = computed(() => liveLocalSessions.value.length)
   let localSetupSequence = 0
   const panes = ref({})
   let generation = 0, listSequence = 0, hostSequence = 0, detailSequence = 0, historySequence = 0
@@ -67,6 +72,15 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       const kind = String(target.kind || 'terminal').toLowerCase()
       const group = groups.get(kind) || { kind, targets: [] }
       group.targets.push(target); groups.set(kind, group)
+    }
+    return [...groups.values()]
+  })
+  const groupedLocalCli = computed(() => {
+    const groups = new Map()
+    for (const session of liveLocalSessions.value) {
+      const kind = session.agentKind
+      const group = groups.get(kind) || { kind, targets: [] }
+      group.targets.push(session); groups.set(kind, group)
     }
     return [...groups.values()]
   })
@@ -173,6 +187,7 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     } finally { if (current()) state.historyLoading = false }
   }
   function reset() {
+    cancelLocalSessionOpen()
     ++generation; ++listSequence; ++hostSequence; ++detailSequence; ++historySequence; ++localDiscoverySequence
     stopLocalDiscoveryWatch()
     clearTimeout(localDiscoveryTimer); localDiscoveryTimer = 0; localDiscoveryLastAttemptAt = 0
@@ -200,14 +215,21 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       localDiscovery.value = { status: localSetup.value.status === 'ready' ? 'setup_required' : localSetup.value.status }
       return false
     }
-    localProcesses.value = snapshot.processes.map(process => ({
+    if (['ready', 'degraded'].includes(snapshot.status) && snapshot.authorizationEpoch !== localSetup.value.authorizationEpoch) {
+      localProcesses.value = []; localSessions.value = []; localDiscovery.value = { status: 'authorization_required' }
+      return false
+    }
+    const enabledProducts = enabledLocalObservationProducts(localSetup.value, captured.owner)
+    localProcesses.value = snapshot.processes.filter(process => enabledProducts.includes(process.agentKind) &&
+      !suppressedLocalProducts.has(process.agentKind)).map(process => ({
       id: process.id, agentKind: process.agentKind, status: process.processAlive ? 'online' : 'offline',
       taskState: 'unknown', sessionId: null, capabilities: [], processAlive: process.processAlive
     }))
     // A product-specific revoke also rejects late snapshots for that product, without hiding its sibling.
-    localSessions.value = (snapshot.sessions || []).filter(session => !suppressedLocalProducts.has(session.agentKind) &&
-      !Object.hasOwn(localSetup.value.installErrors || {}, session.agentKind))
-    localDiscovery.value = { status: snapshot.status, observationErrors: snapshot.observationErrors || [] }
+    localSessions.value = (snapshot.sessions || []).filter(session => enabledProducts.includes(session.agentKind) &&
+      !suppressedLocalProducts.has(session.agentKind) && !Object.hasOwn(localSetup.value.installErrors || {}, session.agentKind))
+    localDiscovery.value = { status: snapshot.status, authorizationEpoch: snapshot.authorizationEpoch ?? null,
+      observationErrors: snapshot.observationErrors || [] }
     localDiscoveryLastAttemptAt = Date.now()
     scheduleLocalDiscovery()
     return true
@@ -298,6 +320,9 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       return false
     }
     const previousEpoch = localSetup.value.authorizationEpoch
+    if (localSessionOpening.value && (previousEpoch !== state.authorizationEpoch || localSetup.value.authorized !== state.authorized ||
+        LOCAL_OBSERVATION_PRODUCT_IDS.some(kind => ['installed', 'workspaceBinding', 'terminalFocus'].some(field =>
+          localSetup.value.products?.[kind]?.[field] !== state.products?.[kind]?.[field])))) cancelLocalSessionOpen()
     if (previousEpoch && state.authorizationEpoch && state.authorizationEpoch !== previousEpoch) {
       localInstallErrors = {}
       ++localDiscoverySequence; stopLocalDiscoveryWatch(); abortLocalDiscoveryRequest()
@@ -310,11 +335,11 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
   }
   function recordLocalInstallErrors(result, selectedProducts) {
     for (const kind of selectedProducts) {
-      if (!LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind)) continue
+      if (!LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind)) continue
       delete localInstallErrors[kind]
       if (Object.hasOwn(result.installErrors || {}, kind)) {
         const code = result.installErrors[kind]
-        localInstallErrors[kind] = typeof code === 'string' && /^(CLAUDE_HOOK_|PI_MONITOR_|LOCAL_PRODUCT_)[A-Z0-9_]+$/.test(code)
+        localInstallErrors[kind] = typeof code === 'string' && /^(CLAUDE_HOOK_|PI_MONITOR_|CODEX_HOOK_|LOCAL_PRODUCT_|LOCAL_SESSION_)[A-Z0-9_]+$/.test(code)
           ? code : 'LOCAL_PRODUCT_INSTALL_FAILED'
       }
     }
@@ -348,14 +373,14 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     }
   }
   // Omitted products retain legacy Claude/Pi mutation calls; a full setup read never grants consent.
-  async function setupLocalObservation(products) {
+  async function setupLocalObservation(products, { workspaceBinding = false, terminalFocus = false } = {}) {
     const selectedProducts = products === undefined ? undefined : normalizeLocalObservationProducts(products)
     const requestedProducts = selectedProducts || [...LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS]
     const captured = account()
     if (!captured.token || captured.owner == null || localSetupBusy.value) return false
     const before = localSetup.value, request = ++localSetupSequence
     localSetupBusy.value = true
-    const options = { token: captured.token }
+    const options = { token: captured.token, workspaceBinding, terminalFocus }
     if (selectedProducts !== undefined) options.products = selectedProducts
     let authorization
     const cleanupLateAuthorization = async () => {
@@ -410,7 +435,7 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
         (authorization?.authorized === true && authorization.authorizationEpoch === before.authorizationEpoch)
       if (selectedProducts !== undefined && siblingEnabled && sameEpoch) {
         if (authorization) recordLocalInstallErrors(authorization, requestedProducts)
-        for (const kind of requestedProducts) if (LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind)) {
+        for (const kind of requestedProducts) if (LOCAL_OBSERVATION_PRODUCT_IDS.includes(kind)) {
           localInstallErrors[kind] ||= 'LOCAL_PRODUCT_SETUP_UNAVAILABLE'
           suppressedLocalProducts.add(kind)
         }
@@ -423,14 +448,52 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       return false
     } finally { localSetupBusy.value = false }
   }
+  function cancelLocalSessionOpen() {
+    ++localSessionOpenSequence; localSessionOpening.value = false
+    try { Promise.resolve(terminalAPI.cancelLocalAgentSessionOpen()).catch(() => {}) } catch {}
+  }
+  async function openLocalSession(session) {
+    const captured = account()
+    if (!captured.token || captured.owner == null) throw new Error('TERMINAL_SIGN_IN_REQUIRED')
+    if (localSessionOpening.value || localSetupBusy.value) return false
+    const reason = localSessionResumeReason(session, { setup: localSetup.value, accountId: captured.owner,
+      discoveryEpoch: localDiscovery.value.authorizationEpoch, platform: globalThis.electronAPI?.platform,
+      bridgeAvailable: typeof globalThis.electronAPI?.openLocalAgentSession === 'function' })
+    if (reason) throw Object.assign(new Error(reason), { code: reason })
+    const identity = {
+      id: session.id, agentKind: session.agentKind, sessionId: session.sessionId,
+      instanceId: session.instanceId, lifecycleGeneration: session.lifecycleGeneration,
+      processId: session.processId, processAlive: session.processAlive, lifecycle: session.lifecycle,
+      event: session.event, startSource: session.startSource, startedAt: session.startedAt,
+      observedAt: session.observedAt, taskState: session.taskState, cwd: session.cwd, controllingTty: session.controllingTty,
+      sessionFile: session.sessionFile ?? null, accountId: String(captured.owner), authorizationEpoch: localSetup.value.authorizationEpoch
+    }
+    const request = ++localSessionOpenSequence
+    localSessionOpening.value = true
+    try {
+      const opened = await terminalAPI.openLocalAgentSession({ token: captured.token, session: identity })
+      if (!accountCurrent(captured) || request !== localSessionOpenSequence) return false
+      if (localSetup.value.authorizationEpoch !== identity.authorizationEpoch || !localSetup.value.authorized) return false
+      if (opened?.status === 'cancelled') return false
+      if (opened?.status !== 'focused_existing_terminal' || opened.agentKind !== identity.agentKind ||
+          opened.sourceSessionId !== identity.sessionId || opened.instanceId !== identity.instanceId ||
+          opened.lifecycleGeneration !== identity.lifecycleGeneration || opened.processId !== identity.processId ||
+          opened.accountId !== identity.accountId || opened.authorizationEpoch !== identity.authorizationEpoch ||
+          opened.originalProcessAttached !== false) {
+        throw Object.assign(new Error('LOCAL_SESSION_IDENTITY_CHANGED'), { code: 'LOCAL_SESSION_IDENTITY_CHANGED' })
+      }
+      return opened
+    } finally { if (request === localSessionOpenSequence) localSessionOpening.value = false }
+  }
   async function revokeLocalObservation(products) {
     const selectedProducts = products === undefined ? undefined : normalizeLocalObservationProducts(products)
-    const requestedProducts = selectedProducts || [...LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS]
-    const localProducts = requestedProducts.filter(kind => kind !== 'codex')
+    const requestedProducts = selectedProducts || [...LOCAL_OBSERVATION_PRODUCT_IDS]
+    const localProducts = requestedProducts
     const captured = account()
     if (!captured.token || captured.owner == null || localSetupBusy.value) return false
+    cancelLocalSessionOpen()
     const legacyRevoke = selectedProducts === undefined
-    const sharedRevoke = LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS.every(kind => localProducts.includes(kind))
+    const sharedRevoke = LOCAL_OBSERVATION_PRODUCT_IDS.every(kind => localProducts.includes(kind))
     if (sharedRevoke) localSharedRevocationStatus = 'revocation_pending'
     localSetupBusy.value = true; ++localSetupSequence; ++localDiscoverySequence
     clearTimeout(localDiscoveryTimer); abortLocalDiscoveryRequest()
@@ -453,7 +516,7 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
         projection = await terminalAPI.localDiscoverySetup({ token: captured.token, products: [...LOCAL_OBSERVATION_PRODUCT_IDS] })
       } catch (e) {
         // A proved full revoke must not regress merely because an additional read is unavailable.
-        const coversLegacy = LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS.every(kind => localProducts.includes(kind))
+        const coversLegacy = LOCAL_OBSERVATION_PRODUCT_IDS.every(kind => localProducts.includes(kind))
         if (!accountCurrent(captured)) return false
         if ((legacyRevoke || coversLegacy) && ['revoked', 'revocation_pending'].includes(result.status)) {
           if (!applyLocalSetupProjection(result, captured)) return false
@@ -704,10 +767,10 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
   return { targets, hosts, selected, selectedKey, pane, panes, error, busy, loading, refreshing, loaded, serviceState, lastError, lastCheckedAt,
     selectedTargetId, selectedTarget, selectedTargetBinding, targetEvents, eventsCursor, eventsGap, eventsHasMore, eventsLoading, eventsError,
     connectedHosts, localHosts, remoteHosts, onlineTargets, onlineCount, localTargets, remoteTargets, localConnected, remoteConnected,
-    claudeTargets, claudeConnected, claudeUnsupportedReason, localMonitorActive, localObservationActive, groupedOnlineCli, locationOfTarget,
-    localProcesses, localSessions, localDiscovery, localOnlineCount, localLiveSessionCount,
-    localSetup, localSetupBusy, localProductAction, refreshLocalSetup, setupLocalObservation, revokeLocalObservation,
+    claudeTargets, claudeConnected, claudeUnsupportedReason, localMonitorActive, localObservationActive, groupedOnlineCli, groupedLocalCli, locationOfTarget,
+    localProcesses, localSessions, liveLocalSessions, localDiscovery, localOnlineCount, localLiveSessionCount,
+    localSetup, localSetupBusy, localProductAction, localSessionOpening, refreshLocalSetup, setupLocalObservation, revokeLocalObservation,
     select, selectTarget, setSelectGate, clear, reset, clearSelectedTargetEvents, refresh, refreshList, refreshLocalProcesses, refreshDetail, loadTargetEvents,
     loadMoreHistory, followLive, hasUnresolvedCommand, refreshHosts, registerHost, revokeHost,
-    confirmation, confirmationCurrent, issue, revokeSelectedGrant, observe }
+    confirmation, confirmationCurrent, issue, revokeSelectedGrant, openLocalSession, cancelLocalSessionOpen, observe }
 })

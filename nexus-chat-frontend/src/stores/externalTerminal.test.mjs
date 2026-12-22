@@ -5,7 +5,8 @@ import { createServer } from 'vite'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
-let server, terminalAPI, useUserStore, useExternalTerminalStore, originalApi
+let server, terminalAPI, parseLocalAgentDiscoveryResponse, useUserStore, useExternalTerminalStore, originalApi
+const originalElectronAPI = globalThis.electronAPI
 const storage = new Map()
 const originalStorage = globalThis.localStorage
 
@@ -24,7 +25,7 @@ before(async () => {
     server: { ws: false, middlewareMode: true, hmr: false, watch: null },
     logLevel: 'error'
   })
-  ;({ terminalAPI } = await server.ssrLoadModule('/src/services/terminalApi.js'))
+  ;({ terminalAPI, parseLocalAgentDiscoveryResponse } = await server.ssrLoadModule('/src/services/terminalApi.js'))
   ;({ useUserStore } = await server.ssrLoadModule('/src/stores/user.js'))
   ;({ useExternalTerminalStore } = await server.ssrLoadModule('/src/stores/externalTerminal.js'))
   originalApi = { ...terminalAPI }
@@ -44,6 +45,204 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.assign(terminalAPI, originalApi)
+  globalThis.electronAPI = originalElectronAPI
+})
+
+const localEpoch = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const localSetupFixture = () => ({ status: 'ready', nativeHelperStatus: 'ready', accountId: '7', authorized: true, observationOnly: true,
+  authorizationEpoch: localEpoch, selectedProducts: ['claude-code', 'pi-cli', 'codex'],
+  claudeHookStatus: 'installed', piMonitorStatus: 'installed', products: {
+    'claude-code': { available: true, installed: true, status: 'installed', workspaceBinding: true, terminalFocus: true },
+    'pi-cli': { available: true, installed: true, status: 'installed', workspaceBinding: true, terminalFocus: true },
+    codex: { available: false, installed: false, status: 'unsupported', dryRun: true }
+  } })
+const localSessionFixture = (kind, overrides = {}) => ({ id: 'a'.repeat(64), agentKind: kind,
+  sessionId: kind === 'pi-cli' ? 'pi-fixture' : 'claude-fixture', lifecycle: 'live',
+  source: kind === 'pi-cli' ? 'pi-monitor' : kind === 'codex' ? 'codex-hook' : 'claude-hook', observationOnly: true,
+  instanceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', lifecycleGeneration: 1,
+  processId: '91@1700000000.0', processAlive: true, event: kind === 'pi-cli' ? 'agent_start' : 'SessionStart',
+  startSource: 'startup', startedAt: '2026-12-22T00:00:00Z', observedAt: '2026-12-22T00:00:01Z',
+  taskState: kind === 'pi-cli' ? 'running' : 'unknown', capabilities: [], cwd: '/fixture/workspace',
+  sessionFile: kind === 'pi-cli' ? '/fixture/pi-session.jsonl' : null, controllingTty: '/dev/ttys003', ...overrides })
+const localSnapshotFixture = sessions => ({ status: 'ready', accountId: '7', authorizationEpoch: localEpoch,
+  processes: sessions.filter(session => session.processAlive).map(session => ({ id: session.processId, agentKind: session.agentKind, processAlive: true })), sessions })
+
+test('local parser preserves reported workspace, event, identity and capabilities without merging products', () => {
+  const claude = localSessionFixture('claude-code')
+  const pi = localSessionFixture('pi-cli')
+  const nextLifecycle = localSessionFixture('claude-code', { lifecycleGeneration: 2 })
+  const parsed = parseLocalAgentDiscoveryResponse(localSnapshotFixture([claude, pi, nextLifecycle]))
+  assert.equal(parsed.sessions.length, 3)
+  assert.equal(parsed.sessions[0].cwd, claude.cwd)
+  assert.equal(parsed.sessions[1].sessionFile, pi.sessionFile)
+  assert.equal(parsed.sessions[0].event, claude.event)
+  assert.equal(parsed.sessions[2].lifecycleGeneration, 2)
+  assert.deepEqual(parsed.sessions[0].capabilities, [])
+  assert.equal(parsed.authorizationEpoch, localEpoch)
+})
+
+test('local parser keeps real ended-process identity and unmatched task metadata without adding workspace guesses', () => {
+  const ended = localSessionFixture('claude-code', { lifecycle: 'ended', event: 'SessionEnd', startSource: 'end' })
+  const unmatched = localSessionFixture('pi-cli', { lifecycle: 'unmatched', processAlive: false, processId: null, cwd: null, sessionFile: null })
+  const parsed = parseLocalAgentDiscoveryResponse(localSnapshotFixture([ended, unmatched]))
+  assert.equal(parsed.sessions[0].lifecycle, 'ended')
+  assert.equal(parsed.sessions[0].processAlive, true)
+  assert.equal(parsed.sessions[0].processId, ended.processId)
+  assert.equal(parsed.sessions[1].taskState, 'running')
+  assert.equal(parsed.sessions[1].cwd, null)
+  assert.equal(parsed.sessions[1].sessionFile, null)
+})
+
+test('one invalid product and all duplicate lifecycle identities fail closed without hiding the valid sibling', () => {
+  const claude = localSessionFixture('claude-code')
+  const pi = localSessionFixture('pi-cli')
+  const rejectedClaude = parseLocalAgentDiscoveryResponse(localSnapshotFixture([{ ...claude, cwd: 'guessed-relative-path' }, pi]))
+  assert.deepEqual(rejectedClaude.sessions.map(session => session.agentKind), ['pi-cli'])
+  const duplicates = parseLocalAgentDiscoveryResponse(localSnapshotFixture([claude, { ...claude }, pi]))
+  assert.deepEqual(duplicates.sessions.map(session => session.agentKind), ['pi-cli'])
+  const codex = parseLocalAgentDiscoveryResponse(localSnapshotFixture([claude, { ...pi, agentKind: 'codex' }]))
+  assert.deepEqual(codex.sessions.map(session => session.agentKind), ['claude-code'])
+})
+
+test('Codex lifecycle metadata is accepted only from its observer and does not infer process survival from a session start', () => {
+  const open = localSessionFixture('codex', { sessionId: 'codex-fixture', processAlive: false, processId: null })
+  const parsed = parseLocalAgentDiscoveryResponse(localSnapshotFixture([open]))
+  assert.equal(parsed.sessions.length, 1)
+  assert.equal(parsed.sessions[0].source, 'codex-hook')
+  assert.equal(parsed.sessions[0].lifecycle, 'live')
+  assert.equal(parsed.sessions[0].processAlive, false)
+  assert.equal(parsed.sessions[0].processId, null)
+  assert.equal(parsed.processes.length, 0)
+})
+
+test('local lists display only live authorized session identities and reject account or epoch drift', async () => {
+  const store = useExternalTerminalStore()
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  const first = localSessionFixture('claude-code')
+  const second = localSessionFixture('claude-code', { instanceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', processId: '92@1700000000.0' })
+  terminalAPI.localProcesses = async () => localSnapshotFixture([first, second, localSessionFixture('pi-cli', { lifecycle: 'ended', processAlive: false })])
+  await store.refreshLocalSetup()
+  await store.refreshLocalProcesses()
+  assert.equal(store.localLiveSessionCount, 2)
+  assert.equal(store.liveLocalSessions.length, 2)
+  assert.equal(store.groupedLocalCli[0].targets.length, 2)
+  assert.equal(store.groupedOnlineCli.length, 0)
+  assert.equal(store.targets.length, 0)
+  terminalAPI.localProcesses = async () => ({ ...localSnapshotFixture([first]), authorizationEpoch: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' })
+  await store.refreshLocalProcesses()
+  assert.equal(store.localLiveSessionCount, 0)
+  assert.equal(store.localDiscovery.status, 'authorization_required')
+  terminalAPI.localProcesses = async () => ({ ...localSnapshotFixture([first]), accountId: '8' })
+  await store.refreshLocalProcesses()
+  assert.equal(store.liveLocalSessions.length, 0)
+  assert.equal(store.localDiscovery.status, 'forbidden')
+})
+
+test('focus IPC forwards exact reported identity with owner and epoch, never remote commands', async () => {
+  globalThis.electronAPI = { platform: 'darwin', openLocalAgentSession: async () => {} }
+  const store = useExternalTerminalStore()
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  const session = localSessionFixture('pi-cli')
+  terminalAPI.localProcesses = async () => localSnapshotFixture([session])
+  await store.refreshLocalSetup(); await store.refreshLocalProcesses()
+  let forwarded
+  terminalAPI.openLocalAgentSession = async payload => {
+    forwarded = payload
+    return { status: 'focused_existing_terminal', agentKind: session.agentKind, sourceSessionId: session.sessionId,
+      instanceId: session.instanceId, lifecycleGeneration: session.lifecycleGeneration, processId: session.processId,
+      accountId: '7', authorizationEpoch: localEpoch, originalProcessAttached: false }
+  }
+  terminalAPI.command = async () => { throw new Error('remote control must not be invoked') }
+  await store.openLocalSession(session)
+  assert.equal(forwarded.session.accountId, '7')
+  assert.equal(forwarded.session.authorizationEpoch, localEpoch)
+  assert.equal(forwarded.session.sessionFile, session.sessionFile)
+  assert.equal(forwarded.session.instanceId, session.instanceId)
+  assert.equal(forwarded.session.lifecycleGeneration, session.lifecycleGeneration)
+  assert.equal(forwarded.session.controllingTty, session.controllingTty)
+  assert.equal(Object.hasOwn(forwarded.session, 'argv'), false)
+  assert.equal(store.localSessionOpening, false)
+})
+
+test('a local open is single-flight and late replies after cancellation or account change are ignored', async () => {
+  globalThis.electronAPI = { platform: 'darwin', openLocalAgentSession: async () => {} }
+  const store = useExternalTerminalStore()
+  const session = localSessionFixture('pi-cli')
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  terminalAPI.localProcesses = async () => localSnapshotFixture([session])
+  await store.refreshLocalSetup(); await store.refreshLocalProcesses()
+  let complete, calls = 0
+  terminalAPI.openLocalAgentSession = () => { calls++; return new Promise(resolve => { complete = resolve }) }
+  const opening = store.openLocalSession(session)
+  assert.equal(store.localSessionOpening, true)
+  assert.equal(await store.openLocalSession(session), false)
+  assert.equal(calls, 1)
+  store.cancelLocalSessionOpen()
+  complete({ status: 'focused_existing_terminal', agentKind: 'pi-cli', sourceSessionId: session.sessionId,
+    originalProcessAttached: false })
+  assert.equal(await opening, false)
+  assert.equal(store.localSessionOpening, false)
+  const late = store.openLocalSession(session)
+  useUserStore().setUser({ id: 8, nickname: 'Other account' })
+  complete({ status: 'focused_existing_terminal', agentKind: 'pi-cli', sourceSessionId: session.sessionId,
+    originalProcessAttached: false })
+  assert.equal(await late, false)
+  assert.equal(store.localSessionOpening, false)
+})
+
+test('an attach-shaped or invented new-session reply is never accepted as original terminal focus', async () => {
+  globalThis.electronAPI = { platform: 'darwin', openLocalAgentSession: async () => {} }
+  const store = useExternalTerminalStore()
+  const session = localSessionFixture('claude-code')
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  terminalAPI.localProcesses = async () => localSnapshotFixture([session])
+  await store.refreshLocalSetup(); await store.refreshLocalProcesses()
+  terminalAPI.openLocalAgentSession = async () => ({ status: 'opened_new_terminal', agentKind: 'claude-code',
+    sourceSessionId: session.sessionId, openMode: 'attach_original', originalProcessAttached: true })
+  await assert.rejects(store.openLocalSession(session), error => error.code === 'LOCAL_SESSION_IDENTITY_CHANGED')
+  assert.equal(store.localSessionOpening, false)
+})
+
+test('a focused receipt requires the original process, lifecycle, epoch, and a false PTY-attachment flag', async () => {
+  globalThis.electronAPI = { platform: 'darwin', openLocalAgentSession: async () => {} }
+  const store = useExternalTerminalStore(), session = localSessionFixture('claude-code')
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  terminalAPI.localProcesses = async () => localSnapshotFixture([session])
+  await store.refreshLocalSetup(); await store.refreshLocalProcesses()
+  const valid = { status: 'focused_existing_terminal', agentKind: session.agentKind, sourceSessionId: session.sessionId,
+    instanceId: session.instanceId, lifecycleGeneration: session.lifecycleGeneration, processId: session.processId,
+    accountId: '7', authorizationEpoch: localEpoch, originalProcessAttached: false }
+  for (const changed of [{ originalProcessAttached: true }, { processId: '91@1700000000.1000' }, { lifecycleGeneration: 2 },
+    { authorizationEpoch: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }]) {
+    terminalAPI.openLocalAgentSession = async () => ({ ...valid, ...changed })
+    await assert.rejects(store.openLocalSession(session), error => error.code === 'LOCAL_SESSION_IDENTITY_CHANGED')
+  }
+})
+
+test('scope revocation while focus is pending cancels the native request and ignores its late receipt', async () => {
+  globalThis.electronAPI = { platform: 'darwin', openLocalAgentSession: async () => {} }
+  const store = useExternalTerminalStore(), session = localSessionFixture('pi-cli')
+  terminalAPI.localDiscoverySetup = async () => localSetupFixture()
+  terminalAPI.localProcesses = async () => localSnapshotFixture([session])
+  await store.refreshLocalSetup(); await store.refreshLocalProcesses()
+  let complete
+  terminalAPI.openLocalAgentSession = () => new Promise(resolve => { complete = resolve })
+  const opening = store.openLocalSession(session)
+  const revoked = localSetupFixture()
+  revoked.products['pi-cli'].terminalFocus = false
+  terminalAPI.localDiscoverySetup = async () => revoked
+  await store.refreshLocalSetup()
+  complete({ status: 'focused_existing_terminal' })
+  assert.equal(await opening, false)
+  assert.equal(store.localSessionOpening, false)
+})
+
+test('native IPC rejection prefixes yield only the fixed local-session diagnostic', async () => {
+  globalThis.electronAPI = { openLocalAgentSession: async () => {
+    throw new Error("Error invoking remote method 'local-discovery:open-session': Error: LOCAL_SESSION_FILE_UNAVAILABLE")
+  } }
+  await assert.rejects(terminalAPI.openLocalAgentSession({ token: 'fixture', session: {} }), error =>
+    error.code === 'LOCAL_SESSION_FILE_UNAVAILABLE' && error.message === 'LOCAL_SESSION_FILE_UNAVAILABLE')
 })
 
 test('initial state reports zero online terminals and switches stay off', () => {
@@ -120,6 +319,9 @@ test('groups dynamic arbitrary-count targets strictly by Java location (local vs
   assert.equal(store.remoteConnected, true)
   assert.equal(store.onlineCount, 4)
   assert.equal(store.localMonitorActive, true)
+  assert.equal(store.localLiveSessionCount, 0)
+  assert.equal(store.groupedLocalCli.length, 0)
+  assert.equal(store.groupedOnlineCli.reduce((n, group) => n + group.targets.length, 0), 4)
 })
 
 test('switching targets clears prior events immediately and guards against late responses, targetGeneration bumps, and account switches', async () => {

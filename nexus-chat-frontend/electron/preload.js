@@ -8,11 +8,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   getLocalAgentDiscoverySetup: (token, products) => products === undefined
     ? ipcRenderer.invoke('local-discovery:setup', token) : ipcRenderer.invoke('local-discovery:setup', token, products),
-  authorizeLocalAgentDiscovery: (token, products) => products === undefined
-    ? ipcRenderer.invoke('local-discovery:authorize', token) : ipcRenderer.invoke('local-discovery:authorize', token, products),
+  authorizeLocalAgentDiscovery: (token, products, workspaceBinding = false, terminalFocus = false) =>
+    ipcRenderer.invoke('local-discovery:authorize', token, products, workspaceBinding, terminalFocus),
   revokeLocalAgentDiscovery: (token, products) => products === undefined
     ? ipcRenderer.invoke('local-discovery:revoke', token) : ipcRenderer.invoke('local-discovery:revoke', token, products),
   getLocalAgentProcesses: token => ipcRenderer.invoke('local-discovery:processes', token),
+  openLocalAgentSession: (token, session) => ipcRenderer.invoke('local-discovery:open-session', token, session),
+  cancelLocalAgentSessionOpen: () => ipcRenderer.invoke('local-discovery:cancel-open-session'),
   watchLocalAgentDiscovery: token => ipcRenderer.invoke('local-discovery:watch', token),
   stopLocalAgentDiscoveryWatch: streamId => ipcRenderer.invoke('local-discovery:unwatch', streamId),
   onLocalAgentDiscoveryChanged: handler => {

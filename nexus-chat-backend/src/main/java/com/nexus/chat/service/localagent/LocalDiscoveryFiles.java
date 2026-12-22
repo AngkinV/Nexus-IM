@@ -1,5 +1,9 @@
 package com.nexus.chat.service.localagent;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.NativeProcessMetadata;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -12,6 +16,12 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
 import java.util.UUID;
+import java.util.HexFormat;
+import java.util.HashSet;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.security.MessageDigest;
+import java.security.GeneralSecurityException;
 
 /** Only the fixed, same-OS-user Nexus metadata directory. Never opens Claude settings/history. */
 @Component
@@ -22,15 +32,22 @@ public class LocalDiscoveryFiles {
     private final Path home;
     private final Path root;
     private final String osUser;
+    private final ObjectMapper mapper;
 
-    public LocalDiscoveryFiles() {
-        this(Path.of(System.getProperty("user.home")), ProcessHandle.current().info().user().orElse(""));
+    @Autowired
+    public LocalDiscoveryFiles(ObjectMapper mapper) {
+        this(Path.of(System.getProperty("user.home")), ProcessHandle.current().info().user().orElse(""), mapper);
     }
 
     LocalDiscoveryFiles(Path home, String osUser) {
+        this(home, osUser, new ObjectMapper());
+    }
+
+    private LocalDiscoveryFiles(Path home, String osUser, ObjectMapper mapper) {
         this.home = home.toAbsolutePath().normalize();
         this.root = this.home.resolve(".nexus/local-agent-discovery");
         this.osUser = osUser;
+        this.mapper = mapper;
     }
 
     public synchronized void prepare() throws IOException {
@@ -40,6 +57,10 @@ public class LocalDiscoveryFiles {
         directory(root);
         directory(root.resolve("claude"));
         directory(root.resolve("claude/sessions"));
+        directory(root.resolve("pi"));
+        directory(root.resolve("pi/sessions"));
+        directory(root.resolve("codex"));
+        directory(root.resolve("codex/sessions"));
     }
 
     public Path path(String relative) throws IOException {
@@ -69,6 +90,58 @@ public class LocalDiscoveryFiles {
             while (buffer.hasRemaining() && channel.read(buffer) != -1) { }
             if (buffer.position() > maxBytes) throw new IOException("Metadata limit");
             return java.util.Arrays.copyOf(buffer.array(), buffer.position());
+        }
+    }
+
+    /** Invoked only for PIDs in an authorized product registry, never for a global process inventory. */
+    public Optional<NativeProcessMetadata> inspectProcess(long pid) {
+        try {
+            byte[] manifestBytes = read("native/local-terminal-metadata.json", 16384);
+            byte[] binary = read("native/local-terminal-metadata", 1048576);
+            if (manifestBytes == null || binary == null) return Optional.empty();
+            JsonNode manifest = mapper.readTree(manifestBytes);
+            if (!manifest.isObject() || manifest.size() != 3 || !manifest.path("version").isIntegralNumber() ||
+                    manifest.path("version").intValue() != 1 || !manifest.path("sourceHash").asText().matches("[a-f0-9]{64}") ||
+                    !manifest.path("binaryHash").asText().equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(binary)))) {
+                return Optional.empty();
+            }
+            Path executable = path("native/local-terminal-metadata");
+            if (!Files.isExecutable(executable)) return Optional.empty();
+            ProcessBuilder builder = new ProcessBuilder(executable.toString(), "metadata", Long.toString(pid))
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).directory(root.toFile());
+            builder.environment().clear();
+            builder.environment().put("PATH", "/usr/bin:/bin");
+            Process helper = builder.start();
+            try {
+                helper.getOutputStream().close();
+                if (!helper.waitFor(2, TimeUnit.SECONDS) || helper.exitValue() != 0) return Optional.empty();
+                byte[] output = helper.getInputStream().readNBytes(4097);
+                if (output.length > 4096) return Optional.empty();
+                JsonNode row = mapper.readTree(output);
+                Set<String> fields = new HashSet<>();
+                if (row == null || !row.isObject()) return Optional.empty();
+                row.fieldNames().forEachRemaining(fields::add);
+                if (!fields.equals(Set.of("pid", "parentPid", "uid", "startEpochSeconds", "startNanos", "executable", "executablePath")) ||
+                        !Set.of("pid", "parentPid", "uid", "startEpochSeconds", "startNanos").stream()
+                                .allMatch(field -> row.path(field).isIntegralNumber() && row.path(field).canConvertToLong()) ||
+                        row.path("pid").longValue() != pid || row.path("parentPid").longValue() <= 0 ||
+                        row.path("uid").longValue() < 0 || row.path("startEpochSeconds").longValue() <= 0 || row.path("startNanos").longValue() < 0 ||
+                        row.path("startNanos").longValue() >= 1_000_000_000L || row.path("startNanos").longValue() % 1000 != 0 ||
+                        !row.path("executable").isTextual() || row.path("executable").asText().isBlank() || row.path("executable").asText().length() > 255 ||
+                        !row.path("executablePath").isTextual() || !row.path("executablePath").asText().startsWith("/") ||
+                        row.path("executablePath").asText().length() > 4096 ||
+                        row.path("executablePath").asText().chars().anyMatch(character -> character < 0x20 || character == 0x7f)) return Optional.empty();
+                return Optional.of(new NativeProcessMetadata(pid, row.path("uid").longValue(), row.path("startEpochSeconds").longValue(),
+                        row.path("startNanos").longValue(), row.path("executable").asText(), row.path("executablePath").asText()));
+            } finally {
+                helper.destroyForcibly();
+                helper.getInputStream().close();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (IOException | GeneralSecurityException unavailable) {
+            return Optional.empty();
         }
     }
 
