@@ -177,6 +177,7 @@ class LocalAgentDiscoveryServiceTest {
             @Override public boolean destroy() { return false; }
             @Override public boolean destroyForcibly() { return false; }
             @Override public boolean isAlive() { return true; }
+            @Override public int compareTo(ProcessHandle other) { return Long.compare(pid, other.pid()); }
         };
     }
 
