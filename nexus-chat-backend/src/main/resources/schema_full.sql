@@ -26,6 +26,13 @@
 -- audit profile 无 createDatabaseIfNotExist，Hibernate 只 validate，不 update。
 -- 原日常 profile 行为不因这份审计交付而改变。
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version VARCHAR(64) NOT NULL,
+    script_name VARCHAR(128) NOT NULL,
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 -- ================================================================
 -- 1. IM 核心
@@ -131,7 +138,9 @@ CREATE TABLE IF NOT EXISTS chat_members (
 CREATE TABLE IF NOT EXISTS messages (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     chat_id BIGINT NOT NULL,
-    sender_id BIGINT NOT NULL,
+    -- Fresh v2 storage only. Existing databases must use the reviewed versioned v2 migration.
+    -- Nullable storage never authorizes AGENT or relaxes the USER submission identity contract.
+    sender_id BIGINT NULL,
     content TEXT,
     message_type ENUM('text', 'image', 'file', 'emoji', 'video', 'audio') NOT NULL DEFAULT 'text',
     file_url TEXT,
@@ -153,6 +162,98 @@ CREATE TABLE IF NOT EXISTS messages (
     INDEX idx_sender_id (sender_id),
     UNIQUE INDEX idx_messages_client_msg_id (client_message_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS agent_actors (
+    id VARCHAR(64) NOT NULL,
+    display_name VARCHAR(100) NOT NULL,
+    avatar_url VARCHAR(500) NULL,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chat_agent_participants (
+    chat_id BIGINT NOT NULL,
+    agent_id VARCHAR(64) NOT NULL,
+    joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, agent_id),
+    KEY ix_chat_agent_participants_agent (agent_id, chat_id),
+    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+    FOREIGN KEY (agent_id) REFERENCES agent_actors(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS message_author_metadata (
+    message_id BIGINT NOT NULL,
+    author_type VARCHAR(16) NOT NULL,
+    author_id VARCHAR(64) NOT NULL,
+    invoking_user_id BIGINT NOT NULL,
+    trigger_type VARCHAR(32) NOT NULL,
+    agent_session_id VARCHAR(64) NULL,
+    run_id VARCHAR(64) NULL,
+    source_message_id BIGINT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (message_id),
+    KEY ix_m3_author_identity (author_type, author_id, message_id),
+    KEY ix_m3_author_invoker (invoking_user_id, message_id),
+    FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (invoking_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    FOREIGN KEY (source_message_id) REFERENCES messages(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fresh-install mirror of migrations/2026_12_18_m3_agent_participant_v2.sql (MySQL 8.0.16+).
+-- This is not an old-database sender migration or an automatic DDL/Agent enablement path.
+CREATE TABLE IF NOT EXISTS message_write_authorizations (
+    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    action VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor_type VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    -- Must match the v1 agent_actors PK collation for its FK. Java also checks exact actor spelling.
+    actor_id VARCHAR(64) NOT NULL,
+    invoking_user_id BIGINT NOT NULL,
+    target_chat_id BIGINT NOT NULL,
+    payload_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    trigger_type VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    agent_session_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    run_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    source_message_id BIGINT NULL,
+    reply_to_message_id BIGINT NULL,
+    created_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    consumed_client_msg_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    consumed_message_id BIGINT NULL,
+    consumed_at DATETIME(6) NULL,
+    PRIMARY KEY (id),
+    -- Typed actor is one logical key part: actor + human invoker + canonical client ID.
+    -- Target/payload/source/reply are immutable bindings, NOT alternate namespaces for this key.
+    UNIQUE KEY uq_mwa_request (actor_type, actor_id, invoking_user_id, consumed_client_msg_id),
+    UNIQUE KEY uq_mwa_message (consumed_message_id),
+    KEY ix_mwa_target (target_chat_id, actor_id, invoking_user_id),
+    KEY ix_mwa_expiry (state, expires_at),
+    CONSTRAINT fk_mwa_actor FOREIGN KEY (actor_id) REFERENCES agent_actors(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mwa_invoker FOREIGN KEY (invoking_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mwa_target FOREIGN KEY (target_chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mwa_source FOREIGN KEY (source_message_id) REFERENCES messages(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mwa_reply FOREIGN KEY (reply_to_message_id) REFERENCES messages(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mwa_message FOREIGN KEY (consumed_message_id) REFERENCES messages(id) ON DELETE CASCADE,
+    -- No FK to chat_members / chat_agent_participants: retained grants do not block participant removal.
+    -- Never SET NULL an immutable source/reply/binding; physical parent deletion invalidates the grant.
+    CONSTRAINT ck_mwa_action CHECK (action = 'AGENT_REPLY_PUBLISH'),
+    CONSTRAINT ck_mwa_actor CHECK (actor_type = 'AGENT'),
+    CONSTRAINT ck_mwa_state CHECK (state IN ('DRAFT', 'CONSUMED', 'REVOKED')),
+    CONSTRAINT ck_mwa_source CHECK (trigger_type = 'AGENT_CONFIRMED_REPLY'
+        AND ((agent_session_id IS NULL AND run_id IS NULL)
+             OR (agent_session_id IS NOT NULL AND run_id IS NOT NULL))),
+    CONSTRAINT ck_mwa_lifetime CHECK (expires_at > created_at),
+    CONSTRAINT ck_mwa_binding CHECK (
+        (state = 'CONSUMED' AND consumed_client_msg_id IS NOT NULL AND consumed_message_id IS NOT NULL
+         AND consumed_at IS NOT NULL AND consumed_at >= created_at AND consumed_at < expires_at)
+        OR (state IN ('DRAFT', 'REVOKED') AND consumed_client_msg_id IS NULL
+            AND consumed_message_id IS NULL AND consumed_at IS NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO agent_actors (id, display_name, avatar_url, active)
+VALUES ('nexus-assistant', 'Nexus Assistant', NULL, TRUE);
 
 CREATE TABLE IF NOT EXISTS message_read_status (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
@@ -654,6 +755,32 @@ CREATE TABLE IF NOT EXISTS agent_session (
     origin_run_id VARCHAR(64) NULL,
     INDEX idx_agent_session_owner_parent (user_id, parent_session_id),
     INDEX idx_agent_session_user_updated (user_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fresh mirror of migrations/2026_12_18_m3_agent_participant_v3.sql. No binding rows are seeded.
+-- Existing AgentSession/AgentRun JPA entities stay unchanged; this explicit relation is a JDBC entity.
+CREATE TABLE IF NOT EXISTS agent_session_actor_bindings (
+    session_id VARCHAR(64) NOT NULL,
+    owner_user_id BIGINT NOT NULL,
+    target_chat_id BIGINT NOT NULL,
+    agent_id VARCHAR(64) NOT NULL,
+    provider_id BIGINT NOT NULL,
+    model_name VARCHAR(120) NOT NULL,
+    binding_version BIGINT NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (session_id),
+    KEY ix_asab_owner (owner_user_id, session_id),
+    KEY ix_asab_actor (agent_id, target_chat_id),
+    KEY ix_asab_provider (provider_id),
+    KEY ix_asab_target (target_chat_id),
+    CONSTRAINT fk_asab_session FOREIGN KEY (session_id) REFERENCES agent_session(session_id) ON DELETE CASCADE,
+    CONSTRAINT fk_asab_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_asab_target FOREIGN KEY (target_chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+    CONSTRAINT fk_asab_actor FOREIGN KEY (agent_id) REFERENCES agent_actors(id) ON DELETE CASCADE,
+    CONSTRAINT fk_asab_provider FOREIGN KEY (provider_id) REFERENCES model_credentials(id) ON DELETE CASCADE,
+    CONSTRAINT ck_asab_ids CHECK (owner_user_id > 0 AND target_chat_id > 0 AND provider_id > 0),
+    CONSTRAINT ck_asab_version CHECK (binding_version > 0),
+    CONSTRAINT ck_asab_model CHECK (model_name <> '')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
@@ -1162,6 +1289,49 @@ DELIMITER ;
 CALL _audit_upload_identity();
 DROP PROCEDURE IF EXISTS _audit_upload_identity;
 -- Never infer uploader_id from an unrelated owner, and never seed quota usage.
+
+-- Legacy migration files were not recorded before M3. Fresh installations register the
+-- equivalent v1/v2 contracts only AFTER the full structure and unchanged pipeline clock are present.
+-- This does not assert that either versioned file was run or that the target passed preflight.
+-- IF NOT EXISTS on an old database is NOT an upgrade: use the reviewed versioned migrations,
+-- never this full-site script to relax sender/FKs or manufacture a v2 stamp.
+INSERT IGNORE INTO schema_migrations (version, script_name)
+VALUES ('m3-agent-participant-v1', '2026_12_17_m3_agent_participant_v1.sql');
+-- In particular, a retained NOT NULL sender must never acquire a v2 stamp from this mirror.
+-- These presence guards are NOT a substitute for exact type/index/FK/CHECK/operator verification.
+INSERT IGNORE INTO schema_migrations (version, script_name)
+SELECT 'm3-agent-participant-v2', '2026_12_18_m3_agent_participant_v2.sql'
+WHERE EXISTS (SELECT 1 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='messages' AND COLUMN_NAME='sender_id'
+                AND DATA_TYPE='bigint' AND IS_NULLABLE='YES' AND LOWER(COLUMN_TYPE) IN ('bigint','bigint(20)'))
+  AND EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='message_write_authorizations' AND ENGINE='InnoDB')
+  AND (SELECT COUNT(*) FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='message_write_authorizations')=18
+  AND (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='message_write_authorizations'
+         AND CONSTRAINT_TYPE='CHECK' AND ENFORCED='YES')=6
+  AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
+       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='message_write_authorizations'
+         AND INDEX_NAME IN ('PRIMARY','uq_mwa_request','uq_mwa_message','ix_mwa_target','ix_mwa_expiry'))=5;
+
+-- Fresh v3 mirror only; an old/partial database is not upgraded or given inferred bindings.
+-- Presence guards do not replace exact read-only preflight and independently approved operator checks.
+INSERT IGNORE INTO schema_migrations(version, script_name)
+SELECT 'm3-agent-participant-v3', '2026_12_18_m3_agent_participant_v3.sql'
+WHERE EXISTS (SELECT 1 FROM schema_migrations WHERE version='m3-agent-participant-v2'
+              AND script_name='2026_12_18_m3_agent_participant_v2.sql')
+  AND EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+              AND TABLE_NAME='agent_session_actor_bindings' AND TABLE_TYPE='BASE TABLE' AND ENGINE='InnoDB')
+  AND (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
+       AND TABLE_NAME='agent_session_actor_bindings')=8
+  AND (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE()
+       AND TABLE_NAME='agent_session_actor_bindings' AND CONSTRAINT_TYPE='CHECK' AND ENFORCED='YES')=3
+  AND (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE()
+       AND TABLE_NAME='agent_session_actor_bindings' AND CONSTRAINT_TYPE='FOREIGN KEY')=5
+  AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+       AND TABLE_NAME='agent_session_actor_bindings'
+       AND INDEX_NAME IN ('PRIMARY','ix_asab_owner','ix_asab_actor','ix_asab_provider','ix_asab_target'))=5;
 
 -- ============================================================
 -- 完成。建议执行后跑一遍：

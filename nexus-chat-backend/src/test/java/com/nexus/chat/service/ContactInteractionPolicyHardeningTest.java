@@ -27,7 +27,8 @@ class ContactInteractionPolicyHardeningTest {
     @Test void directChatIsRejectedBeforeExistingChatLookupOrAnyWrite() {
         ChatRepository chats = mock(ChatRepository.class);
         ChatService service = new ChatService(chats,mock(PresenceService.class),mock(ChatMemberRepository.class),
-                mock(MessageRepository.class),mock(UserRepository.class),mock(org.springframework.messaging.simp.SimpMessagingTemplate.class),mock(FileAccessService.class));
+                mock(MessageRepository.class),mock(UserRepository.class),mock(org.springframework.messaging.simp.SimpMessagingTemplate.class),mock(FileAccessService.class),
+                mock(MessageAuthorPreviewResolver.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service,"interactionPolicy",policy);
         when(blocks.existsByUserIdAndBlockedUserId(8L,7L)).thenReturn(true);
         assertThrows(RuntimeException.class, () -> service.createDirectChat(7L,8L));

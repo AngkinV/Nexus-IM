@@ -1,6 +1,8 @@
 package com.nexus.chat.dto;
 
+import com.nexus.chat.model.ActorRef;
 import com.nexus.chat.model.Message;
+import com.nexus.chat.model.MessageSource;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -15,6 +17,9 @@ public class MessageDTO {
     private Long id;
     private Long chatId;
     private Long senderId;
+    private ActorRef author;
+    private Long invokingUserId;
+    private MessageSource source;
     private String senderNickname;
     private String senderAvatar;
     private String content;

@@ -22,7 +22,8 @@ public class Message {
     @Column(name = "chat_id", nullable = false)
     private Long chatId;
 
-    @Column(name = "sender_id", nullable = false)
+    // v2 permits an AGENT's NULL sender; USER adapters still require their real non-null user ID.
+    @Column(name = "sender_id", nullable = true)
     private Long senderId;
 
     @Column(columnDefinition = "TEXT")

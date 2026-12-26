@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.Collections;
+import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -46,6 +47,11 @@ class ActingUserMvcTest {
 
     @BeforeEach
     void setUp() {
+        ChatDTO preview = new ChatDTO();
+        preview.setId(5L);
+        preview.setName("Existing USER chat fixture");
+        when(chatService.getChatById(5L, 1L)).thenReturn(preview);
+        when(chatService.getUserChats(1L)).thenReturn(List.of(preview));
         mvc = MockMvcBuilders.standaloneSetup(
                         new ChatController(chatService),
                         new ContactController(contactService),

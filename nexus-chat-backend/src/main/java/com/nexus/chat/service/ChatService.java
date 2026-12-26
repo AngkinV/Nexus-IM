@@ -36,6 +36,7 @@ public class ChatService {
     private final UserRepository userRepository;
     private final SimpMessagingTemplate messagingTemplate;
     private final FileAccessService fileAccessService;
+    private final MessageAuthorPreviewResolver authorPreviewResolver;
 
     @org.springframework.beans.factory.annotation.Autowired
     private ContactInteractionPolicy interactionPolicy;
@@ -115,9 +116,9 @@ public class ChatService {
     }
 
     /**
-     * Optimized: Batch-loads all data in 4 queries instead of ~120.
-     * Before: For 20 chats x 5 members = ~120 queries (N+1 problem)
-     * After: 4 queries total (chats, members, users, lastMessages)
+     * Optimized: batch-loads the base chat-list data in 4 queries instead of ~120.
+     * Last-message author/reply enrichment is also batch-bounded and never delegates
+     * to the full per-message MessageService mapper.
      */
     public List<ChatDTO> getUserChats(Long userId) {
         // Query 1: Get all chats for the user
@@ -143,8 +144,6 @@ public class ChatService {
 
         // Query 4: Batch load last messages for all chats
         List<Message> lastMessages = messageRepository.findLastMessagesByChatIds(chatIds);
-        Map<Long, Message> lastMessageByChatId = lastMessages.stream()
-                .collect(Collectors.toMap(Message::getChatId, Function.identity()));
 
         // Build unread count map from the members we already loaded
         Map<Long, Integer> unreadCountByChatId = new HashMap<>();
@@ -153,6 +152,8 @@ public class ChatService {
                 unreadCountByChatId.put(cm.getChatId(), cm.getUnreadCount());
             }
         }
+
+        Map<Long, MessageDTO> lastMessagePreviews = buildLastMessagePreviews(lastMessages, usersById);
 
         // Assemble DTOs in memory (no more queries)
         return chats.stream().map(chat -> {
@@ -196,24 +197,8 @@ public class ChatService {
                         .ifPresent(user -> dto.setName(user.getNickname()));
             }
 
-            // Set last message from cache
-            Message lastMsg = lastMessageByChatId.get(chat.getId());
-            if (lastMsg != null) {
-                User sender = usersById.get(lastMsg.getSenderId());
-                if (sender != null) {
-                    MessageDTO msgDTO = new MessageDTO();
-                    msgDTO.setId(lastMsg.getId());
-                    msgDTO.setChatId(lastMsg.getChatId());
-                    msgDTO.setSenderId(lastMsg.getSenderId());
-                    msgDTO.setSenderNickname(sender.getNickname());
-                    msgDTO.setSenderAvatar(sender.getAvatarUrl());
-                    msgDTO.setContent(lastMsg.getContent());
-                    msgDTO.setMessageType(lastMsg.getMessageType());
-                    msgDTO.setFileUrl(lastMsg.getFileUrl());
-                    msgDTO.setCreatedAt(lastMsg.getCreatedAt());
-                    dto.setLastMessage(msgDTO);
-                }
-            }
+            MessageDTO lastMessagePreview = lastMessagePreviews.get(chat.getId());
+            if (lastMessagePreview != null) dto.setLastMessage(lastMessagePreview);
 
             // Set unread count from cache
             dto.setUnreadCount(unreadCountByChatId.getOrDefault(chat.getId(), 0));
@@ -283,28 +268,13 @@ public class ChatService {
                     .ifPresent(user -> dto.setName(user.getNickname()));
         }
 
-        // Get only the last message (was loading ALL messages before)
-        messageRepository.findFirstByChatIdOrderByCreatedAtDesc(chat.getId())
-                .ifPresent(lastMsg -> {
-                    User sender = usersById.get(lastMsg.getSenderId());
-                    // If sender not in members (e.g., left group), fetch individually
-                    if (sender == null) {
-                        sender = userRepository.findById(lastMsg.getSenderId()).orElse(null);
-                    }
-                    if (sender != null) {
-                        MessageDTO msgDTO = new MessageDTO();
-                        msgDTO.setId(lastMsg.getId());
-                        msgDTO.setChatId(lastMsg.getChatId());
-                        msgDTO.setSenderId(lastMsg.getSenderId());
-                        msgDTO.setSenderNickname(sender.getNickname());
-                        msgDTO.setSenderAvatar(sender.getAvatarUrl());
-                        msgDTO.setContent(lastMsg.getContent());
-                        msgDTO.setMessageType(lastMsg.getMessageType());
-                        msgDTO.setFileUrl(lastMsg.getFileUrl());
-                        msgDTO.setCreatedAt(lastMsg.getCreatedAt());
-                        dto.setLastMessage(msgDTO);
-                    }
-                });
+        // Resolve the recent snapshot (and its optional reply snapshot) in one bounded batch.
+        List<Message> lastMessageRows = messageRepository.findFirstByChatIdOrderByCreatedAtDesc(chat.getId())
+                .map(List::of).orElseGet(List::of);
+        Map<Long, MessageDTO> lastMessagePreviews = buildLastMessagePreviews(lastMessageRows, usersById);
+        MessageDTO lastMessagePreview = lastMessageRows.isEmpty() ? null
+                : lastMessagePreviews.get(chat.getId());
+        if (lastMessagePreview != null) dto.setLastMessage(lastMessagePreview);
 
         // Get unread count for current user
         members.stream()
@@ -312,6 +282,95 @@ public class ChatService {
                 .findFirst()
                 .ifPresent(member -> dto.setUnreadCount(member.getUnreadCount()));
 
+        return dto;
+    }
+
+    private Map<Long, MessageDTO> buildLastMessagePreviews(Collection<Message> lastMessages,
+                                                            Map<Long, User> knownUsers) {
+        List<Message> recent = lastMessages == null ? List.of() : lastMessages.stream()
+                .filter(Objects::nonNull)
+                .filter(message -> message.getId() != null)
+                .toList();
+        if (recent.isEmpty()) return Map.of();
+
+        Set<Long> replyIds = recent.stream()
+                .map(Message::getReplyToMessageId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Set<Long>> replyChatsById = recent.stream()
+                .filter(message -> message.getReplyToMessageId() != null)
+                .collect(Collectors.groupingBy(Message::getReplyToMessageId,
+                        Collectors.mapping(Message::getChatId, Collectors.toSet())));
+        Map<Long, Message> repliesById = replyIds.isEmpty() ? Map.of() : messageRepository.findAllById(replyIds).stream()
+                .filter(Objects::nonNull)
+                .filter(reply -> replyChatsById.getOrDefault(reply.getId(), Set.of()).contains(reply.getChatId()))
+                .collect(Collectors.toMap(Message::getId, Function.identity(), (left, right) -> left, LinkedHashMap::new));
+
+        Map<Long, Message> rowsById = new LinkedHashMap<>();
+        recent.forEach(message -> rowsById.put(message.getId(), message));
+        repliesById.forEach(rowsById::putIfAbsent);
+        List<Message> rows = new ArrayList<>(rowsById.values());
+
+        Map<Long, User> usersById = new HashMap<>();
+        if (knownUsers != null) usersById.putAll(knownUsers);
+        Set<Long> missingSenderIds = rows.stream()
+                .map(Message::getSenderId)
+                .filter(Objects::nonNull)
+                .filter(senderId -> !usersById.containsKey(senderId))
+                .collect(Collectors.toSet());
+        if (!missingSenderIds.isEmpty()) {
+            userRepository.findAllByIdIn(missingSenderIds)
+                    .forEach(user -> usersById.put(user.getId(), user));
+        }
+
+        Map<Long, MessageAuthorPreviewResolver.AuthorPreview> authors = authorPreviewResolver.resolve(rows);
+        Map<Long, MessageDTO> result = new LinkedHashMap<>();
+        for (Message message : recent) {
+            MessageDTO preview = mapLastMessagePreview(message, authors.get(message.getId()), usersById, true);
+            Message reply = message.getReplyToMessageId() == null ? null
+                    : repliesById.get(message.getReplyToMessageId());
+            if (reply != null && message.getChatId().equals(reply.getChatId())) {
+                preview.setReplyToMessage(mapLastMessagePreview(reply, authors.get(reply.getId()), usersById, false));
+            }
+            result.put(message.getChatId(), preview);
+        }
+        return result;
+    }
+
+    private MessageDTO mapLastMessagePreview(Message message,
+                                              MessageAuthorPreviewResolver.AuthorPreview resolved,
+                                              Map<Long, User> usersById,
+                                              boolean includeReplyToMessageId) {
+        MessageDTO dto = new MessageDTO();
+        dto.setId(message.getId());
+        dto.setChatId(message.getChatId());
+        dto.setSenderId(message.getSenderId());
+        dto.setAuthor(resolved == null ? null : resolved.author());
+        dto.setInvokingUserId(resolved == null ? null : resolved.invokingUserId());
+        dto.setSource(resolved == null ? null : resolved.source());
+        dto.setContent(Boolean.TRUE.equals(message.getIsRecalled()) ? ""
+                : com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(message.getContent()));
+        dto.setMessageType(message.getMessageType());
+        dto.setFileUrl(message.getFileUrl());
+        dto.setCreatedAt(message.getCreatedAt());
+        dto.setIsRecalled(Boolean.TRUE.equals(message.getIsRecalled()));
+        dto.setRecalledAt(message.getRecalledAt());
+        dto.setIsEdited(Boolean.TRUE.equals(message.getIsEdited()));
+        dto.setEditedAt(message.getEditedAt());
+        if (includeReplyToMessageId) dto.setReplyToMessageId(message.getReplyToMessageId());
+        dto.setRevision(message.getRevision());
+        dto.setSequenceNumber(message.getSequenceNumber());
+        dto.setClientMsgId(message.getClientRequestId() != null
+                ? message.getClientRequestId() : message.getClientMessageId());
+
+        User sender = message.getSenderId() == null ? null : usersById.get(message.getSenderId());
+        if (resolved != null && resolved.agent() != null) {
+            dto.setSenderNickname(resolved.agent().displayName());
+            dto.setSenderAvatar(resolved.agent().avatarUrl());
+        } else if (sender != null) {
+            dto.setSenderNickname(sender.getNickname());
+            dto.setSenderAvatar(sender.getAvatarUrl());
+        }
         return dto;
     }
 

@@ -2,6 +2,7 @@ package com.nexus.chat.controller;
 
 import com.nexus.chat.dto.ChatDTO;
 import com.nexus.chat.dto.CreateGroupRequest;
+import com.nexus.chat.model.MessageProtocol;
 import com.nexus.chat.security.CurrentUser;
 import com.nexus.chat.service.ChatService;
 import lombok.RequiredArgsConstructor;
@@ -58,8 +59,7 @@ public class ChatController {
     public ResponseEntity<List<ChatDTO>> getUserChats(@PathVariable Long userId) {
         CurrentUser.require(userId);
         log.debug("获取用户聊天列表: userId={}", userId);
-        List<ChatDTO> chats = chatService.getUserChats(userId);
-        return ResponseEntity.ok(chats);
+        return MessageProtocol.readHttp(() -> chatService.getUserChats(userId));
     }
 
     @GetMapping("/{chatId}")
@@ -69,8 +69,7 @@ public class ChatController {
         Long userId = CurrentUser.require(claimedUserId);
         log.debug("获取聊天详情: chatId={}, userId={}", chatId, userId);
         try {
-            ChatDTO chat = chatService.getChatById(chatId, userId);
-            return ResponseEntity.ok(chat);
+            return MessageProtocol.readHttp(() -> chatService.getChatById(chatId, userId));
         } catch (RuntimeException e) {
             log.warn("获取聊天详情失败: chatId={}, userId={}, reason={}", chatId, userId, e.getMessage());
             return ResponseEntity.notFound().build();

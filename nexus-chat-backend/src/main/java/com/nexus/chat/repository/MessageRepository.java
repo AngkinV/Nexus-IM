@@ -36,6 +36,20 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
 
     Long countByChatId(Long chatId);
 
+    /** D read evidence only: no message body, inferred legacy status, author alias or client sequence. */
+    interface ReadFact {
+        Long getMessageId();
+        Long getSequenceNumber();
+        Long getSenderId();
+        Long getReadStatusId();
+        Boolean getIsRead();
+    }
+    @Query("select m.id as messageId, m.sequenceNumber as sequenceNumber, m.senderId as senderId, " +
+            "r.id as readStatusId, r.isRead as isRead from Message m left join MessageReadStatus r " +
+            "on r.messageId = m.id and r.userId = :user where m.chatId = :chat " +
+            "order by m.sequenceNumber asc, m.id asc")
+    List<ReadFact> readFacts(@Param("chat") Long chat, @Param("user") Long user);
+
     /**
      * Count messages sent by a user
      */
@@ -83,8 +97,45 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     List<Message> boundedDelta(@Param("chats") List<Long> chats, @Param("after") long after,
             @Param("id") long id, @Param("upper") long upper, Pageable pageable);
 
+    /** Summary bounds are read snapshots, never read/delta watermarks. Anchor is inclusive in sequence/id order. */
+    @Query("select m from Message m where m.chatId = :chat and " +
+            "(m.sequenceNumber > :anchorSequence or (m.sequenceNumber = :anchorSequence and m.id >= :anchorId)) " +
+            "and (:from is null or m.createdAt >= :from) and (:to is null or m.createdAt < :to) " +
+            "order by m.sequenceNumber desc, m.id desc")
+    List<Message> summaryEnd(@Param("chat") Long chat, @Param("anchorSequence") long anchorSequence,
+            @Param("anchorId") Long anchorId, @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to, Pageable pageable);
+
+    @Query("select m from Message m where m.chatId = :chat and " +
+            "(m.sequenceNumber > :anchorSequence or (m.sequenceNumber = :anchorSequence and m.id >= :anchorId)) " +
+            "and (m.sequenceNumber < :throughSequence or (m.sequenceNumber = :throughSequence and m.id <= :throughId)) " +
+            "and (:from is null or m.createdAt >= :from) and (:to is null or m.createdAt < :to) " +
+            "order by m.sequenceNumber asc, m.id asc")
+    List<Message> summaryRange(@Param("chat") Long chat, @Param("anchorSequence") long anchorSequence,
+            @Param("anchorId") Long anchorId, @Param("throughSequence") long throughSequence,
+            @Param("throughId") Long throughId, @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to, Pageable pageable);
+
+    /** Unknown legacy ordering cannot be placed before the anchor by timestamp; check the whole scoped window. */
+    @Query("select count(m) from Message m where m.chatId = :chat and " +
+            "(m.sequenceNumber is null or m.sequenceNumber < 1 or m.revision is null or m.revision < 0 or m.createdAt is null) " +
+            "and (:anchorTime is null or m.createdAt is null or " +
+            "((:from is null or m.createdAt >= :from) and (:to is null or m.createdAt < :to)))")
+    long unorderedSummaryRows(@Param("chat") Long chat, @Param("anchorTime") LocalDateTime anchorTime,
+            @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
     @Query("select m from Message m where m.chatId = :chat and (:before is null or m.id < :before) order by m.id desc")
     List<Message> olderWindow(@Param("chat") Long chat, @Param("before") Long before, Pageable pageable);
+
+    /** Current persisted revisions at this cut, not historical versions of rows edited after it. */
+    @Query("select m from Message m where m.chatId = :chat and m.revision <= :upper and " +
+            "(:before is null or m.id < :before) order by m.id desc")
+    List<Message> olderWindowAtRevision(@Param("chat") Long chat, @Param("before") Long before,
+            @Param("upper") long upper, Pageable pageable);
+
+    /** Check the whole member chat on every bounded page; NULL/invalid revisions cannot be placed outside the cut. */
+    @Query("select count(m) from Message m where m.chatId = :chat and (m.revision is null or m.revision < 0)")
+    long unprovableHistoryRevisions(@Param("chat") Long chat);
 
     @Query("select m from Message m where m.chatId = :chat and m.id >= :anchor order by m.id asc")
     List<Message> newerWindow(@Param("chat") Long chat, @Param("anchor") Long anchor, Pageable pageable);

@@ -43,7 +43,12 @@ public class MessagePipelineSchemaInitializer implements InitializingBean {
             String clock = requireTable(connection, "message_pipeline_clock");
             Map<String, Column> messageColumns = columns(connection, messages);
             requireColumn(messageColumns, "messages", "id", Types.BIGINT, 0, true);
-            requireColumn(messageColumns, "messages", "sender_id", Types.BIGINT, 0, true);
+            requireColumn(messageColumns, "messages", "sender_id", Types.BIGINT, 0, false);
+            Column sender = messageColumns.get("sender_id");
+            if (sender.nullable() == null || (sender.nullable() != DatabaseMetaData.columnNoNulls
+                    && sender.nullable() != DatabaseMetaData.columnNullable)) {
+                throw failure("incompatible column messages.sender_id");
+            }
             requireColumn(messageColumns, "messages", "client_request_id", Types.VARCHAR, 128, false);
             requireColumn(messageColumns, "messages", "client_request_fingerprint", Types.VARCHAR, 64, false);
             requireColumn(messageColumns, "messages", "revision", Types.BIGINT, 0, false);
@@ -104,8 +109,12 @@ public class MessagePipelineSchemaInitializer implements InitializingBean {
             while (rows.next()) {
                 // Underscores in JDBC metadata patterns are wildcards: filter the exact table.
                 if (!table.equals(rows.getString("TABLE_NAME"))) continue;
-                result.put(rows.getString("COLUMN_NAME").toLowerCase(Locale.ROOT),
-                        new Column(rows.getInt("DATA_TYPE"), rows.getInt("COLUMN_SIZE"), rows.getInt("NULLABLE")));
+                String name = rows.getString("COLUMN_NAME").toLowerCase(Locale.ROOT);
+                int type = rows.getInt("DATA_TYPE");
+                int width = rows.getInt("COLUMN_SIZE");
+                Integer nullable = rows.getInt("NULLABLE");
+                if (rows.wasNull() && "messages".equalsIgnoreCase(table) && "sender_id".equals(name)) nullable = null;
+                result.put(name, new Column(type, width, nullable));
             }
         }
         return result;
@@ -179,5 +188,5 @@ public class MessagePipelineSchemaInitializer implements InitializingBean {
         }
     }
 
-    private record Column(int type, int width, int nullable) { }
+    private record Column(int type, int width, Integer nullable) { }
 }
