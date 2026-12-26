@@ -22,6 +22,8 @@ const input = h => h.nodes().find(n => n.type === 'textarea' && n.props?.id === 
 async function type(h, text) { await click(h, input(h), 'onInput', { target: { value: text } }) }
 const sessionButton = (h, title) => walk(h.component('AgentSessionList').component.subTree)
   .find(n => n.type === 'button' && n.props?.onClick && textOf(n).includes(title))
+const sessionGroup = (h, attribute, sid) => h.nodes().find(n => n.props?.[attribute] === sid)
+const actionButton = (container, title) => walk(container).find(n => n.type === 'button' && n.props?.onClick && n.props.title === title)
 // Target the actual workbench menu, never the earlier TopBar account dropdown.
 const command = (h, value) => walk(h.component('AgentChatView')?.component.subTree)
   .find(n => nameOf(n) === 'ElDropdown' && n.props?.onCommand)?.props.onCommand(value)
@@ -57,6 +59,107 @@ test('numeric, Command-G and Command-J module shortcuts clear both AI and IM sel
     }
   }
   await h.key('j', { ctrlKey: true }); defaultCanvas(h)
+})
+
+test('the global add button creates a root and its real root card creates a child under that root', async t => {
+  const h = await fixture(t)
+  await click(h, h.button(node => node.props?.['data-new-root'] !== undefined))
+  const rootId = h.agent.sessionId
+  const rootCreate = h.requests.filter(request => request[0] === 'post' && request[1] === '/agent/sessions').at(-1)
+  assert.equal(rootCreate[2].parentSessionId, null)
+  assert.equal(rootCreate[2].originRunId, null)
+  assert.equal(h.sessions.find(row => row.sessionId === rootId)?.parentSessionId, null)
+  assert.ok(sessionGroup(h, 'data-root-session-id', rootId), 'the newly created root is immediately visible')
+  const rootCard = sessionGroup(h, 'data-root-session-id', rootId)
+  const gradient = walk(rootCard).find(node => node.type === 'linearGradient')
+  assert.equal(gradient?.props?.id, `nxSbActiveGrad-${rootId}`, 'the fixed root avatar belongs to this root ID')
+
+  const addChild = walk(rootCard).find(node => node.type === 'button' && node.props?.onClick &&
+    String(node.props?.['aria-label'] || '').startsWith(en.agent.history.newChild))
+  await click(h, addChild)
+  const childId = h.agent.sessionId
+  const childCreate = h.requests.filter(request => request[0] === 'post' && request[1] === '/agent/sessions').at(-1)
+  assert.equal(childCreate[2].parentSessionId, rootId)
+  assert.equal(childCreate[2].originRunId, null)
+  assert.equal(h.sessions.find(row => row.sessionId === childId)?.parentSessionId, rootId)
+  assert.ok(sessionGroup(h, 'data-root-session-id', rootId), 'selecting a child keeps its root card fixed')
+  const childRow = sessionGroup(h, 'data-child-session-id', childId)
+  assert.ok(childRow)
+  assert.equal(childRow?.props?.['data-parent-session-id'], rootId)
+  assert.ok(walk(childRow).some(node => node.type === 'button' && node.props?.['aria-current'] === 'true'))
+  assert.equal(h.router.currentRoute.value.query.sessionId, childId)
+})
+
+test('a non-leaf delete is refused; a confirmed leaf delete ignores a late history list and preserves other session data', async t => {
+  const h = await fixture(t)
+  await click(h, h.button(node => node.props?.['data-new-root'] !== undefined))
+  const rootId = h.agent.sessionId
+  const rootCard = sessionGroup(h, 'data-root-session-id', rootId)
+  await click(h, walk(rootCard).find(node => node.type === 'button' && node.props?.onClick &&
+    String(node.props?.['aria-label'] || '').startsWith(en.agent.history.newChild)))
+  const childId = h.agent.sessionId
+  const rootDelete = actionButton(sessionGroup(h, 'data-root-session-id', rootId), en.common.delete)
+  const deleteCount = () => h.requests.filter(request => request[0] === 'delete' && request[1].startsWith('/agent/sessions/')).length
+  const before = deleteCount()
+  await click(h, rootDelete)
+  assert.equal(deleteCount(), before, 'the child guard rejects before calling DELETE')
+  assert.ok(h.agent.sessions.some(row => row.sessionId === rootId))
+  assert.ok(h.agent.sessions.some(row => row.sessionId === childId))
+  assert.ok(h.notices.some(([kind, message]) => kind === 'warning' && message === en.agent.history.deleteChildrenFirst))
+
+  // Delete a non-active leaf while another session owns the visible workspace.
+  await h.open({ kind: 'agent', sessionId: 'b' })
+  const childCache = [{ role: 'assistant', content: 'deleted child cache' }]
+  const otherCache = [{ role: 'assistant', content: 'retained other cache' }]
+  h.agent.messagesBySessionId = { ...h.agent.messagesBySessionId, [childId]: childCache, b: otherCache }
+  h.workspace.select('b')
+  h.workspace.attachments = [{ id: 'retained-file', fileName: 'keep.txt' }]
+  h.workspace.tasks = [{ id: 'retained-task', title: 'Keep task' }]
+  h.workspace.setChatSyncRecord('deleted-source', { sid: childId, sourceKey: 'deleted-source', tasks: [] })
+  h.workspace.setChatSyncRecord('other-source', { sid: 'b', sourceKey: 'other-source', tasks: [] })
+
+  const listGate = deferred()
+  h.overrides.set('get /agent/sessions', () => listGate.promise)
+  const pendingRead = h.agent.loadSessions()
+  const deleteGate = deferred()
+  h.overrides.set(`delete /agent/sessions/${childId}`, () => deleteGate.promise)
+  const childDelete = actionButton(sessionGroup(h, 'data-child-session-id', childId), en.common.delete)
+  const { pending: pendingDelete } = await h.invoke(childDelete)
+  assert.equal(h.agent.isDeletingSession(childId), true)
+  const staleSnapshot = [...h.sessions]
+  h.sessions.splice(h.sessions.findIndex(row => row.sessionId === childId), 1)
+  deleteGate.resolve(response({ deleted: true }))
+  await pendingDelete
+  assert.equal(h.agent.isDeletingSession(childId), false)
+  assert.equal(h.agent.sessions.some(row => row.sessionId === childId), false)
+  listGate.resolve(response(staleSnapshot))
+  await pendingRead
+  assert.equal(h.agent.sessions.some(row => row.sessionId === childId), false, 'the older list ticket cannot resurrect the deleted ID')
+  assert.deepEqual(h.agent.messagesBySessionId.b, otherCache)
+  assert.equal(h.agent.messagesBySessionId[childId], undefined)
+  assert.deepEqual(h.workspace.attachments, [{ id: 'retained-file', fileName: 'keep.txt' }])
+  assert.deepEqual(h.workspace.tasks, [{ id: 'retained-task', title: 'Keep task' }])
+  assert.equal(h.workspace.getChatSyncRecord('deleted-source'), null)
+  assert.equal(h.workspace.getChatSyncRecord('other-source')?.sid, 'b')
+  assert.ok(h.agent.sessions.some(row => row.sessionId === rootId))
+})
+
+test('a DELETE response without deleted=true retains the row and its cache and shows a failure', async t => {
+  const h = await fixture(t)
+  await click(h, h.button(node => node.props?.['data-new-root'] !== undefined))
+  const rootId = h.agent.sessionId
+  const rootCard = sessionGroup(h, 'data-root-session-id', rootId)
+  await click(h, walk(rootCard).find(node => node.type === 'button' && node.props?.onClick &&
+    String(node.props?.['aria-label'] || '').startsWith(en.agent.history.newChild)))
+  const childId = h.agent.sessionId
+  const cache = [{ role: 'assistant', content: 'keep on failed deletion' }]
+  h.agent.messagesBySessionId = { ...h.agent.messagesBySessionId, [childId]: cache }
+  h.overrides.set(`delete /agent/sessions/${childId}`, async () => response({ deleted: false }))
+  await click(h, actionButton(sessionGroup(h, 'data-child-session-id', childId), en.common.delete))
+  assert.ok(h.agent.sessions.some(row => row.sessionId === childId))
+  assert.deepEqual(h.agent.messagesBySessionId[childId], cache)
+  assert.equal(h.agent.isDeletingSession(childId), false)
+  assert.ok(h.notices.some(([kind, message]) => kind === 'error' && message === en.agent.history.deleteUnconfirmed))
 })
 
 test('the chat-list virtual AI row and same-sid history card open exactly one new workbench', async t => {
@@ -307,6 +410,78 @@ test('Command-N success is an explicit new-session target, not a bare AI navigat
   assert.equal(h.requests.filter(r => r[0] === 'fetch').length, 0)
 })
 
+test('cancel aborts the create POST, unlocks immediately and keeps a late row from unlocking the next create', async t => {
+  const h = await fixture(t), firstGate = deferred(), secondGate = deferred()
+  let firstSignal, secondSignal
+  h.overrides.set('post /agent/sessions', (body, config) => { firstSignal = config.signal; return firstGate.promise })
+  const first = h.main().newAgentSession(); await settle()
+  assert.ok(firstSignal instanceof AbortSignal)
+  assert.equal(h.agent.switching, true)
+
+  await h.navigate('contacts')
+  assert.equal(firstSignal.aborted, true, 'the same signal reaches and aborts the HTTP request')
+  assert.equal(h.agent.switching, false, 'the cancelled request releases its store lock before settling')
+  await h.navigate('ai')
+
+  h.overrides.set('post /agent/sessions', (body, config) => { secondSignal = config.signal; return secondGate.promise })
+  const second = h.main().newAgentSession(); await settle()
+  assert.ok(secondSignal instanceof AbortSignal)
+  assert.equal(h.agent.switching, true)
+  h.sessions.push({ sessionId: 'late-first', title: 'Late first', parentSessionId: null, originRunId: null })
+  firstGate.resolve(response({ sessionId: 'late-first', title: 'Late first', parentSessionId: null, originRunId: null }))
+  await first; await settle()
+  assert.ok(h.agent.sessions.some(row => row.sessionId === 'late-first'), 'a valid late response may remain in history')
+  assert.equal(h.agent.sessionId, 'a', 'the late response cannot select its session')
+  assert.equal(h.agent.switching, true, 'the old request cannot release the newer create lock')
+
+  h.sessions.push({ sessionId: 'late-second', title: 'Current create', parentSessionId: null, originRunId: null })
+  secondGate.resolve(response({ sessionId: 'late-second', title: 'Current create', parentSessionId: null, originRunId: null }))
+  await second; await settle()
+  assert.equal(h.agent.sessionId, 'late-second')
+  assert.equal(h.agent.switching, false)
+})
+
+test('guard-refused session navigation remains retryable and does not POST twice', async t => {
+  const h = await fixture(t), gate = deferred()
+  let rejectTarget = true
+  h.router.beforeEach(to => rejectTarget && to.query.sessionId === 'guarded-session' ? false : true)
+  h.overrides.set('post /agent/sessions', () => gate.promise)
+  const pending = h.main().newAgentSession(); await settle()
+  h.sessions.push({ sessionId: 'guarded-session', title: 'Guarded session', parentSessionId: null, originRunId: null })
+  gate.resolve(response({ sessionId: 'guarded-session', title: 'Guarded session', parentSessionId: null, originRunId: null }))
+  await pending; await settle()
+  assert.equal(h.component('Main').component.provides.agentCreation.value.phase, 'error',
+    `route=${h.router.currentRoute.value.fullPath}; target=${h.agent.sessionId}; creation=${JSON.stringify(h.component('Main').component.provides.agentCreation.value)}`)
+  assert.equal(h.router.currentRoute.value.query.sessionId, undefined)
+  assert.equal(h.requests.filter(row => row[0] === 'post' && row[1] === '/agent/sessions').length, 1)
+
+  rejectTarget = false
+  await h.main().retryAgentCreation(); await settle()
+  assert.equal(h.router.currentRoute.value.query.sessionId, 'guarded-session')
+  assert.equal(h.agent.sessionId, 'guarded-session')
+  assert.equal(h.requests.filter(row => row[0] === 'post' && row[1] === '/agent/sessions').length, 1, 'retry hydrates the confirmed sid without creating another session')
+})
+
+test('dismissing a deferred create failure replaces its stale session URL and keeps history/cache', async t => {
+  const h = await fixture(t, { path: '/main?view=ai&sessionId=a' }), gate = deferred()
+  await settle(); await settle()
+  const cachedBefore = JSON.parse(JSON.stringify(h.agent.messagesBySessionId.a))
+  h.overrides.set('post /agent/sessions', () => gate.promise)
+  const pending = h.main().newAgentSession(); await settle()
+  gate.reject(new Error('synthetic create failure'))
+  await pending; await settle()
+  assert.equal(h.component('Main').component.provides.agentCreation.value.phase, 'error')
+  assert.equal(h.router.currentRoute.value.query.sessionId, 'a')
+
+  await h.main().dismissAgentCreation()
+  assert.equal(h.router.currentRoute.value.query.view, 'ai')
+  assert.equal(h.router.currentRoute.value.query.sessionId, undefined)
+  defaultCanvas(h)
+  assert.equal(h.agent.sessionId, 'a')
+  assert.deepEqual(h.agent.messagesBySessionId.a, cachedBefore)
+  assert.ok(h.agent.sessions.some(row => row.sessionId === 'a'))
+})
+
 test('a delayed creation preserves a later explicit same-sid open instead of replacing its real session pointer', async t => {
   const h = await fixture(t), gate = deferred()
   h.overrides.set('post /agent/sessions', () => gate.promise)
@@ -441,11 +616,20 @@ test('original IM file metadata and send event remain intact; a hidden upload co
 
 test('a first owned sid does not discard pending provider normalization or its unsent draft', async t => {
   const h = await fixture(t, { cacheSid: null }), gate = deferred()
-  h.agent.activeProviderId = 9; h.agentProviders.fetchAll = () => gate.promise
+  h.agent.activeProviderId = 9
+  h.agentProviders.loaded = false; h.agentProviders.loading = true; h.agentProviders.lastError = null
+  h.agentProviders.fetchAll = async () => {
+    await gate.promise
+    h.agentProviders.loaded = true; h.agentProviders.loading = false; h.agentProviders.lastError = null
+    return true
+  }
   await h.open({ kind: 'agent', sessionId: null }); await type(h, 'Keep first-session draft')
   await click(h, h.nodes().find(n => n.type === 'input' && n.props?.type === 'file'), 'onChange', { target: { value: 'notes', files: [new File(['abc'], 'notes.txt')] } })
   gate.resolve(); await settle(); await settle()
-  assert.equal(h.agent.sessionId, 'new'); assert.equal(h.agent.activeProviderId, 21)
+  assert.equal(h.agent.sessionId, 'new')
+  assert.equal(h.agent.activeProviderId, null, 'an unavailable saved provider is cleared after the owned list loads')
+  const model = h.nodes().find(node => nameOf(node) === 'ModelChannelSwitcher')
+  assert.equal(model.props.activeId ?? model.props['active-id'], 21, 'the real default provider remains selected in the UI')
   assert.equal(input(h).props.value, 'Keep first-session draft')
 })
 
@@ -488,7 +672,7 @@ test('parent parameter restoration never overwrites S1; real same-bucket clear/d
   assert.equal(h.component('AgentComposer').props.options.temperature, 0.7)
   await h.agent.clearConversation(); await settle()
   assert.equal(input(h).props.value, ''); assert.equal(h.agent.getComposerState('a')?.selection.length || 0, 0)
-  h.overrides.set('delete /agent/sessions/a', async () => { h.sessions.splice(h.sessions.findIndex(s => s.sessionId === 'a'), 1); return response({}) })
+  h.overrides.set('delete /agent/sessions/a', async () => { h.sessions.splice(h.sessions.findIndex(s => s.sessionId === 'a'), 1); return response({ deleted: true }) })
   await h.agent.deleteSession('a'); await settle(); defaultCanvas(h)
   assert.equal(h.agent.getComposerState('a'), null)
   h.agent.saveComposerState(null, { draft: 'Account-only draft', selection: [], options: original.options }, h.user.captureSession())

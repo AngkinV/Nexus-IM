@@ -1,6 +1,16 @@
 <template>
   <aside class="agent-history flex h-full min-h-0 flex-col" :class="{ 'workbench-theme': isWorkbench, 'wb-session-list': isWorkbench }" :aria-label="t('workbench')">
     <template v-if="isWorkbench">
+      <svg class="wb-sr-only" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="nxSbActiveGrad" gradientUnits="userSpaceOnUse" x1="5" x2="27" y1="3" y2="27">
+            <stop stop-color="#f472b6" />
+            <stop offset="0.55" stop-color="#d946ef" />
+            <stop offset="1" stop-color="#9333ea" />
+          </linearGradient>
+        </defs>
+      </svg>
+
       <!-- Top Search + ⌘K + Collapse + 4 Unified Filter Tabs -->
       <div class="wb-fused-top">
         <div class="wb-search-row">
@@ -9,33 +19,11 @@
               <circle cx="11" cy="11" r="7" />
               <path d="m20 20-3.5-3.5" />
             </svg>
-            <input
-              ref="searchInput"
-              v-model="searchQuery"
-              type="search"
-              autocomplete="off"
-              aria-keyshortcuts="Meta+K Control+K"
-              :placeholder="$t('agent.history.search')"
-              :aria-label="t('loadedSearch')"
-            />
-            <button
-              v-if="searchQuery"
-              type="button"
-              class="wb-search-clear"
-              :title="$t('palette.clear')"
-              :aria-label="$t('palette.clear')"
-              @click="searchQuery = ''; focusSearch()"
-            >×</button>
+            <input ref="searchInput" v-model="searchQuery" type="search" autocomplete="off" aria-keyshortcuts="Meta+K Control+K" :placeholder="$t('agent.history.search')" :aria-label="t('loadedSearch')" />
+            <button v-if="searchQuery" type="button" class="wb-search-clear" :title="$t('palette.clear')" :aria-label="$t('palette.clear')" @click="searchQuery = ''; focusSearch()">×</button>
             <kbd v-else class="wb-search-kbd" aria-hidden="true">{{ modifier }}K</kbd>
           </div>
-          <button
-            v-if="!isMobile"
-            type="button"
-            class="wb-collapse-btn"
-            :title="$t('leftPanel.collapseList')"
-            :aria-label="$t('leftPanel.collapseList')"
-            @click="toggleList"
-          >
+          <button v-if="!isMobile" type="button" class="wb-collapse-btn" :title="$t('leftPanel.collapseList')" :aria-label="$t('leftPanel.collapseList')" @click="toggleList">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="2" />
               <path d="M9 4v16" />
@@ -60,27 +48,16 @@
 
       <p v-if="feedback" class="wb-sidebar-feedback" role="status">{{ feedback }}</p>
 
-      <!-- Scrollable Fused Modules: Pulse -> Quire -> Splice -->
-      <div class="wb-sidebar-scroll no-scrollbar">
-        <!-- MODULE 1: 本轮运行 & 真实热力图 (Pulse: 全部=64格 16x4, 运行=32格 16x2 + 真实步骤与历史只读查看) -->
-        <section
-          v-show="sectionView === 'all' || sectionView === 'pulse'"
-          data-module="pulse"
-          class="wb-fused-module"
-          :aria-label="t('telemetry')"
-        >
+      <div class="wb-sidebar-scroll">
+        <!-- MODULE 1: 本轮运行 & 真实热力图 (64格 all / 32格 pulse + 只读步骤与历史) -->
+        <section v-show="sectionView === 'all' || sectionView === 'pulse'" data-module="pulse" class="wb-fused-module" :aria-label="t('telemetry')">
           <article class="wb-run-group wb-pulse-surface">
             <div class="wb-pulse-head">
               <span class="wb-pulse-status">
                 <span class="wb-pulse-dot" :class="runStatusTone" aria-hidden="true"></span>
                 <span>{{ telemetry.isInspectingHistory ? t('historyRunInspect') : t('telemetry') }} · {{ t('state.' + activeRunStatus) }}</span>
               </span>
-              <button
-                type="button"
-                class="wb-pulse-model"
-                :title="modelLabel || t('modelUnknown')"
-                @click="openAction('providers')"
-              >{{ modelLabel || t('modelUnknown') }}</button>
+              <button type="button" class="wb-pulse-model" :title="modelLabel || t('modelUnknown')" @click="openAction('providers')">{{ modelLabel || t('modelUnknown') }}</button>
             </div>
 
             <div class="wb-pulse-latency">
@@ -88,26 +65,12 @@
               <span class="wb-pulse-sub">{{ latency != null ? t('latestModelCallLatency', { ms: latency.toLocaleString() }) : telemetrySub }}</span>
             </div>
 
-            <!-- Heatmap: 64-slot (16x4) in All tab, 32-slot (16x2) in Run tab — strictly real model.ms -->
             <div v-if="telemetry.hasSamples" class="wb-heatmap-block">
-              <div
-                class="wb-heatmap-grid"
-                :data-heatmap-capacity="telemetry.capacity"
-                role="img"
-                :aria-label="t('heatmapAria', { count: telemetry.sampleCount, capacity: telemetry.capacity })"
-              >
-                <span
-                  v-for="cell in telemetry.cells"
-                  :key="cell.index"
-                  class="wb-hm-cell"
-                  :class="`is-lvl-${cell.level}`"
-                  :title="cell.filled ? `${cell.ms}ms${cell.model ? ' · ' + cell.model : ''}` : ''"
-                ></span>
+              <div class="wb-heatmap-grid" :data-heatmap-capacity="telemetry.capacity" role="img" :aria-label="t('heatmapAria', { count: telemetry.sampleCount, capacity: telemetry.capacity })">
+                <span v-for="cell in telemetry.cells" :key="cell.index" class="wb-hm-cell" :class="`is-lvl-${cell.level}`" :title="cell.filled ? `${cell.ms}ms${cell.model ? ' · ' + cell.model : ''}` : ''"></span>
               </div>
               <p class="wb-heatmap-caption">
-                {{ telemetry.hasDistribution
-                  ? t('heatmapSummary', { count: telemetry.sampleCount, capacity: telemetry.capacity, min: telemetry.minMs, max: telemetry.maxMs })
-                  : t('heatmapSingleSample') }}
+                {{ telemetry.hasDistribution ? t('heatmapSummary', { count: telemetry.sampleCount, capacity: telemetry.capacity, min: telemetry.minMs, max: telemetry.maxMs }) : t('heatmapSingleSample') }}
               </p>
             </div>
             <p v-else class="wb-heatmap-empty" role="status">{{ t('heatmapEmpty') }}</p>
@@ -117,17 +80,13 @@
                 <span class="wb-metric-label">{{ t('lastInput') }}</span>
                 <span class="wb-metric-val">
                   <span>{{ usageDisplayText }}</span>
-                  <svg v-if="telemetry.tokenSparkline" class="wb-spark-svg" viewBox="0 0 40 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path :d="telemetry.tokenSparkline" />
-                  </svg>
+                  <svg v-if="telemetry.tokenSparkline" class="wb-spark-svg" viewBox="0 0 40 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="telemetry.tokenSparkline" /></svg>
                 </span>
               </div>
               <div class="wb-pulse-metric is-end">
                 <span class="wb-metric-label">{{ t('workspace') }}</span>
                 <span class="wb-metric-val">
-                  <svg v-if="telemetry.latencySparkline" class="wb-spark-svg" viewBox="0 0 40 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path :d="telemetry.latencySparkline" />
-                  </svg>
+                  <svg v-if="telemetry.latencySparkline" class="wb-spark-svg" viewBox="0 0 40 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="telemetry.latencySparkline" /></svg>
                   <span>{{ t('loadedCount', { n: loadedFiles.length + loadedTasks.length }) }}</span>
                 </span>
               </div>
@@ -139,20 +98,17 @@
             </div>
           </article>
 
-          <!-- Run Tab Exclusive Details: Real Execution Steps + Real Session Run History (Read-Only) -->
           <div v-if="sectionView === 'pulse'" data-pulse-detail class="wb-pulse-detail">
             <div v-if="telemetry.isInspectingHistory" class="wb-pulse-readonly-bar" role="status">
               <span>{{ t('inspectingHistoryReadonly') }}</span>
               <button type="button" class="wb-pulse-reset-btn" @click="selectedRunKey = null">{{ t('backToLatestRun') }}</button>
             </div>
 
-            <!-- Real Step Trace Timeline (from selected run's latest real attempt nodes; never fabricated) -->
             <div class="wb-pulse-section">
               <div class="wb-module-head">
                 <h2>{{ t('runSteps') }}</h2>
                 <span class="wb-module-count">{{ t('stepCount', { n: selectedRunSteps.length }) }}</span>
               </div>
-
               <div v-if="selectedRunSteps.length" class="wb-step-card">
                 <div class="wb-step-list">
                   <div v-for="step in selectedRunSteps" :key="step.key" class="wb-step-item">
@@ -165,18 +121,14 @@
                   </div>
                 </div>
               </div>
-              <p v-else class="wb-sidebar-empty" role="status">
-                {{ selectedRun && !selectedRun.hasTrace ? t('noTraceForRun') : t('noStepsYet') }}
-              </p>
+              <p v-else class="wb-sidebar-empty" role="status">{{ selectedRun && !selectedRun.hasTrace ? t('noTraceForRun') : t('noStepsYet') }}</p>
             </div>
 
-            <!-- Real Run History List (Current Owner + Current Session Only, Read-Only Selection) -->
             <div class="wb-pulse-section">
               <div class="wb-module-head">
                 <h2>{{ t('recentRuns') }}</h2>
                 <span class="wb-module-count">{{ t('recordedRunsCount', { n: telemetry.runCount }) }}</span>
               </div>
-
               <div v-if="telemetry.runs.length" class="wb-run-history-list" role="listbox" :aria-label="t('recentRuns')">
                 <button
                   v-for="item in telemetry.runs"
@@ -201,36 +153,20 @@
                 </button>
               </div>
               <p v-else class="wb-sidebar-empty" role="status">
-                {{ telemetry.transportFailedCount > 0
-                  ? t('transportFailedNoRun', { n: telemetry.transportFailedCount })
-                  : telemetry.legacySnapshotCount > 0
-                    ? t('legacySnapshotsNoTrace', { n: telemetry.legacySnapshotCount })
-                    : t('noRunsRecorded') }}
+                {{ telemetry.transportFailedCount > 0 ? t('transportFailedNoRun', { n: telemetry.transportFailedCount }) : telemetry.legacySnapshotCount > 0 ? t('legacySnapshotsNoTrace', { n: telemetry.legacySnapshotCount }) : t('noRunsRecorded') }}
               </p>
             </div>
           </div>
         </section>
-
-        <!-- MODULE 2: 智能体会话树 (Quire: Sessions View Typography/Spacing + 32px Main AI Blob + Zero Lines/Shadows/Islands) -->
-        <section
-          v-show="sectionView === 'all' || sectionView === 'quire'"
-          data-module="quire"
-          data-purpose="bots-section"
-          class="wb-fused-module wb-quire-module"
-          :class="{ 'is-sessions-focus': sectionView === 'quire' }"
-          :aria-label="t('agentSessions')"
-        >
-          <div class="wb-module-head">
+        <!-- MODULE 2: 智能体会话树 (Main 真实层级 rootSessions/childrenOf/pendingFor/orphan + 融合 DOM) -->
+        <section v-show="sectionView === 'all' || sectionView === 'quire'" data-module="quire" data-purpose="bots-section" class="wb-fused-module wb-quire-module" :class="{ 'is-sessions-focus': sectionView === 'quire' }" :aria-label="t('agentSessions')">
+          <div class="wb-module-head" :title="`${t('sessionsBoundary')} ${t('spacesBoundary')}`">
             <span class="wb-module-title">
               <svg class="wb-quire-star" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
-                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" />
-                <rect x="14.7" y="21" width="2.6" height="9" rx="1.3" />
-                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(45 16 16)" />
-                <rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(45 16 16)" />
-                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(90 16 16)" />
-                <rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(90 16 16)" />
-                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(135 16 16)" />
-                <rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(135 16 16)" />
+                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" /><rect x="14.7" y="21" width="2.6" height="9" rx="1.3" />
+                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(45 16 16)" /><rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(45 16 16)" />
+                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(90 16 16)" /><rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(90 16 16)" />
+                <rect x="14.7" y="2" width="2.6" height="9" rx="1.3" transform="rotate(135 16 16)" /><rect x="14.7" y="21" width="2.6" height="9" rx="1.3" transform="rotate(135 16 16)" />
               </svg>
               <h2>{{ t('agentSessions') }}</h2>
             </span>
@@ -240,208 +176,99 @@
                 <span>{{ t('oneRunning') }}</span>
               </span>
               <span v-else class="wb-module-count">{{ $t('agent.history.count', { n: agentStore.sessions.length }) }}</span>
-              <button
-                type="button"
-                class="wb-new-session-btn"
-                :disabled="newDisabled"
-                :aria-label="$t('agent.history.newConversation')"
-                :title="`${$t('agent.history.newConversation')} (${modifier}N)`"
-                @click="newAgentSession"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+              <button type="button" class="wb-new-session-btn" data-new-root :disabled="newDisabled" :aria-label="$t('agent.history.newRoot')" :title="`${$t('agent.history.newRoot')} (${modifier}N)`" @click="onNewRoot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
               </button>
             </span>
           </div>
 
           <div class="wb-agent-tree" :aria-label="t('agentGroupNotice')">
-            <!-- Root Display Group: Main AI Entity with 32px Gradient Blob Avatar (not a fake DTO parent) -->
-            <div
-              v-if="showRootRow"
-              class="wb-tree-root"
-              :class="{ 'is-selected': Boolean(agentStore.sessionId && agentStore.activeSession), busy: creating || agentStore.switching }"
-            >
-              <button
-                type="button"
-                class="wb-tree-root-select"
-                :disabled="creating || agentStore.switching"
-                :aria-current="agentStore.sessionId && agentStore.activeSession ? 'true' : undefined"
-                @click="agentStore.sessionId ? onSelect(agentStore.sessionId) : newAgentSession()"
-              >
-                <span class="wb-blob-avatar" aria-hidden="true">
-                  <svg viewBox="0 0 32 32" fill="none">
-                    <path d="M16 3C9.6 3 5.2 7.8 5.2 14.5c0 4.4 1.6 9.2 3.8 11.2 1.2 1.1 2.6-.3 3.8-1.1 1-.7 2-.7 3.2 0 1.2.7 2.2.7 3.2 0 1.2.8 2.6 2.2 3.8 1.1 2.2-2 3.8-6.8 3.8-11.2C26.8 7.8 22.4 3 16 3Z" fill="url(#nxSbActiveGrad)" />
-                    <circle cx="12.8" cy="14" class="wb-blob-eye" r="1.5" />
-                    <circle cx="19.2" cy="14" class="wb-blob-eye" r="1.5" />
-                    <defs>
-                      <linearGradient id="nxSbActiveGrad" gradientUnits="userSpaceOnUse" x1="5" x2="27" y1="3" y2="27">
-                        <stop stop-color="#f472b6" />
-                        <stop offset="0.55" stop-color="#d946ef" />
-                        <stop offset="1" stop-color="#9333ea" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                </span>
-                <span class="wb-tree-root-copy">
-                  <span class="wb-session-title">
-                    <strong>{{ agentStore.activeSession ? titleOf(agentStore.activeSession) : t('defaultAgentRoot') }}</strong>
-                    <time v-if="agentStore.activeSession?.updatedAt" :datetime="agentStore.activeSession.updatedAt">{{ formatTime(agentStore.activeSession.updatedAt) }}</time>
-                  </span>
-                  <span v-if="agentStore.activeSession && activePreview" class="wb-session-preview">{{ activePreview }}</span>
-                  <span v-else-if="!agentStore.activeSession" class="wb-session-preview">{{ t('noActiveSessionHint') }}</span>
-                </span>
-              </button>
-              <div v-if="agentStore.activeSession" class="wb-session-row-actions">
-                <button type="button" class="wb-row-icon" :disabled="agentStore.switching" :title="$t('agent.history.rename')" :aria-label="$t('agent.history.rename') + ': ' + titleOf(agentStore.activeSession)" @click.stop="onRename(agentStore.activeSession)">
-                  <span class="material-symbols-outlined" aria-hidden="true">edit</span>
-                </button>
-                <button type="button" class="wb-row-icon" :disabled="agentStore.switching" :title="$t('common.delete')" :aria-label="$t('common.delete') + ': ' + titleOf(agentStore.activeSession)" @click.stop="onDelete(agentStore.activeSession)">
-                  <span class="material-symbols-outlined" aria-hidden="true">delete</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                class="wb-tree-toggle"
-                :class="{ 'is-collapsed': !effectiveTreeExpanded }"
-                :aria-expanded="String(effectiveTreeExpanded)"
-                :aria-label="effectiveTreeExpanded ? t('collapseTree') : t('expandTree')"
-                :title="effectiveTreeExpanded ? t('collapseTree') : t('expandTree')"
-                @click="treeExpanded = !treeExpanded"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
+            <div v-if="pendingFor(null)" :key="'creating-' + creation.id" class="wb-creation-row" role="status" data-creating-root>
+              <ParticleSphereLoader size="sm" decorative /><span>{{ t('creatingSession') }}</span>
             </div>
-
-            <!-- Child Sessions: Single-Line 28px Folder Icon Rows, Never Duplicates Active Session During Search -->
-            <ul v-if="listSessions.length && effectiveTreeExpanded" class="wb-tree-children">
-              <li v-for="s in listSessions" :key="s.sessionId" :class="{ current: s.sessionId === agentStore.sessionId }">
-                <button
-                  type="button"
-                  class="wb-session-select"
-                  :disabled="creating || agentStore.switching"
-                  :title="childSessionTooltip(s)"
-                  :aria-current="s.sessionId === agentStore.sessionId ? 'true' : undefined"
-                  @click="onSelect(s.sessionId)"
-                >
-                  <span class="wb-session-title">
-                    <svg class="wb-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
-                    </svg>
-                    <strong>{{ titleOf(s) }}</strong>
-                    <time v-if="s.updatedAt" :datetime="s.updatedAt">{{ formatTime(s.updatedAt) }}</time>
+            <div v-for="root in rootSessions" :key="root.sessionId" class="wb-root-group" :data-root-session-id="root.sessionId">
+              <div class="wb-tree-root" :class="{ 'is-selected': root.sessionId === currentRootId, current: root.sessionId === currentRootId, busy: creating || agentStore.switching }">
+                <button type="button" class="wb-tree-root-select wb-active-select" :disabled="creating || agentStore.switching || deleting(root.sessionId)" :aria-current="root.sessionId === agentStore.sessionId ? 'true' : undefined" @click="onSelect(root.sessionId)">
+                  <span class="wb-blob-avatar" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none"><defs><linearGradient :id="`nxSbActiveGrad-${root.sessionId}`" gradientUnits="userSpaceOnUse" x1="5" x2="27" y1="3" y2="27"><stop stop-color="#f472b6" /><stop offset="0.55" stop-color="#d946ef" /><stop offset="1" stop-color="#9333ea" /></linearGradient></defs><path d="M16 3C9.6 3 5.2 7.8 5.2 14.5c0 4.4 1.6 9.2 3.8 11.2 1.2 1.1 2.6-.3 3.8-1.1 1-.7 2-.7 3.2 0 1.2.7 2.2.7 3.2 0 1.2.8 2.6 2.2 3.8 1.1 2.2-2 3.8-6.8 3.8-11.2C26.8 7.8 22.4 3 16 3Z" :fill="`url(#nxSbActiveGrad-${root.sessionId})`" /><circle cx="12.8" cy="14" class="wb-blob-eye" r="1.5" /><circle cx="19.2" cy="14" class="wb-blob-eye" r="1.5" /></svg>
                   </span>
-                  <span v-if="childSessionPreviewText(s)" class="wb-sr-only">{{ childSessionPreviewText(s) }}</span>
+                  <span class="wb-tree-root-copy">
+                    <span class="wb-session-title"><strong>{{ titleOf(root) }}</strong><time v-if="root.updatedAt" :datetime="root.updatedAt">{{ formatTime(root.updatedAt) }}</time></span>
+                    <span class="wb-session-preview">{{ root.deletePending ? t('deletePending') : root.scopeUnavailable ? t('scopeUnavailable') : previewOf(root) || t('noPreview') }}</span>
+                  </span>
                 </button>
                 <div class="wb-session-row-actions">
-                  <button type="button" class="wb-row-icon" :disabled="agentStore.switching" :title="$t('agent.history.rename')" :aria-label="$t('agent.history.rename') + ': ' + titleOf(s)" @click.stop="onRename(s)">
-                    <span class="material-symbols-outlined" aria-hidden="true">edit</span>
-                  </button>
-                  <button type="button" class="wb-row-icon" :disabled="agentStore.switching" :title="$t('common.delete')" :aria-label="$t('common.delete') + ': ' + titleOf(s)" @click.stop="onDelete(s)">
-                    <span class="material-symbols-outlined" aria-hidden="true">delete</span>
-                  </button>
+                  <button type="button" class="wb-row-icon" :disabled="newDisabled || deleting(root.sessionId)" :title="$t('agent.history.newChild')" :aria-label="$t('agent.history.newChild') + ': ' + titleOf(root)" @click.stop="onNewChild(root)"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
+                  <button type="button" class="wb-row-icon" :disabled="creating || agentStore.switching || deleting(root.sessionId)" :title="$t('agent.history.rename')" :aria-label="$t('agent.history.rename') + ': ' + titleOf(root)" @click.stop="onRename(root)"><span class="material-symbols-outlined" aria-hidden="true">edit</span></button>
+                  <button type="button" class="wb-row-icon" :disabled="creating || agentStore.switching || deleting(root.sessionId)" :aria-busy="deleting(root.sessionId) || undefined" :title="$t('common.delete')" :aria-label="$t('common.delete') + ': ' + titleOf(root)" @click.stop="onDelete(root)"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
                 </div>
-              </li>
-            </ul>
-
-            <p v-if="showSessionEmptyState" class="wb-sidebar-empty" role="status">
-              {{ agentStore.sessionsLoading ? $t('common.loading') : hasSearchQuery ? $t('agent.history.noMatch') : $t('agent.history.empty') }}
-            </p>
+                <button v-if="childrenOf(root.sessionId).length" type="button" class="wb-tree-toggle" :class="{ 'is-collapsed': !isRootExpanded(root.sessionId) }" :aria-expanded="String(isRootExpanded(root.sessionId))" :aria-label="isRootExpanded(root.sessionId) ? t('collapseTree') : t('expandTree')" :title="isRootExpanded(root.sessionId) ? t('collapseTree') : t('expandTree')" @click.stop="toggleRootExpanded(root.sessionId)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                </button>
+              </div>
+              <ul v-if="(childrenOf(root.sessionId).length && isRootExpanded(root.sessionId)) || pendingFor(root.sessionId)" class="wb-tree-children" :aria-label="$t('agent.history.childrenOf', { name: titleOf(root) })">
+                <li v-for="{ session: s, depth } in childrenOf(root.sessionId)" :key="s.sessionId" :data-child-session-id="s.sessionId" :data-parent-session-id="s.parentSessionId" :data-origin-run-id="s.originRunId || undefined" :class="{ current: s.sessionId === agentStore.sessionId }" :style="{ marginInlineStart: (depth - 1) * 8 + 'px' }">
+                  <button type="button" class="wb-session-select" :disabled="creating || agentStore.switching || deleting(s.sessionId)" :title="childSessionTooltip(s)" :aria-current="s.sessionId === agentStore.sessionId ? 'true' : undefined" @click="onSelect(s.sessionId)">
+                    <span class="wb-session-title">
+                      <svg class="wb-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" /></svg>
+                      <strong>{{ titleOf(s) }}</strong>
+                      <time v-if="s.updatedAt" :datetime="s.updatedAt">{{ formatTime(s.updatedAt) }}</time>
+                    </span>
+                    <span v-if="childSessionPreviewText(s)" class="wb-sr-only">{{ childSessionPreviewText(s) }}</span>
+                  </button>
+                  <div class="wb-session-row-actions">
+                    <button type="button" class="wb-row-icon" :disabled="creating || agentStore.switching || deleting(s.sessionId)" :title="$t('agent.history.rename')" :aria-label="$t('agent.history.rename') + ': ' + titleOf(s)" @click.stop="onRename(s)"><span class="material-symbols-outlined" aria-hidden="true">edit</span></button>
+                    <button type="button" class="wb-row-icon" :disabled="creating || agentStore.switching || deleting(s.sessionId)" :aria-busy="deleting(s.sessionId) || undefined" :title="$t('common.delete')" :aria-label="$t('common.delete') + ': ' + titleOf(s)" @click.stop="onDelete(s)"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button>
+                  </div>
+                </li>
+                <li v-if="pendingFor(root.sessionId)" :key="'creating-' + creation.id" class="wb-creation-row" role="status" data-creating-child>
+                  <ParticleSphereLoader size="sm" decorative /><span>{{ t('creatingSession') }}</span>
+                </li>
+              </ul>
+            </div>
+            <p v-if="orphanSessions.length" class="wb-sidebar-feedback" role="status">{{ $t('agent.history.hierarchyUnavailable') }}</p>
+            <p v-if="!rootSessions.length && !pendingFor(null)" class="wb-sidebar-empty" role="status">{{ agentStore.sessionsLoading ? $t('common.loading') : hasSearchQuery ? $t('agent.history.noMatch') : $t('agent.history.empty') }}</p>
           </div>
         </section>
 
-        <!-- MODULE 3: 工作区与外部终端 (Splice: Workspace View Exclusive Details + Dynamic Location-Based Terminals) -->
-        <section
-          v-show="sectionView === 'all' || sectionView === 'splice'"
-          data-module="splice"
-          data-purpose="terminals-section"
-          class="wb-fused-module wb-splice-module"
-          :aria-label="t('workspaceAndTerminals')"
-        >
+        <!-- MODULE 3: 工作区与外部终端 (Splice: 真实任务进度 + 唯一融合本机/远程外部终端) -->
+        <section v-show="sectionView === 'all' || sectionView === 'splice'" data-module="splice" data-purpose="terminals-section" class="wb-fused-module wb-splice-module" :aria-label="t('workspaceAndTerminals')">
           <div class="wb-module-head">
             <h2>{{ t('workspaceAndTerminals') }}</h2>
-            <span class="wb-online-badge" :class="{ 'is-online': terminalStore.localLiveSessionCount > 0 }">
+            <span class="wb-online-badge" :class="{ 'is-online': terminalStore.onlineCount > 0 }">
               <span class="wb-online-dot" aria-hidden="true"></span>
-              <span>{{ t('onlineCount', { n: terminalStore.localLiveSessionCount }) }}</span>
+              <span>{{ t('onlineCount', { n: terminalStore.onlineCount }) }}</span>
             </span>
           </div>
 
-          <!-- Block 1: 会话工作区 (Real task progress bar when tasks > 0, never fake 100%, collapsible real files/tasks) -->
+          <!-- Block 1: 会话工作区 -->
           <article class="wb-splice-block">
             <div class="wb-splice-row">
               <span class="wb-splice-title-wrap">
                 <h3>{{ t('workspace') }}</h3>
                 <span v-if="loadedTasks.length > 0" class="wb-online-dot is-online" aria-hidden="true"></span>
               </span>
-              <button
-                type="button"
-                role="switch"
-                class="wb-switch"
-                :class="{ 'is-on': workspaceExpanded }"
-                :aria-checked="String(workspaceExpanded)"
-                :aria-label="t('toggleWorkspace')"
-                @click="toggleWorkspaceSection"
-              >
+              <button type="button" role="switch" class="wb-switch" :class="{ 'is-on': workspaceExpanded }" :aria-checked="String(workspaceExpanded)" :aria-label="t('toggleWorkspace')" @click="toggleWorkspaceSection">
                 <span class="wb-switch-thumb" aria-hidden="true"></span>
               </button>
             </div>
             <div class="wb-splice-foot">
               <div class="wb-splice-icons">
-                <button
-                  type="button"
-                  class="wb-splice-icon-btn is-terracotta"
-                  :disabled="!agentStore.sessionId"
-                  :title="`${t('files')} (${loadedFiles.length})`"
-                  :aria-label="t('files')"
-                  @click="openAction('files')"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-                    <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
-                  </svg>
+                <button type="button" class="wb-splice-icon-btn is-terracotta" :disabled="!agentStore.sessionId" :title="`${t('files')} (${loadedFiles.length})`" :aria-label="t('files')" @click="openAction('files')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" /></svg>
                 </button>
                 <span class="wb-splice-sep" aria-hidden="true">›</span>
-                <button
-                  type="button"
-                  class="wb-splice-icon-btn"
-                  :disabled="!agentStore.sessionId"
-                  :title="`${t('tasks')} (${completedTasks}/${loadedTasks.length})`"
-                  :aria-label="t('tasks')"
-                  @click="openAction('tasks')"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="m9 12 2 2 4-4" />
-                  </svg>
+                <button type="button" class="wb-splice-icon-btn" :disabled="!agentStore.sessionId" :title="`${t('tasks')} (${completedTasks}/${loadedTasks.length})`" :aria-label="t('tasks')" @click="openAction('tasks')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m9 12 2 2 4-4" /></svg>
                 </button>
               </div>
-              <button
-                type="button"
-                class="wb-splice-summary-btn"
-                :aria-expanded="String(workspaceExpanded)"
-                @click="toggleWorkspaceSection"
-              >
-                <span class="wb-splice-stat">{{ t('workspaceSummary', { files: loadedFiles.length, done: completedTasks, total: loadedTasks.length }) }}</span>
-                <svg class="wb-summary-chevron" :class="{ 'is-collapsed': !workspaceExpanded }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
+              <button type="button" class="wb-splice-summary-btn" :aria-expanded="String(workspaceExpanded)" @click="toggleWorkspaceSection">
+                <span class="wb-splice-stat" :title="workspaceKbSelectionText || undefined">{{ t('workspaceSummary', { files: loadedFiles.length, done: completedTasks, total: loadedTasks.length }) }}{{ workspaceKbSelectionText ? ' · ' + workspaceKbSelectionText : '' }}</span>
               </button>
             </div>
-
-            <!-- Real Task Progress Bar: strictly completedTasks / loadedTasks (empty tasks -> 0% / no fake 100%) -->
-            <div
-              v-if="sectionView === 'splice' || loadedTasks.length > 0"
-              class="wb-progress-track"
-              role="progressbar"
-              :aria-valuenow="taskProgressPct"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-label="loadedTasks.length > 0 ? t('taskProgressAria', { pct: taskProgressPct }) : t('taskProgressEmpty')"
-            >
+            <div v-if="sectionView === 'splice' || loadedTasks.length > 0" class="wb-progress-track" role="progressbar" :aria-valuenow="taskProgressPct" aria-valuemin="0" aria-valuemax="100" :aria-label="loadedTasks.length > 0 ? t('taskProgressAria', { pct: taskProgressPct }) : t('taskProgressEmpty')">
               <div class="wb-progress-fill" :style="{ width: `${taskProgressPct}%` }"></div>
             </div>
-
             <div v-if="workspaceExpanded" class="wb-local-view" :class="{ grid: workspaceView === 'grid' }">
               <div class="wb-local-bar">
                 <span>{{ t('tasks') }} · {{ t('taskState.' + taskFilter) }}</span>
@@ -465,6 +292,7 @@
                 <span><strong>{{ file.fileName }}</strong><small>{{ t('loadedFile') }}</small></span>
               </button>
               <p v-if="!visibleFiles.length" class="wb-sidebar-empty">{{ t('noFiles') }}</p>
+
               <h4>{{ t('workspaceCliSessions') }}</h4>
               <div v-if="terminalStore.liveLocalSessions.length" class="wb-ws-cli-list no-scrollbar">
                 <div v-for="session in terminalStore.liveLocalSessions" :key="localSessionKey(session)" class="wb-workspace-item local-cli-workspace">
@@ -489,11 +317,10 @@
                     @click="openLocalSession(session)">{{ localSessionOpenLabel(session) }}</el-button>
                 </div>
               </div>
-              <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
             </div>
           </article>
 
-          <!-- Block 2: native-authorized live CLI sessions; never remote connector targets or process-only rows. -->
+          <!-- Block 2: 本机外部终端 (native-authorized live CLI sessions; never remote connector targets or process-only rows.) -->
           <article class="wb-splice-block" data-terminal-group="local">
             <div class="wb-splice-row">
               <span class="wb-splice-title-wrap">
@@ -504,42 +331,64 @@
                 type="button"
                 role="switch"
                 class="wb-switch"
-                :class="{ 'is-on': enabledLocalProducts.length > 0 }"
-                :aria-checked="String(enabledLocalProducts.length > 0)"
-                :aria-label="t('enableLocalObserve')"
-                :disabled="terminalStore.localSetupBusy"
-                @click="onToggleLocalTerminals"
+                :class="{ 'is-on': localTerminalExpanded }"
+                :aria-checked="String(localTerminalExpanded)"
+                :aria-label="t('toggleLocalTerminals')"
+                :title="t('toggleLocalTerminals')"
+                @click="toggleLocalTerminalSection"
               >
                 <span class="wb-switch-thumb" aria-hidden="true"></span>
               </button>
             </div>
 
+            <div class="wb-splice-foot">
+              <div class="wb-splice-icons"><span class="wb-splice-icon-chip is-indigo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8" /></svg></span></div>
+              <span class="wb-splice-stat">{{ localTerminalStatusText }}</span>
+            </div>
+            <template v-if="localTerminalExpanded">
             <!-- Horizontal Product Switcher Strip (Real CLI Products Only: Claude Code, Pi CLI, Codex) -->
-            <div class="wb-local-product-strip no-scrollbar" role="tablist" :aria-label="t('localProductSelection')">
-              <button
-                v-for="product in localObservationProducts"
-                :key="product.id"
-                type="button"
-                role="tab"
-                class="wb-local-product-pill"
-                :class="{ 'is-active': selectedLocalProduct === product.id, 'is-unsupported': terminalStore.localSetup.products?.[product.id]?.status === 'unsupported' }"
-                :aria-selected="String(selectedLocalProduct === product.id)"
-                :title="`${t(product.label)} · ${localProductStatus(product.id)}`"
-                @click="selectLocalProduct(product.id)"
+            <div class="wb-local-product-strip-wrap">
+              <div
+                ref="localProductStripRef"
+                class="wb-local-product-strip"
+                :class="{ 'is-dragging': terminalStripDragging === 'local' }"
+                role="tablist"
+                tabindex="0"
+                :aria-label="t('localProductSelection')"
+                @pointerdown="startTerminalStripDrag($event, 'local')"
+                @pointermove="moveTerminalStripDrag"
+                @pointerup="endTerminalStripDrag"
+                @pointercancel="cancelTerminalStripDrag"
+                @lostpointercapture="cancelTerminalStripDrag"
+                @focusout="onTerminalStripBlur"
+                @click.capture="onTerminalStripClick"
+                @dragstart.prevent
               >
-                <svg v-if="product.id === 'claude-code'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                  <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
-                </svg>
-                <svg v-else-if="product.id === 'pi-cli'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
-                </svg>
-                <svg v-else class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m4 17 6-6-6-6M12 19h8" />
-                </svg>
-                <span class="wb-local-product-name">{{ t(product.label) }}</span>
-                <span v-if="localProductSessionCount(product.id)" class="wb-local-product-count">{{ localProductSessionCount(product.id) }}</span>
-                <span class="wb-online-dot" :class="localProductDotClass(product.id)" aria-hidden="true"></span>
-              </button>
+                <button
+                  v-for="product in localObservationProducts"
+                  :key="product.id"
+                  type="button"
+                  role="tab"
+                  class="wb-local-product-pill"
+                  :class="{ 'is-active': selectedLocalProduct === product.id, 'is-unsupported': terminalStore.localSetup.products?.[product.id]?.status === 'unsupported' }"
+                  :aria-selected="String(selectedLocalProduct === product.id)"
+                  :title="`${t(product.label)} · ${localProductStatus(product.id)}`"
+                  @click="selectLocalProduct(product.id)"
+                >
+                  <svg v-if="product.id === 'claude-code'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
+                  </svg>
+                  <svg v-else-if="product.id === 'pi-cli'" class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
+                  </svg>
+                  <svg v-else class="wb-cli-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m4 17 6-6-6-6M12 19h8" />
+                  </svg>
+                  <span class="wb-local-product-name">{{ t(product.label) }}</span>
+                  <span v-if="localProductSessionCount(product.id)" class="wb-local-product-count">{{ localProductSessionCount(product.id) }}</span>
+                  <span class="wb-online-dot" :class="localProductDotClass(product.id)" aria-hidden="true"></span>
+                </button>
+              </div>
             </div>
 
             <!-- Selected Product / Local Observation Summary Row -->
@@ -629,6 +478,11 @@
 
               <!-- Verified Live Local CLI Sessions (Per-Session Cards + Collapsible Technical Details) -->
               <template v-else>
+                <select v-if="observedLocalWorkspaces.length || selectedWorkspace" v-model="selectedWorkspace" :aria-label="t('allWorkspaces')">
+                  <option value="">{{ t('allWorkspaces') }}</option>
+                  <option v-if="selectedWorkspace && !observedLocalWorkspaces.some(dir => dir.cwd === selectedWorkspace)" :value="selectedWorkspace" disabled>{{ selectedWorkspace }}</option>
+                  <option v-for="dir in observedLocalWorkspaces" :key="dir.cwd" :value="dir.cwd">{{ dir.cwd }}</option>
+                </select>
                 <p v-if="visibleLocalSessions.length" class="wb-local-boundary-note">{{ t('localResumeBoundary') }}</p>
                 <ul v-if="visibleLocalSessions.length" class="wb-terminal-observed-sessions is-sessions">
                   <li v-for="session in visibleLocalSessions" :key="localSessionKey(session)" class="wb-local-session-card">
@@ -692,84 +546,88 @@
                 <p v-else class="wb-sidebar-empty">{{ t('noObservedSessions') }}</p>
               </template>
             </div>
+            <div v-if="terminalStore.localTargets.length" class="wb-local-connector-targets">
+              <h4>{{ t('existingConnectorTargets') }}</h4>
+            <div v-if="terminalStore.localTargets.length" class="wb-term-pills no-scrollbar" role="tablist" :aria-label="t('localExternalTerminals')">
+              <button v-for="target in terminalStore.localTargets" :key="target.targetId" type="button" role="tab" class="wb-term-pill" :class="{ 'is-active': terminalStore.selectedTargetId === target.targetId }" :aria-selected="String(terminalStore.selectedTargetId === target.targetId)" @click="onSelectTerminalTarget(target, 'local')">
+                <span class="wb-term-pill-name">{{ targetDisplayName(target) }}</span>
+                <span class="wb-online-dot" :class="terminalDotClass(target)" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div v-if="terminalGuide === 'local' || (selectedLocalTarget && sectionView === 'splice')" class="wb-terminal-guide" role="status">
+              <p>{{ localGuideText }}</p>
+              <div v-if="selectedLocalTarget" class="wb-terminal-detail">
+                <div class="wb-terminal-detail-head"><span class="wb-terminal-detail-cmd">{{ targetMetaLine(selectedLocalTarget) }}</span><span>{{ targetStateLabel(selectedLocalTarget) }}</span></div>
+                <p v-if="selectedLocalTarget.unsupportedReason && selectedLocalTarget.unsupportedReason !== localGuideText">{{ selectedLocalTarget.unsupportedReason }}</p>
+                <div v-if="terminalStore.selectedTargetId === selectedLocalTarget.targetId" class="wb-terminal-events">
+                  <p v-if="terminalStore.eventsLoading">{{ t('checking') }}</p>
+                  <p v-else-if="terminalStore.eventsError">{{ terminalStore.eventsError }}</p>
+                  <p v-else-if="terminalStore.eventsGap">{{ t('terminalHistoryGap') }}</p>
+                  <p v-for="ev in terminalStore.targetEvents.slice(-5)" :key="`${ev.cursor}:${ev.sequence}`" class="wb-terminal-ev-line"><span>{{ ev.type }}</span><span v-if="ev.text"> · {{ ev.text }}</span></p>
+                </div>
+              </div>
+            </div>
+            </div>
+            </template>
           </article>
 
-          <!-- Block 3: 远程终端 (Dynamic count by Java location === 'remote', horizontal scroll switcher) -->
+          <!-- Block 3: 远程终端 (location === 'remote') -->
           <article class="wb-splice-block" data-terminal-group="remote">
             <div class="wb-splice-row">
               <span class="wb-splice-title-wrap">
                 <h3>{{ t('remoteTerminal') }}</h3>
                 <span v-if="terminalStore.remoteTargets.length" class="wb-count-pill">{{ t('targetCount', { n: terminalStore.remoteTargets.length }) }}</span>
               </span>
-              <button type="button" class="wb-mini-icon" @click="openRemoteHostDialog">{{ t('pairRemoteHost') }}</button>
-              <button
-                type="button"
-                role="switch"
-                class="wb-switch"
-                :class="{ 'is-on': terminalStore.remoteConnected }"
-                :aria-checked="String(terminalStore.remoteConnected)"
-                :aria-label="t('enableRemoteTerminal')"
-                :disabled="terminalStore.loading"
-                @click="onToggleRemoteTerminals"
-              >
-                <span class="wb-switch-thumb" aria-hidden="true"></span>
-              </button>
+              <span class="wb-remote-header-actions">
+                <button type="button" class="wb-mini-icon" :disabled="terminalStore.loading" :title="t('refreshRemote')" :aria-label="t('refreshRemote')" @click="terminalStore.refresh()">↻</button>
+                <button type="button" class="wb-remote-pair-btn" @click="openRemoteHostDialog">{{ t('pairRemoteHost') }}</button>
+                <button type="button" role="switch" class="wb-switch" :class="{ 'is-on': remoteTerminalExpanded }" :aria-checked="String(remoteTerminalExpanded)" :aria-label="t('toggleRemoteTerminals')" :title="t('toggleRemoteTerminals')" @click="toggleRemoteTerminalSection">
+                  <span class="wb-switch-thumb" aria-hidden="true"></span>
+                </button>
+              </span>
             </div>
-
-            <!-- Dynamic Horizontal Scroll Strip for Remote Targets -->
-            <div
-              v-if="terminalStore.remoteTargets.length"
-              class="wb-term-pills no-scrollbar"
-              role="tablist"
-              :aria-label="t('remoteTerminal')"
-            >
-              <button
-                v-for="target in terminalStore.remoteTargets"
-                :key="target.targetId"
-                type="button"
-                role="tab"
-                class="wb-term-pill"
-                :class="{ 'is-active': terminalStore.selectedTargetId === target.targetId }"
-                :aria-selected="String(terminalStore.selectedTargetId === target.targetId)"
-                @click="onSelectTerminalTarget(target, 'remote')"
-              >
+            <div class="wb-splice-foot">
+              <div class="wb-splice-icons"><span class="wb-splice-icon-chip is-sky" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg></span></div>
+              <span class="wb-splice-stat wb-remote-stat" :title="remoteStatusText">{{ remoteStatusText }}</span>
+            </div>
+            <template v-if="remoteTerminalExpanded">
+            <div v-if="terminalStore.remoteTargets.length" ref="remoteTerminalStripRef" class="wb-term-pills wb-remote-pills" :class="{ 'is-dragging': terminalStripDragging === 'remote' }" role="tablist" tabindex="0" :aria-label="t('remoteTerminal')"
+              @pointerdown="startTerminalStripDrag($event, 'remote')" @pointermove="moveTerminalStripDrag" @pointerup="endTerminalStripDrag"
+              @pointercancel="cancelTerminalStripDrag" @lostpointercapture="cancelTerminalStripDrag" @focusout="onTerminalStripBlur" @click.capture="onTerminalStripClick" @dragstart.prevent>
+              <button v-for="target in terminalStore.remoteTargets" :key="target.targetId" type="button" role="tab" class="wb-term-pill" :class="{ 'is-active': terminalStore.selectedTargetId === target.targetId }" :aria-selected="String(terminalStore.selectedTargetId === target.targetId)" :title="`${targetDisplayName(target)} · ${targetStateLabel(target)}`" @click="onSelectTerminalTarget(target, 'remote')">
                 <span class="wb-term-pill-name">{{ targetDisplayName(target) }}</span>
                 <span class="wb-online-dot" :class="terminalDotClass(target)" aria-hidden="true"></span>
-                <span class="wb-term-pill-meta">{{ targetStateLabel(target) }}</span>
               </button>
             </div>
-
-            <div class="wb-splice-foot">
-              <div class="wb-splice-icons">
-                <span class="wb-splice-icon-chip is-sky" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                    <path d="M8 21h8M12 17v4" />
-                  </svg>
-                </span>
-              </div>
-              <span class="wb-splice-stat">{{ remoteStatusText }}</span>
-            </div>
-
-            <div v-if="terminalGuide === 'remote' || (selectedRemoteTarget && sectionView === 'splice')" class="wb-terminal-guide" role="status">
-              <p>{{ remoteGuideText }}</p>
+            <div v-if="terminalGuide === 'remote' || (selectedRemoteTarget && sectionView === 'splice')" class="wb-terminal-guide wb-remote-guide" role="status">
+              <p class="wb-remote-guide-summary" :title="remoteGuideText">{{ remoteGuideText }}</p>
               <div v-if="selectedRemoteTarget" class="wb-terminal-detail">
                 <div class="wb-terminal-detail-head">
-                  <span class="wb-terminal-detail-cmd">{{ targetMetaLine(selectedRemoteTarget) }}</span>
-                  <span>{{ targetStateLabel(selectedRemoteTarget) }}</span>
+                  <span class="wb-terminal-detail-cmd" :title="targetMetaLine(selectedRemoteTarget)">{{ targetMetaLine(selectedRemoteTarget) }}</span>
+                  <span class="wb-remote-state-badge" :title="targetStateLabel(selectedRemoteTarget)">{{ targetStateLabel(selectedRemoteTarget) }}</span>
                 </div>
-                <p v-if="selectedRemoteTarget.unsupportedReason && selectedRemoteTarget.unsupportedReason !== remoteGuideText">{{ selectedRemoteTarget.unsupportedReason }}</p>
+                <p v-if="selectedRemoteTarget.unsupportedReason && selectedRemoteTarget.unsupportedReason !== remoteGuideText" class="wb-remote-diag-line" :title="selectedRemoteTarget.unsupportedReason">{{ selectedRemoteTarget.unsupportedReason }}</p>
                 <div v-if="terminalStore.selectedTargetId === selectedRemoteTarget.targetId" class="wb-terminal-events">
                   <p v-if="terminalStore.eventsLoading">{{ t('checking') }}</p>
-                  <p v-else-if="terminalStore.eventsError">{{ terminalStore.eventsError }}</p>
+                  <p v-else-if="terminalStore.eventsError" class="wb-remote-diag-line" :title="terminalStore.eventsError">{{ terminalStore.eventsError }}</p>
                   <p v-else-if="terminalStore.eventsGap">{{ t('terminalHistoryGap') }}</p>
-                  <p v-for="ev in terminalStore.targetEvents.slice(-5)" :key="`${ev.cursor}:${ev.sequence}`" class="wb-terminal-ev-line">
-                    <span>{{ ev.type }}</span>
-                    <span v-if="ev.text"> · {{ ev.text }}</span>
-                  </p>
+                  <p v-for="ev in terminalStore.targetEvents.slice(-5)" :key="`${ev.cursor}:${ev.sequence}`" class="wb-terminal-ev-line" :title="ev.text ? `${ev.type} · ${ev.text}` : ev.type"><span>{{ ev.type }}</span><span v-if="ev.text"> · {{ ev.text }}</span></p>
                 </div>
               </div>
+              <details v-if="remoteHasExtendedDiagnostic" class="wb-local-collapsible">
+                <summary>
+                  <span>{{ t('remoteFullDiagnostic') }}</span>
+                  <span class="wb-local-diag-tag">{{ remoteStatusText }}</span>
+                </summary>
+                <div class="wb-local-collapsible-body">
+                  <p>{{ remoteGuideText }}</p>
+                  <p v-if="selectedRemoteTarget?.unsupportedReason && selectedRemoteTarget.unsupportedReason !== remoteGuideText">{{ selectedRemoteTarget.unsupportedReason }}</p>
+                  <p v-if="terminalStore.eventsError">{{ terminalStore.eventsError }}</p>
+                  <p v-else-if="terminalStore.error">{{ terminalStore.error }}</p>
+                </div>
+              </details>
             </div>
+            </template>
           </article>
 
           <el-dialog v-model="remoteHostDialogOpen" append-to-body destroy-on-close width="min(480px, 94vw)" :title="t('pairRemoteHost')" class="wb-overlay" @closed="closeRemoteHostDialog">
@@ -790,168 +648,78 @@
                   </select>
                 </label>
                 <label>{{ t('remoteHostName') }}<input v-model="remoteHostName" maxlength="100" required></label>
-                <label><input v-model="remoteHostConfirmed" type="checkbox" required> {{ t('confirmRemoteHostRegistration') }}</label>
+                <label class="wb-remote-host-check"><input v-model="remoteHostConfirmed" type="checkbox" required> {{ t('confirmRemoteHostRegistration') }}</label>
                 <button type="submit" :disabled="remoteHostBusy || !remoteHostConfirmed || !remoteHostId">{{ t('pairRemoteHost') }}</button>
               </form>
               <p v-if="remoteHostError" role="alert">{{ remoteHostError }}</p>
             </div>
           </el-dialog>
 
-          <!-- Workspace Tab Exclusive Context Block: Real Authorized Scope / KB / Observed CLI Workspaces / Session Files (Zero Fake Directories) -->
+          <!-- Workspace Tab Context (Single unified source) -->
           <div v-if="sectionView === 'splice'" data-workspace-context class="wb-pulse-section">
             <div class="wb-module-head">
               <h2>{{ t('workspaceContext') }}</h2>
-              <button
-                type="button"
-                class="wb-context-action-btn"
-                :disabled="!agentStore.sessionId"
-                @click="openAction('files')"
-              >{{ t('manageFiles') }}</button>
+              <button type="button" class="wb-context-action-btn" :disabled="!agentStore.sessionId" @click="openAction('files')">{{ t('manageFiles') }}</button>
             </div>
             <div class="wb-context-list">
-              <div class="wb-context-row">
-                <span class="wb-context-left">
-                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="m9 12 2 2 4-4" />
-                  </svg>
-                  <span class="wb-context-name">{{ t('authorizedScope') }}</span>
-                </span>
-                <span class="wb-context-state">{{ scopeSummaryText }}</span>
-              </div>
-              <div class="wb-context-row">
-                <span class="wb-context-left">
-                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-                  </svg>
-                  <span class="wb-context-name">{{ workspaceKbLabel || $t('agent.knowledge.selectorNone') }}</span>
-                </span>
-                <span class="wb-context-state">{{ t('knowledge') }}</span>
-              </div>
+              <div class="wb-context-row"><span class="wb-context-name">{{ t('authorizedScope') }}</span><span class="wb-context-state">{{ scopeSummaryText }}</span></div>
+              <div class="wb-context-row"><span class="wb-context-name">{{ workspaceKbLabel || $t('agent.knowledge.selectorNone') }}</span><span class="wb-context-state">{{ t('knowledge') }}</span></div>
               <div v-for="dir in observedLocalWorkspaces" :key="dir.cwd" class="wb-context-row" :title="dir.cwd">
-                <span class="wb-context-left">
-                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
-                  </svg>
-                  <span class="wb-context-name wb-mono-text">{{ dir.cwd }}</span>
-                </span>
+                <span class="wb-context-name wb-mono-text">{{ dir.cwd }}</span>
                 <span class="wb-context-state is-live">{{ t('observedWorkspaceTag', { n: dir.count }) }}</span>
               </div>
-              <div v-for="file in loadedFiles.slice(0, 4)" :key="file.id" class="wb-context-row">
-                <span class="wb-context-left">
-                  <svg class="wb-context-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 2v6h6" />
-                  </svg>
-                  <span class="wb-context-name wb-mono-text">{{ file.fileName }}</span>
-                </span>
-                <span class="wb-context-state">{{ t('loadedFile') }}</span>
-              </div>
+              <div v-for="file in loadedFiles.slice(0, 4)" :key="file.id" class="wb-context-row"><span class="wb-context-name wb-mono-text">{{ file.fileName }}</span><span class="wb-context-state">{{ t('loadedFile') }}</span></div>
             </div>
           </div>
         </section>
       </div>
-
+      <!-- Bottom Compact Local Terminal Process Strip (Neutral Bars When Unmonitored) -->
       <div class="wb-monitor-strip-wrap">
         <div class="wb-monitor-strip">
-          <div class="wb-monitor-label" :title="localObservationSummary">
-            <span class="wb-online-dot" :class="{ 'is-online': terminalStore.localObservationActive }" aria-hidden="true"></span>
-            <span class="wb-monitor-label-text">{{ localObservationSummary }}</span>
+          <div class="wb-monitor-label">
+            <span class="wb-online-dot" :class="{ 'is-online': terminalStore.localMonitorActive }" aria-hidden="true"></span>
+            <span>{{ t('localProcessStrip') }}</span>
           </div>
-          <button type="button" class="wb-monitor-btn" :disabled="terminalStore.localSetupBusy" @click="onCheckMonitor">
-            {{ monitorButtonText }}
-          </button>
+          <div class="wb-activity-bars" :data-has-process-samples="String(telemetry.hasProcessSamples)" :aria-label="telemetry.hasProcessSamples ? t('processActivity') : t('processUnmonitored')" :title="telemetry.hasProcessSamples ? t('processActivity') : t('processUnmonitored')">
+            <span v-for="bar in telemetry.activityBars" :key="bar.index" class="wb-act-bar" :class="`is-${bar.tone}`" :style="{ height: `${bar.heightPct}%` }"></span>
+          </div>
+          <button type="button" class="wb-monitor-btn" :disabled="terminalStore.loading" @click="onCheckMonitor">{{ monitorButtonText }}</button>
         </div>
       </div>
 
-      <!-- Bottom Scrollable Utility & Live Terminal CLI Dock (No Scrollbar) -->
+      <!-- Bottom Scrollable Utility & Live Terminal CLI Dock -->
       <footer class="wb-sidebar-tools no-scrollbar" data-purpose="sidebar-footer" :aria-label="t('tools')">
         <div class="wb-dock-track">
-          <!-- 1. 应用/MCP 模块网格 -->
           <button type="button" class="wb-foot-btn" :title="t('mcp')" :aria-label="t('mcp')" @click="openAction('mcp')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="7" height="7" rx="1.5" />
-              <rect x="14" y="3" width="7" height="7" rx="1.5" />
-              <rect x="3" y="14" width="7" height="7" rx="1.5" />
-              <rect x="14" y="14" width="7" height="7" rx="1.5" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
             <span v-if="enabledMcpCount" class="wb-foot-badge">{{ enabledMcpCount }}</span>
           </button>
-
-          <!-- 2. 参数调节 -->
           <button type="button" class="wb-foot-btn" :title="t('tune')" :aria-label="t('tune')" @click="openAction('tune')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M4 6h16M4 12h16M4 18h16" />
-              <circle cx="9" cy="6" r="2" fill="currentColor" />
-              <circle cx="15" cy="12" r="2" fill="currentColor" />
-              <circle cx="10" cy="18" r="2" fill="currentColor" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="9" cy="6" r="2" fill="currentColor" /><circle cx="15" cy="12" r="2" fill="currentColor" /><circle cx="10" cy="18" r="2" fill="currentColor" /></svg>
           </button>
-
-          <!-- 3. 系统/模型设置 -->
           <button type="button" class="wb-foot-btn" :title="t('providers')" :aria-label="t('providers')" @click="openAction('providers')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.67 0-1.25.4-1.51 1z" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.67 0-1.25.4-1.51 1z" /></svg>
           </button>
-
-          <!-- 4. 文档与知识库 (Highlighted Tonal Pill) -->
           <button type="button" class="wb-foot-btn is-knowledge" :title="t('knowledge')" :aria-label="t('knowledge')" @click="openAction('knowledge')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" /><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" /></svg>
           </button>
-
-          <!-- 5. 会话记忆 -->
           <button type="button" class="wb-foot-btn is-amber" :disabled="!agentStore.sessionId" :title="t('memory')" :aria-label="t('memory')" @click="openAction('memory')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" /></svg>
           </button>
-
-          <!-- 6. 产物 (Real artifactCount badge) -->
           <button type="button" class="wb-foot-btn is-sky" :disabled="!agentStore.sessionId || !artifactCount" :title="`${t('artifacts')} (${artifactCount})`" :aria-label="t('artifacts')" @click="openAction('artifacts')">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
-            </svg>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" /></svg>
             <span v-if="artifactCount" class="wb-foot-badge">{{ artifactCount }}</span>
           </button>
-
-          <!-- 7. 外部终端 CLI 状态入口 (Real connected count only, zero fabricated CLI counts) -->
-          <button
-            v-if="!terminalStore.groupedLocalCli.length"
-            type="button"
-            class="wb-foot-btn is-indigo"
-            :title="terminalDockTitle"
-            :aria-label="terminalDockTitle"
-            @click="onOpenTerminalDock()"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m4 17 6-6-6-6M12 19h8" />
-            </svg>
+          <button v-if="!terminalStore.groupedOnlineCli.length" type="button" class="wb-foot-btn is-indigo" :title="terminalDockTitle" :aria-label="terminalDockTitle" @click="onOpenTerminalDock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8" /></svg>
           </button>
-          <button
-            v-for="group in terminalStore.groupedLocalCli"
-            :key="group.kind"
-            type="button"
-            class="wb-foot-btn"
-            :class="group.kind === 'claude-code' ? 'is-amber' : 'is-indigo'"
-            :title="`${localProductName(group.kind)} (${group.targets.length})`"
-            :aria-label="`${localProductName(group.kind)} (${group.targets.length})`"
-            @click="onOpenTerminalDock(group.kind)"
-          >
-            <svg v-if="group.kind === 'claude-code'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />
-            </svg>
-            <svg v-else-if="group.kind === 'pi-cli'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3" />
-            </svg>
-            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m4 17 6-6-6-6M12 19h8" />
-            </svg>
+          <button v-for="group in terminalStore.groupedLocalCli" :key="'native-' + group.kind" type="button" class="wb-foot-btn is-indigo"
+            :title="localProductName(group.kind) + ' (' + group.targets.length + ')'" :aria-label="localProductName(group.kind) + ' (' + group.targets.length + ')'"
+            @click="sectionView = 'splice'; terminalGuide = 'local'; selectedLocalProduct = group.kind; localTerminalExpanded = true">
+            <span>{{ localProductName(group.kind) }}</span><span class="wb-foot-count">{{ group.targets.length }}</span>
+          </button>
+          <button v-for="group in terminalStore.groupedOnlineCli" :key="group.kind" type="button" class="wb-foot-btn is-indigo" :title="`${group.kind} (${group.targets.length})`" :aria-label="`${group.kind} (${group.targets.length})`" @click="onOpenTerminalDock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8" /></svg>
             <span v-if="group.targets.length > 1" class="wb-foot-badge">{{ group.targets.length }}</span>
           </button>
         </div>
@@ -961,71 +729,131 @@
 </template>
 
 <script setup>
+import { localSessionKey, localSessionResumeReason as resumeReasonForLocalSession } from './externalTerminalModel.mjs'
+import { LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, LOCAL_OBSERVATION_PRODUCT_IDS, enabledLocalObservationProducts } from '@/services/terminalApi'
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import dayjs from 'dayjs'
-import { useAgentStore } from '@/stores/agent'
+import { AI_ASSISTANT_CHAT_ID, useAgentStore } from '@/stores/agent'
+import { useAgentProvidersStore } from '@/stores/agentProviders'
+import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
-import { useExternalTerminalStore } from '@/stores/externalTerminal'
-import { LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, LOCAL_OBSERVATION_PRODUCT_IDS, enabledLocalObservationProducts } from '@/services/terminalApi'
-import { localSessionKey, localSessionResumeReason as resumeReasonForLocalSession } from './externalTerminalModel.mjs'
 import { useUserStore } from '@/stores/user'
-import {
-  HEATMAP_CAPACITY_FUSED,
-  HEATMAP_CAPACITY_RUN,
-  collectWorkbenchTelemetry
-} from './workbenchTelemetry.js'
+import { sameAccountSession } from '@/router/navigation'
+import { buildRunView } from './runView.js'
+import { HEATMAP_CAPACITY_FUSED, HEATMAP_CAPACITY_RUN, collectWorkbenchTelemetry } from './workbenchTelemetry.js'
+import { useExternalTerminalStore } from '@/stores/externalTerminal'
 
 const { t: globalT } = useI18n({ useScope: 'global' })
 const { t } = useI18n({ messages: {
   en: {
-    workbench: 'AI workbench', moduleFilter: 'Module filter',
+    workbench: 'AI workbench',
+    moduleFilter: 'Module filter',
     tab: { all: 'All', pulse: 'Runs', quire: 'Sessions', splice: 'Workspace' },
-    modelUnknown: 'Model not reported', latestModelCallLatency: 'Latest model call: {ms} ms', lastCompletedCall: 'Last completed: {model} · {ms} ms', kbSources: '{n} KB source | {n} KB sources',
-    agentSessions: 'Agent sessions', agentGroupNotice: 'AI assistant display group',
-    defaultAgentRoot: 'AI Assistant · No active session', noActiveSessionHint: 'Click to create a new conversation', oneRunning: '1 running',
-    collapseTree: 'Collapse session tree', expandTree: 'Expand session tree',
-    workspaceAndTerminals: 'Workspace & External Terminals', onlineCount: 'Online {n}', targetCount: '{n}',
-    workspace: 'Session workspace', toggleWorkspace: 'Toggle session workspace details',
+    modelUnknown: 'Model not reported',
+    latestModelCallLatency: 'Latest model call: {ms} ms',
+    lastCompletedCall: 'Last completed: {model} · {ms} ms',
+    kbSources: '{n} KB source | {n} KB sources',
+    agentSessions: 'Agent sessions',
+    agentGroupNotice: 'AI assistant session hierarchy',
+    defaultAgentRoot: 'AI Assistant · No active session',
+    noActiveSessionHint: 'Click to create a new conversation',
+    oneRunning: '1 running',
+    collapseTree: 'Collapse session tree',
+    expandTree: 'Expand session tree',
+    workspaceAndTerminals: 'Workspace & External Terminals',
+    onlineCount: 'Online {n}',
+    targetCount: '{n}',
+    workspace:'Session workspace',
+    toggleWorkspace: 'Toggle session workspace details',
     workspaceSummary: '{files} files · {done}/{total} tasks',
-    taskProgressAria: 'Task completion {pct}%', taskProgressEmpty: 'No tasks recorded',
-    workspaceContext: 'Workspace context', manageFiles: 'Files', authorizedScope: 'Authorized scope',
-    scopePrivateOnly: 'Private only', scopeTargetsCount: '{n} target(s)',
-    loadedCount: '{n} loaded', unwiredShort: '—', notReported: 'Not reported', lastInput: 'Last input', partialSuffix: ' (partial)', priorReceiptIncomplete: 'Prior receipt {tokens} (incomplete)',
+    taskProgressAria: 'Task completion {pct}%',
+    taskProgressEmpty: 'No tasks recorded',
+    workspaceContext: 'Workspace context',
+    manageFiles: 'Files',
+    authorizedScope: 'Authorized scope',
+    scopePrivateOnly: 'Private only',
+    scopeTargetsCount: '{n} target(s)',
+    loadedCount: '{n} loaded',
+    unwiredShort: '—',
+    notReported: 'Not reported',
+    lastInput: 'Last input',
+    partialSuffix: ' (partial)',
+    priorReceiptIncomplete: 'Prior receipt {tokens} (incomplete)',
     heatmapAria: 'Model latency distribution: {count} of {capacity} samples',
     heatmapSummary: '{count}/{capacity} model samples · {min}–{max}ms',
     heatmapSingleSample: '1 model sample recorded; run more turns to build a distribution.',
     heatmapEmpty: 'No model latency samples yet. Send a turn to plot real response times.',
-    runSteps: 'Execution steps', stepCount: '{n} steps', reusedTag: 'Reused',
-    noTraceForRun: 'No step trace recorded for this run.', noStepsYet: 'No execution steps recorded in this session yet.',
-    recentRuns: 'Recent runs', recordedRunsCount: '{n} runs recorded in session',
+    runSteps: 'Execution steps',
+    stepCount: '{n} steps',
+    reusedTag: 'Reused',
+    noTraceForRun: 'No step trace recorded for this run.',
+    noStepsYet: 'No execution steps recorded in this session yet.',
+    recentRuns: 'Recent runs',
+    recordedRunsCount: '{n} runs recorded in session',
     noRunsRecorded: 'No runs recorded in the current session yet.',
     transportFailedNoRun: '{n} failed request(s) with no confirmed backend run; not counted among recorded runs.',
     legacySnapshotsNoTrace: '{n} legacy snapshot message(s) without trace are not fabricated as runs.',
-    historyRunInspect: 'Selected run (read-only)', inspectingHistoryReadonly: 'Viewing historical run (read-only; live session unchanged)', backToLatestRun: 'Latest',
-    localExternalTerminals: 'Local External Terminals', remoteTerminal: 'Remote Terminal',
-    enableLocalObserve: 'Enable or revoke observation on this computer', enableRemoteTerminal: 'Check remote terminal connection',
-    localProcessStrip: 'Local terminal processes', processActivity: 'Process activity', processUnmonitored: 'No local process samples (not monitored)',
-    enableMonitor: 'Check status', monitorActive: 'Connected', checking: 'Checking…',
-    localSessionObservation: 'Local session observation', localProductSelection: 'Local observation products', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
-    localAuthSettings: 'Auth & scope', localSessionDetails: 'Details', localDiagnostics: 'Status & activation notes',
-    showAllProducts: 'All', codexDryRunEmpty: 'This Codex CLI version is unsupported for local session observation; no session is shown as live.',
-    observedWorkspaceTag: '{n} live', openAuthSettings: 'Configure consent',
-    localSetupState: 'Setup: {state}', localDiscoveryState: 'Discovery: {state}', localObservationErrors: '{count} observation record(s) rejected.',
+    historyRunInspect: 'Selected run (read-only)',
+    inspectingHistoryReadonly: 'Viewing historical run (read-only; live session unchanged)',
+    backToLatestRun: 'Latest',
+    localExternalTerminals: 'Local External Terminals',
+    remoteTerminal: 'Remote Terminal',
+    toggleLocalTerminals: 'Expand or collapse local terminal section',
+    toggleRemoteTerminals: 'Expand or collapse remote terminal section',
+    TERMINAL_TARGET_BINDING_REQUIRED: 'The terminal target has no verified instance, host epoch or generation. Refresh before opening details.',
+    localProcessStrip: 'Local terminal processes',
+    processActivity: 'Process activity',
+    processUnmonitored: 'No local process samples (not monitored)',
+    enableMonitor: 'Check status',
+    monitorActive: 'Connected',
+    checking: 'Checking…',
+    localSessionObservation: 'Local session observation',
+    localProductSelection: 'Local observation products',
+    localProductClaude: 'Claude Code',
+    localProductPi: 'Pi CLI',
+    localProductCodex: 'Codex',
+    localAuthSettings: 'Auth & scope',
+    localSessionDetails: 'Details',
+    localDiagnostics: 'Status & activation notes',
+    showAllProducts: 'All',
+    refreshRemote: 'Refresh remote terminals',
+    remoteFullDiagnostic: 'Full diagnostic',
+    codexDryRunEmpty: 'This Codex CLI version is unsupported for local session observation; no session is shown as live.',
+    observedWorkspaceTag: '{n} live',
+    openAuthSettings: 'Configure consent',
+    localSetupState: 'Setup: {state}',
+    localDiscoveryState: 'Discovery: {state}',
+    localObservationErrors: '{count} observation record(s) rejected.',
     nativeHelperState: 'Native metadata helper: {state}',
-    codexLocalDryRun: 'unsupported Codex CLI version', localWorkspaceBindingConsent: 'Also record reported cwd and Pi session-file path (no file contents)',
+    codexLocalDryRun: 'unsupported Codex CLI version',
+    localWorkspaceBindingConsent: 'Also record reported cwd and Pi session-file path (no file contents)',
     localTerminalFocusConsent: 'Allow controlling TTY checks and macOS automation to focus one exact running Terminal.app tab (no commands or PTY attach)',
-    updateLocalObservationScope: 'Update local observation scope', workspaceCliSessions: 'Observed CLI sessions', workspaceNotReported: 'Workspace not reported', noneReported: 'none reported',
-    localSessionSourceEvent: '{source} · {event}', localSessionProcessIdentity: 'process {pid} · lifecycle generation {generation}', localSessionTimes: 'first observed {startedAt} · last observed {observedAt}',
-    localSessionCapabilities: 'capabilities: {capabilities}', focusExistingTerminal: 'Focus running terminal', localFocusedTerminal: 'Focused the running Terminal.app session.',
-    resumeToNewTerminal: 'Focus running terminal', restoreCopyToNewTerminal: 'Focus running terminal',
-    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: 'Workspace binding consent is required before focusing this session.', LOCAL_SESSION_WORKSPACE_UNAVAILABLE: 'Workspace path was not reported or is unavailable.',
-    LOCAL_SESSION_AUTHORIZATION_CHANGED: 'Authorization or epoch changed; refresh local observation.', LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: 'Exact terminal focus is unsupported on this platform.',
-    LOCAL_SESSION_BRIDGE_REQUIRED: 'The native local-session bridge is unavailable.', LOCAL_SESSION_PRODUCT_UNSUPPORTED: 'The CLI product process could not be verified.',
-    LOCAL_SESSION_NOT_RUNNING: 'The session is no longer live.', LOCAL_SESSION_IDENTITY_CHANGED: 'Session identity changed; refresh before focusing.',
+    updateLocalObservationScope: 'Update local observation scope',
+    workspaceCliSessions: 'Observed CLI sessions',
+    workspaceNotReported: 'Workspace not reported',
+    allWorkspaces: 'All workspaces',
+    noneReported: 'none reported',
+    localSessionSourceEvent: '{source} · {event}',
+    localSessionProcessIdentity: 'process {pid} · lifecycle generation {generation}',
+    localSessionTimes: 'first observed {startedAt} · last observed {observedAt}',
+    localSessionCapabilities: 'capabilities: {capabilities}',
+    focusExistingTerminal: 'Focus running terminal',
+    localFocusedTerminal: 'Focused the running Terminal.app session.',
+    resumeToNewTerminal: 'Focus running terminal',
+    restoreCopyToNewTerminal: 'Focus running terminal',
+    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: 'Workspace binding consent is required before focusing this session.',
+    LOCAL_SESSION_WORKSPACE_UNAVAILABLE: 'Workspace path was not reported or is unavailable.',
+    LOCAL_SESSION_AUTHORIZATION_CHANGED: 'Authorization or epoch changed; refresh local observation.',
+    LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: 'Exact terminal focus is unsupported on this platform.',
+    LOCAL_SESSION_BRIDGE_REQUIRED: 'The native local-session bridge is unavailable.',
+    LOCAL_SESSION_PRODUCT_UNSUPPORTED: 'The CLI product process could not be verified.',
+    LOCAL_SESSION_NOT_RUNNING: 'The session is no longer live.',
+    LOCAL_SESSION_IDENTITY_CHANGED: 'Session identity changed; refresh before focusing.',
     LOCAL_SESSION_FILE_UNAVAILABLE: 'The exact saved session path is missing, empty, or unavailable.',
     LOCAL_SESSION_IDENTITY_INVALID: 'The local session identity is incomplete or unsupported.',
     LOCAL_SESSION_TERMINAL_OPEN_FAILED: 'Could not focus the existing Terminal.app tab.',
@@ -1044,87 +872,198 @@ const { t } = useI18n({ messages: {
     LOCAL_BRIDGE_CALLER_CHANGED: 'The page or account changed; the open request is no longer current.',
     localNativeConsentReminder: 'Choose local products and explicitly authorize workspace paths and Terminal automation. This is not CLI product login or remote-host access.',
     localResumeBoundary: 'Focuses the unique existing Terminal.app tab by verified process TTY. It does not start or attach a CLI, send input, or read terminal contents. iTerm2, tmux, IDE and ambiguous/missing tabs are unsupported.',
-    localOpenedTerminal: 'Focused the existing terminal.', localObserveOn: 'Local observation enabled',
-    localLastAction: 'Last local action: {state}', localObserverActivation: 'Only real lifecycle events are observed. Claude/Codex need a SessionStart; Codex hooks must be trusted in /hooks. Pi needs /reload. No history or process arguments are scanned.',
-    processOnline: 'Process online', processOffline: 'Process not running', checkLocalObservation: 'Check', enableLocalObservation: 'Enable observation', revokeLocalObservation: 'Revoke observation',
+    localOpenedTerminal: 'Focused the existing terminal.',
+    localObserveOn: 'Local observation enabled',
+    localLastAction: 'Last local action: {state}',
+    localObserverActivation: 'Only real lifecycle events are observed. Claude/Codex need a SessionStart; Codex hooks must be trusted in /hooks. Pi needs /reload. No history or process arguments are scanned.',
+    processOnline: 'Process online',
+    processOffline: 'Process not running',
+    checkLocalObservation: 'Check',
+    enableLocalObservation: 'Enable observation',
+    revokeLocalObservation: 'Revoke observation',
     noObservedSessions: 'No verified running local CLI sessions. Native consent and real lifecycle events are required.',
     observedSessionState: { live: 'Session open', ended: 'Ended', unmatched: 'Process unverified' },
     observedTaskState: { idle: 'Idle', running: 'Running', aborted: 'Aborted', ended: 'Ended', unknown: 'Unknown' },
     confirmRevokeLocalObservation: 'Revoke local observation for the selected products?',
-    pairRemoteHost: 'Pair remote host', revokeRemoteHost: 'Revoke remote host', remoteHostId: 'Configured host ID', remoteHostName: 'Display name',
-    confirmRemoteHostRegistration: 'I confirm this remote host is configured for my account.', remotePairingBoundary: 'Pairing only registers a host already configured for this account; it does not start a connector or create a terminal session.',
-    remoteHostsNone: 'No unregistered remote host is available for pairing.', remoteHostRegistered: 'Host registration completed.',
-    localObserverNotConnected: 'Local connector not connected', claudeUnsupported: 'Attach control unsupported',
-    remoteDisconnected: 'Remote node not connected', terminalServiceDisabled: 'Terminal service disabled',
-    terminalUnauthorized: 'Authorization required', terminalUnavailable: 'Status unavailable', connectedTargetsCount: '{n} connected',
-    firstLocalAuthorizationRequired: 'First enable requires explicit native consent for this computer.', localObservationRevoked: 'Local observation revoked; no local sessions are shown.',
+    pairRemoteHost: 'Pair remote host',
+    revokeRemoteHost: 'Revoke remote host',
+    remoteHostId: 'Configured host ID',
+    remoteHostName: 'Display name',
+    confirmRemoteHostRegistration: 'I confirm this remote host is configured for my account.',
+    remotePairingBoundary: 'Pairing only registers a host already configured for this account; it does not start a connector or create a terminal session.',
+    remoteHostsNone: 'No unregistered remote host is available for pairing.',
+    remoteHostRegistered: 'Host registration completed.',
+    localObserverNotConnected: 'Local connector not connected',
+    claudeUnsupported: 'Attach control unsupported',
+    remoteDisconnected: 'Remote node not connected',
+    terminalServiceDisabled: 'Terminal service disabled',
+    terminalUnauthorized: 'Authorization required',
+    terminalUnavailable: 'Status unavailable',
+    connectedTargetsCount: '{n} connected',
+    firstLocalAuthorizationRequired: 'First enable requires explicit native consent for this computer.',
+    localObservationRevoked: 'Local observation revoked; no local sessions are shown.',
     localGuideDisabled: 'Backend terminal observation (nexus.terminal) is disabled. No local process scan is performed.',
     localGuideUnauthorized: 'Sign in or check terminal authorization before inspecting external targets.',
     localGuideUnsupported: 'Reported target does not expose a supported attach control surface (unsupported).',
-    localGuideEmpty: 'No authorized live Claude Code, Pi CLI, or Codex CLI sessions.',
-    localGuideReady: 'Only native-authorized running CLI sessions reported by Java are shown.',
+    localGuideEmpty: 'No local external terminal targets reported by Java. Register a local host and start the bounded connector.',
+    localGuideReady: 'Showing real Java-reported local targets. Select a target to read bounded events.',
     remoteGuideDisabled: 'Backend terminal service is disabled. Enable nexus.terminal and register a remote host before connecting.',
     remoteGuideUnauthorized: 'Sign in or check terminal authorization before inspecting remote targets.',
     remoteGuideUnsupported: 'Selected remote target does not expose a supported attach control surface (unsupported).',
     remoteGuideEmpty: 'No remote terminal host is connected. Register a remote host via /api/terminal/hosts and start the bounded connector.',
     remoteGuideReady: 'Showing real Java-reported remote targets. Select a target to read bounded events.',
     terminalHistoryGap: 'Some earlier events were dropped by the bounded buffer (history gap).',
-    tasks: 'Tasks', files: 'Files', loadedSearch: 'Search loaded sessions, messages, tasks and files',
-    listView: 'List view', gridView: 'Grid view', filter: 'Task status',
-    taskState: { all: 'All', pending: 'Pending', done: 'Done', unknown: 'Not reported' },
-    noTasks: 'No loaded tasks match this view.', noFiles: 'No loaded files match this search.', loadedFile: 'Loaded session file',
-    telemetry: 'Current run', tools: 'Workbench tools and terminal CLI dock',
-    mcp: 'MCP services', tune: 'Tune request', providers: 'Model settings', knowledge: 'Knowledge bases',
-    memory: 'Session memory', artifacts: 'Artifacts', terminalDock: 'Local CLI session status',
-    actionUnavailable: 'This entry is not available in the current view.',
+    tasks:'Tasks',
+    files:'Files',
+    loadedSearch:'Search loaded sessions, messages, tasks and files',
+    listView:'List view',
+    gridView:'Grid view',
+    filter:'Task status',
+    taskState:{all:'All',pending:'Pending',done:'Done',unknown:'Not reported'},
+    noTasks:'No loaded tasks match this view.',
+    noFiles:'No loaded files match this search.',
+    loadedFile:'Loaded session file',
+    telemetry:'Current run',
+    tools:'Workbench tools and terminal CLI dock',
+    mcp:'MCP services',
+    tune:'Tune request',
+    providers:'Model settings',
+    knowledge:'Knowledge bases',
+    memory:'Session memory',
+    artifacts:'Artifacts',
+    terminalDock: 'External terminal CLI status',
+    actionUnavailable:'This entry is not available in the current view.',
     state: { unknown: 'Not reported', waiting_tool: 'Waiting for tool', waiting_approval: 'Waiting for approval', stop_requested: 'Stop unconfirmed', partial: 'Partially completed', idle: 'Idle', queued: 'Queued', running: 'Running', done: 'Completed', interrupted: 'Interrupted', cancelled: 'Cancelled', error: 'Failed', limited: 'Limit reached', skipped: 'Skipped' },
-    phase: { context: 'Context', knowledge: 'Knowledge', web_search: 'Web search', attachments: 'Attachments', model: 'Model call', tool: 'Tool call', tools: 'Tools', collaboration: 'Collaboration', validate_output: 'Output validation', mock: 'Mock' }
+    phase: { context: 'Context', knowledge: 'Knowledge', web_search: 'Web search', attachments: 'Attachments', model: 'Model call', tool: 'Tool call', tools: 'Tools', collaboration: 'Collaboration', validate_output: 'Output validation', mock: 'Mock' },
+    sessionActions: 'Session actions',
+    creatingSession: 'Creating session…',
+    activeTask: 'Active task',
+    recent: 'Recent sessions',
+    currentKnowledgeSelection: 'Current knowledge base selection: {name}',
+    scopeUnavailable: 'Scope unavailable; no scope details are shown',
+    deletePending: 'Deletion pending — retry delete',
+    modelLatency: 'Model: {ms} ms',
+    agentGroup: 'Agents',
+    workspaceSection: 'Workspace & Runs',
+    filesCount: '{n} files',
+    sessions:'Sessions',
+    views:'Sidebar views',
+    view:{all:'All',tasks:'Tasks',sessions:'Sessions'},
+    loadedOnly:'Loaded only',
+    noPreview:'No message preview',
+    terminal:'Terminals',
+    unwired:'Not connected',
+    terminalBoundary:'Terminal & repository not connected',
+    githubUnwired:'GitHub is not connected.',
+    sessionsBoundary:'Main sessions contain their owned sub-sessions.',
+    spacesBoundary:'Spaces and additional agent presets are not connected.',
+    scope:'Reading scope',
+    existingConnectorTargets: 'Existing connector targets'
   },
   zh: {
-    workbench: 'AI 工作台', moduleFilter: '模块筛选',
+    workbench: 'AI 工作台',
+    moduleFilter: '模块筛选',
     tab: { all: '全部', pulse: '运行', quire: '会话', splice: '工作区' },
-    modelUnknown: '模型未报告', latestModelCallLatency: '最近模型调用 {ms} 毫秒', lastCompletedCall: '最近完成：{model} · {ms}ms', kbSources: '{n} 个知识库来源',
-    agentSessions: '智能体会话', agentGroupNotice: 'AI 实体展示组',
-    defaultAgentRoot: 'AI 助手 · 暂无当前会话', noActiveSessionHint: '点击新建会话', oneRunning: '1 运行中',
-    collapseTree: '折叠会话树', expandTree: '展开会话树',
-    workspaceAndTerminals: '工作区与外部终端', onlineCount: '在线 {n}', targetCount: '{n} 个',
-    workspace: '会话工作区', toggleWorkspace: '展开或收起会话工作区明细',
+    modelUnknown: '模型未报告',
+    latestModelCallLatency: '最近模型调用 {ms} 毫秒',
+    lastCompletedCall: '最近完成：{model} · {ms}ms',
+    kbSources: '{n} 个知识库来源',
+    agentSessions: '智能体会话',
+    agentGroupNotice: '智能体会话层级树',
+    defaultAgentRoot: 'AI 助手 · 暂无当前会话',
+    noActiveSessionHint: '点击新建会话',
+    oneRunning: '1 运行中',
+    collapseTree: '折叠会话树',
+    expandTree: '展开会话树',
+    workspaceAndTerminals: '工作区与外部终端',
+    onlineCount: '在线 {n}',
+    targetCount: '{n} 个',
+    workspace:'会话工作区',
+    toggleWorkspace: '展开或收起会话工作区明细',
     workspaceSummary: '{files} 文件 · {done}/{total} 任务',
-    taskProgressAria: '任务完成进度 {pct}%', taskProgressEmpty: '暂无任务进度',
-    workspaceContext: '工作区与授权上下文', manageFiles: '管理文件', authorizedScope: '读取授权范围',
-    scopePrivateOnly: '仅私有对话', scopeTargetsCount: '{n} 个已授权目标',
-    loadedCount: '{n} 项已加载', unwiredShort: '—', notReported: '未上报', lastInput: '本轮输入', partialSuffix: '（部分）', priorReceiptIncomplete: '截至旧回执 {tokens}（未完成）',
+    taskProgressAria: '任务完成进度 {pct}%',
+    taskProgressEmpty: '暂无任务进度',
+    workspaceContext: '工作区与授权上下文',
+    manageFiles: '管理文件',
+    authorizedScope: '读取授权范围',
+    scopePrivateOnly: '仅私有对话',
+    scopeTargetsCount: '{n} 个已授权目标',
+    loadedCount: '{n} 项已加载',
+    unwiredShort: '—',
+    notReported: '未上报',
+    lastInput: '本轮输入',
+    partialSuffix: '（部分）',
+    priorReceiptIncomplete: '截至旧回执 {tokens}（未完成）',
     heatmapAria: '模型响应耗时分布：已采集 {count}/{capacity} 次样本',
     heatmapSummary: '已采集 {count}/{capacity} 次模型调用 · {min}–{max}ms',
     heatmapSingleSample: '已采集 1 条真实耗时样本，更多调用后形成分布。',
     heatmapEmpty: '暂无真实模型耗时样本，发起对话后按实际耗时渲染分布。',
-    runSteps: '本轮执行步骤', stepCount: '{n} 步', reusedTag: '复用',
-    noTraceForRun: '该轮记录未提供步骤 trace，不虚构执行步骤。', noStepsYet: '当前会话尚无已上报的执行步骤。',
-    recentRuns: '近期运行记录', recordedRunsCount: '本会话已记录 {n} 轮',
+    runSteps: '本轮执行步骤',
+    stepCount: '{n} 步',
+    reusedTag: '复用',
+    noTraceForRun: '该轮记录未提供步骤 trace，不虚构执行步骤。',
+    noStepsYet: '当前会话尚无已上报的执行步骤。',
+    recentRuns: '近期运行记录',
+    recordedRunsCount: '本会话已记录 {n} 轮',
     noRunsRecorded: '当前会话尚无已记录的真实运行轮次。',
     transportFailedNoRun: '存在 {n} 次请求传输失败且未确认后台运行（未计入已记录运行轮次）。',
     legacySnapshotsNoTrace: '已有 {n} 条无 trace 旧快照记录（未提供运行轨迹，不造 run）。',
-    historyRunInspect: '历史运行（只读）', inspectingHistoryReadonly: '只读查看历史运行，不影响当前会话与输入', backToLatestRun: '返回最新',
-    localExternalTerminals: '本机外部终端', remoteTerminal: '远程终端',
-    enableLocalObserve: '开启或撤销这台电脑的本机观察', enableRemoteTerminal: '检查远程终端连接状态',
-    localProcessStrip: '本机终端进程', processActivity: '进程活跃度', processUnmonitored: '未监控（无真实进程采样）',
-    enableMonitor: '检查状态', monitorActive: '已连接', checking: '检查中…',
-    localSessionObservation: '本机会话观察', localProductSelection: '本机观察产品', localProductClaude: 'Claude Code', localProductPi: 'Pi CLI', localProductCodex: 'Codex',
-    localAuthSettings: '授权与范围', localSessionDetails: '会话明细', localDiagnostics: '状态与生效说明',
-    showAllProducts: '全部', codexDryRunEmpty: '此 Codex CLI 版本不受本机会话观察支持；不会把会话显示为运行中。',
-    observedWorkspaceTag: '{n} 运行中', openAuthSettings: '去开启工作区授权',
-    localSetupState: '设置：{state}', localDiscoveryState: '发现状态：{state}', localObservationErrors: '已拒收 {count} 条观察记录。',
+    historyRunInspect: '历史运行（只读）',
+    inspectingHistoryReadonly: '只读查看历史运行，不影响当前会话与输入',
+    backToLatestRun: '返回最新',
+    localExternalTerminals: '本机外部终端',
+    remoteTerminal: '远程终端',
+    toggleLocalTerminals: '展开或收起本机终端区域',
+    toggleRemoteTerminals: '展开或收起远程终端区域',
+    TERMINAL_TARGET_BINDING_REQUIRED: '终端条目缺少有效实例、主机 epoch 或 generation，请刷新后再打开详情。',
+    localProcessStrip: '本机终端进程',
+    processActivity: '进程活跃度',
+    processUnmonitored: '未监控（无真实进程采样）',
+    enableMonitor: '启用监控',
+    monitorActive: '已连接',
+    checking: '检查中…',
+    localSessionObservation: '本机会话观察',
+    localProductSelection: '本机观察产品',
+    localProductClaude: 'Claude Code',
+    localProductPi: 'Pi CLI',
+    localProductCodex: 'Codex',
+    localAuthSettings: '授权与范围',
+    localSessionDetails: '会话明细',
+    localDiagnostics: '状态与生效说明',
+    showAllProducts: '全部',
+    refreshRemote: '刷新远程终端',
+    remoteFullDiagnostic: '完整说明与诊断',
+    codexDryRunEmpty: '此 Codex CLI 版本不受本机会话观察支持；不会把会话显示为运行中。',
+    observedWorkspaceTag: '{n} 运行中',
+    openAuthSettings: '去开启工作区授权',
+    localSetupState: '设置：{state}',
+    localDiscoveryState: '发现状态：{state}',
+    localObservationErrors: '已拒收 {count} 条观察记录。',
     nativeHelperState: '本机 metadata helper：{state}',
-    codexLocalDryRun: 'Codex CLI 版本不受支持', localWorkspaceBindingConsent: '同时记录上报的 cwd 和 Pi session 文件路径（不读取正文）',
+    codexLocalDryRun: 'Codex CLI 版本不受支持',
+    localWorkspaceBindingConsent: '同时记录上报的 cwd 和 Pi session 文件路径（不读取正文）',
     localTerminalFocusConsent: '允许检查 controlling TTY，并通过 macOS 自动化聚焦唯一匹配的现有 Terminal.app 标签页（不输入命令、不附着 PTY）',
-    updateLocalObservationScope: '更新本机观察范围', workspaceCliSessions: '已发现的 CLI 会话', workspaceNotReported: '未上报工作区', noneReported: '未上报',
-    localSessionSourceEvent: '{source} · {event}', localSessionProcessIdentity: '进程 {pid} · 生命周期代次 {generation}', localSessionTimes: '首次观察 {startedAt} · 最近观察 {observedAt}',
-    localSessionCapabilities: '能力：{capabilities}', focusExistingTerminal: '聚焦正在运行的终端', localFocusedTerminal: '已聚焦正在运行的 Terminal.app 会话。',
-    resumeToNewTerminal: '聚焦正在运行的终端', restoreCopyToNewTerminal: '聚焦正在运行的终端',
-    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: '聚焦此会话前必须先授予工作区绑定授权。', LOCAL_SESSION_WORKSPACE_UNAVAILABLE: '未上报工作区路径或路径不可用。',
-    LOCAL_SESSION_AUTHORIZATION_CHANGED: '本机授权或 epoch 已变化，请刷新本机观察。', LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: '当前平台不支持精确聚焦本机终端。',
-    LOCAL_SESSION_BRIDGE_REQUIRED: '本机会话安全桥不可用。', LOCAL_SESSION_PRODUCT_UNSUPPORTED: '当前产品没有已核验的本机观察路径。',
-    LOCAL_SESSION_NOT_RUNNING: '会话已不再运行。', LOCAL_SESSION_IDENTITY_CHANGED: '会话身份已变化，请刷新后再聚焦。',
+    updateLocalObservationScope: '更新本机观察范围',
+    workspaceCliSessions: '已发现的 CLI 会话',
+    workspaceNotReported: '未上报工作区',
+    allWorkspaces: '全部工作区',
+    noneReported: '未上报',
+    localSessionSourceEvent: '{source} · {event}',
+    localSessionProcessIdentity: '进程 {pid} · 生命周期代次 {generation}',
+    localSessionTimes: '首次观察 {startedAt} · 最近观察 {observedAt}',
+    localSessionCapabilities: '能力：{capabilities}',
+    focusExistingTerminal: '聚焦正在运行的终端',
+    localFocusedTerminal: '已聚焦正在运行的 Terminal.app 会话。',
+    resumeToNewTerminal: '聚焦正在运行的终端',
+    restoreCopyToNewTerminal: '聚焦正在运行的终端',
+    LOCAL_SESSION_WORKSPACE_CONSENT_REQUIRED: '聚焦此会话前必须先授予工作区绑定授权。',
+    LOCAL_SESSION_WORKSPACE_UNAVAILABLE: '未上报工作区路径或路径不可用。',
+    LOCAL_SESSION_AUTHORIZATION_CHANGED: '本机授权或 epoch 已变化，请刷新本机观察。',
+    LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM: '当前平台不支持精确聚焦本机终端。',
+    LOCAL_SESSION_BRIDGE_REQUIRED: '本机会话安全桥不可用。',
+    LOCAL_SESSION_PRODUCT_UNSUPPORTED: '当前产品没有已核验的本机观察路径。',
+    LOCAL_SESSION_NOT_RUNNING: '会话已不再运行。',
+    LOCAL_SESSION_IDENTITY_CHANGED: '会话身份已变化，请刷新后再聚焦。',
     LOCAL_SESSION_FILE_UNAVAILABLE: '准确的已保存会话文件未上报、为空或不可用。',
     LOCAL_SESSION_IDENTITY_INVALID: '本机会话身份不完整或当前不支持。',
     LOCAL_SESSION_TERMINAL_OPEN_FAILED: '无法聚焦现有 Terminal.app 标签页。',
@@ -1143,56 +1082,113 @@ const { t } = useI18n({ messages: {
     LOCAL_BRIDGE_CALLER_CHANGED: '页面或账号已变化，打开请求已失效。',
     localNativeConsentReminder: '请在本机明确选择产品，并分别授权工作区路径与终端自动化；这不等于 CLI 产品登录，也不授予远程主机权限。',
     localResumeBoundary: '按已验证的进程 TTY 聚焦唯一匹配的现有 Terminal.app 标签页。不启动或附着 CLI、不输入命令、不读取终端内容。iTerm2、tmux、IDE、缺失或重复标签页均不支持。',
-    localOpenedTerminal: '已聚焦现有终端。', localObserveOn: '本机观察已启用',
-    localLastAction: '最近本机操作：{state}', localObserverActivation: '仅观察真实生命周期事件；Claude/Codex 需产生新的 SessionStart，Codex hook 需在 /hooks 中信任，Pi 需 /reload。不倒读历史、不扫描进程参数。',
-    processOnline: '进程在线', processOffline: '进程未运行', checkLocalObservation: '检查', enableLocalObservation: '启用观察', revokeLocalObservation: '撤销观察',
+    localOpenedTerminal: '已聚焦现有终端。',
+    localObserveOn: '本机观察已启用',
+    localLastAction: '最近本机操作：{state}',
+    localObserverActivation: '仅观察真实生命周期事件；Claude/Codex 需产生新的 SessionStart，Codex hook 需在 /hooks 中信任，Pi 需 /reload。不倒读历史、不扫描进程参数。',
+    processOnline: '进程在线',
+    processOffline: '进程未运行',
+    checkLocalObservation: '检查',
+    enableLocalObservation: '启用观察',
+    revokeLocalObservation: '撤销观察',
     noObservedSessions: '暂无已核验的本机运行中 CLI 会话；需本机授权及真实生命周期事件，不把进程当会话。',
     observedSessionState: { live: '会话未结束', ended: '已结束', unmatched: '进程未确认' },
     observedTaskState: { idle: '空闲', running: '运行中', aborted: '已中止', ended: '已结束', unknown: '未知' },
     confirmRevokeLocalObservation: '撤销所选产品的本机观察？',
-    pairRemoteHost: '配对远程主机', revokeRemoteHost: '撤销远程主机', remoteHostId: '已配置主机 ID', remoteHostName: '显示名称',
-    confirmRemoteHostRegistration: '我确认该远程主机已为当前账号配置。', remotePairingBoundary: '配对仅登记已为当前账号配置的主机；不会启动连接器或创建终端会话。',
-    remoteHostsNone: '没有可配对的未登记远程主机。', remoteHostRegistered: '主机登记已完成。',
-    localObserverNotConnected: '本机观察组件未连接', claudeUnsupported: '不支持 attach 控制面',
-    remoteDisconnected: '远程节点未连接', terminalServiceDisabled: '终端服务未启用',
-    terminalUnauthorized: '鉴权失败或未登录', terminalUnavailable: '状态读取失败', connectedTargetsCount: '已连接 {n} 项',
-    firstLocalAuthorizationRequired: '首次开启前必须明确授予“这台电脑”的本机授权。', localObservationRevoked: '本机观察已撤销，不显示本机会话。',
+    pairRemoteHost: '配对远程主机',
+    revokeRemoteHost: '撤销远程主机',
+    remoteHostId: '已配置主机 ID',
+    remoteHostName: '显示名称',
+    confirmRemoteHostRegistration: '我确认该远程主机已为当前账号配置。',
+    remotePairingBoundary: '配对仅登记已为当前账号配置的主机；不会启动连接器或创建终端会话。',
+    remoteHostsNone: '没有可配对的未登记远程主机。',
+    remoteHostRegistered: '主机登记已完成。',
+    localObserverNotConnected: '本机观察组件未连接',
+    claudeUnsupported: '不支持 attach 控制面',
+    remoteDisconnected: '远程节点未连接',
+    terminalServiceDisabled: '终端服务未启用',
+    terminalUnauthorized: '鉴权失败或未登录',
+    terminalUnavailable: '状态读取失败',
+    connectedTargetsCount: '已连接 {n} 项',
+    firstLocalAuthorizationRequired: '首次开启前必须明确授予“这台电脑”的本机授权。',
+    localObservationRevoked: '本机观察已撤销，不显示本机会话。',
     localGuideDisabled: '后端终端观测（nexus.terminal）未启用；前端不越权扫描本机进程。',
     localGuideUnauthorized: '终端接口授权失败或未登录，无法读取本机外部终端。',
     localGuideUnsupported: '该目标不支持 attach 控制面，后端真实状态为 unsupported。',
-    localGuideEmpty: '暂无经过授权且正在运行的 Claude Code、Pi CLI 或 Codex CLI 会话。',
-    localGuideReady: '仅展示经过本机授权并由 Java 真实返回的运行中 CLI 会话。',
+    localGuideEmpty: '暂未检测到 Java 上报的本机外部终端。请登记本机主机并启动受限连接器。',
+    localGuideReady: '以下为 Java 真实上报的本机终端目标（按 location=local），横向切换只读查看有界事件。',
     remoteGuideDisabled: '后端终端服务未启用。请在配置启用 nexus.terminal 并登记远程主机后再连接。',
     remoteGuideUnauthorized: '终端接口授权失败或未登录，无法读取远程终端。',
     remoteGuideUnsupported: '当前选中的远程目标不支持 attach 控制面，后端真实状态为 unsupported。',
     remoteGuideEmpty: '远程节点未连接。请先通过 /api/terminal/hosts 登记远程主机并启动受限连接器，开关不会假成功。',
     remoteGuideReady: '以下为 Java 真实上报的远程终端目标（按 location=remote），横向切换只读查看有界事件。',
     terminalHistoryGap: '部分更早事件已超出有界缓冲区（history gap）。',
-    tasks: '任务', files: '文件', loadedSearch: '搜索已加载的会话、消息、任务与文件',
-    listView: '列表视图', gridView: '网格视图', filter: '任务状态',
-    taskState: { all: '全部', pending: '待完成', done: '已完成', unknown: '状态未上报' },
-    noTasks: '当前筛选没有已加载任务。', noFiles: '当前搜索没有已加载文件。', loadedFile: '已加载会话文件',
-    telemetry: '本轮运行', tools: '底部快捷与外部终端 CLI',
-    mcp: 'MCP 服务', tune: '参数调优', providers: '模型设置', knowledge: '知识库管理',
-    memory: '会话记忆', artifacts: '产物', terminalDock: '本机 CLI 会话状态',
-    actionUnavailable: '当前视图无法打开此入口。',
+    tasks:'任务',
+    files:'文件',
+    loadedSearch:'搜索已加载的会话、消息、任务与文件',
+    listView:'列表视图',
+    gridView:'网格视图',
+    filter:'任务状态',
+    taskState:{all:'全部',pending:'待完成',done:'已完成',unknown:'状态未上报'},
+    noTasks:'当前筛选没有已加载任务。',
+    noFiles:'当前搜索没有已加载文件。',
+    loadedFile:'已加载会话文件',
+    telemetry:'本轮运行',
+    tools:'底部快捷与外部终端 CLI',
+    mcp:'MCP 服务',
+    tune:'参数调优',
+    providers:'模型设置',
+    knowledge:'知识库管理',
+    memory:'会话记忆',
+    artifacts:'产物',
+    terminalDock: '外部终端 CLI 状态',
+    actionUnavailable:'当前视图无法打开此入口。',
     state: { unknown: '未上报', waiting_tool: '等待工具', waiting_approval: '等待审批', stop_requested: '停止待确认', partial: '部分完成', idle: '空闲', queued: '排队中', running: '运行中', done: '已完成', interrupted: '已中断', cancelled: '已取消', error: '失败', limited: '已达上限', skipped: '已跳过' },
-    phase: { context: '上下文', knowledge: '知识库检索', web_search: '联网检索', attachments: '附件处理', model: '模型调用', tool: '工具调用', tools: '工具编排', collaboration: '多智能体协作', validate_output: '输出校验', mock: '模拟阶段' }
+    phase: { context: '上下文', knowledge: '知识库检索', web_search: '联网检索', attachments: '附件处理', model: '模型调用', tool: '工具调用', tools: '工具编排', collaboration: '多智能体协作', validate_output: '输出校验', mock: '模拟阶段' },
+    sessionActions: '会话操作',
+    creatingSession: '创建中…',
+    activeTask: '当前任务',
+    recent: '最近会话',
+    currentKnowledgeSelection: '当前知识库选择：{name}',
+    scopeUnavailable: '读取范围不可用；不会展示范围详情',
+    deletePending: '删除尚未完成，可重试删除',
+    modelLatency: '模型耗时 {ms} 毫秒',
+    agentGroup: '智能体',
+    workspaceSection: '工作区与运行',
+    filesCount: '{n} 个文件',
+    sessions:'会话',
+    views:'侧栏视图',
+    view:{all:'全部',tasks:'任务',sessions:'会话'},
+    loadedOnly:'仅已加载',
+    noPreview:'暂无消息摘要',
+    terminal:'终端',
+    unwired:'未接入',
+    terminalBoundary:'终端与仓库尚未接入',
+    githubUnwired:'GitHub 尚未接入。',
+    sessionsBoundary:'主会话下显示真实分会话。',
+    spacesBoundary:'空间与其它智能体预设未接入。',
+    scope:'读取范围',
+    existingConnectorTargets: '已登记的连接器目标'
   }
 } })
-
 const agentStore = useAgentStore()
-const settings = useSettingsStore()
-const knowledgeStore = useKnowledgeStore()
-const workspace = useAgentWorkspaceStore()
-const terminalStore = useExternalTerminalStore()
+const externalTerminal = useExternalTerminalStore()
+const terminalStore = externalTerminal
 const stopTerminalObserving = terminalStore.observe()
-const user = useUserStore()
+const settings = useSettingsStore()
+const providersStore = useAgentProvidersStore()
+const chatStore = useChatStore()
+const knowledgeStore = useKnowledgeStore()
+const workspace = useAgentWorkspaceStore(), user = useUserStore()
 const selectedLocalObservationProducts = ref([...LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS])
 const localWorkspaceBinding = ref(false)
 const localTerminalFocus = ref(false)
 const selectedLocalProduct = ref('all')
+const selectedWorkspace = ref('')
 const localConfigOpen = ref(null)
+const localProductStripRef = ref(null)
+const remoteTerminalStripRef = ref(null), terminalStripDragging = ref(null)
+let terminalStripDrag = null, terminalStripClick = null
 const localObservationProducts = [
   { id: 'claude-code', label: 'localProductClaude' },
   { id: 'pi-cli', label: 'localProductPi' },
@@ -1200,9 +1196,10 @@ const localObservationProducts = [
 ]
 const enabledLocalProducts = computed(() => enabledLocalObservationProducts(terminalStore.localSetup, user.currentUser?.id))
 const localAuthExpanded = computed(() => localConfigOpen.value ?? !enabledLocalProducts.value.length)
-const visibleLocalSessions = computed(() => selectedLocalProduct.value === 'all'
-  ? terminalStore.liveLocalSessions
-  : terminalStore.liveLocalSessions.filter(session => session.agentKind === selectedLocalProduct.value))
+const visibleLocalSessions = computed(() => terminalStore.liveLocalSessions.filter(session =>
+  (selectedLocalProduct.value === 'all' || session.agentKind === selectedLocalProduct.value) &&
+  (!selectedWorkspace.value || session.cwd === selectedWorkspace.value)))
+watch([selectedLocalProduct, selectedWorkspace], () => terminalStore.cancelLocalSessionOpen(), { flush: 'sync' })
 const observedLocalWorkspaces = computed(() => {
   const counts = new Map()
   for (const session of terminalStore.liveLocalSessions) {
@@ -1214,12 +1211,60 @@ const observedLocalWorkspaces = computed(() => {
 const selectedLocalDetailLeft = computed(() => selectedLocalProduct.value === 'all'
   ? t('localDiscoveryState', { state: terminalStore.localDiscovery.status })
   : selectedLocalProduct.value)
+const localObservationSummary = computed(() => {
+  if (terminalStore.localLiveSessionCount) return t('onlineCount', { n: terminalStore.localLiveSessionCount })
+  if (terminalStore.localSetup.status === 'authorization_required') return t('firstLocalAuthorizationRequired')
+  if (terminalStore.localSetup.status === 'revoked') return t('localObservationRevoked')
+  if (enabledLocalProducts.value.length) return t('noObservedSessions')
+  return t('localSetupState', { state: terminalStore.localSetup.status })
+})
 const selectedLocalDetailRight = computed(() => selectedLocalProduct.value === 'all'
   ? localObservationSummary.value
   : localProductStatus(selectedLocalProduct.value))
 function selectLocalProduct(kind) {
   selectedLocalProduct.value = selectedLocalProduct.value === kind ? 'all' : kind
 }
+function startTerminalStripDrag(event, kind) {
+  if (event.pointerType !== 'mouse' || event.button !== 0) return
+  terminalStripClick = null
+  const el = event.currentTarget
+  if (el.scrollWidth <= el.clientWidth) return
+  const capture = event.target.closest('button') || el
+  terminalStripDrag = { el, capture, kind, pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, moved: false }
+  capture.setPointerCapture(event.pointerId)
+}
+function moveTerminalStripDrag(event) {
+  const drag = terminalStripDrag
+  if (!drag || event.pointerId !== drag.pointerId) return
+  const delta = event.clientX - drag.x
+  if (!drag.moved && (Math.abs(delta) < 5 || Math.abs(delta) < Math.abs(event.clientY - drag.y))) return
+  drag.moved = true; terminalStripDragging.value = drag.kind
+  event.preventDefault()
+  drag.el.scrollLeft = drag.left - delta
+}
+function endTerminalStripDrag(event) {
+  const drag = terminalStripDrag
+  if (!drag || event.pointerId !== drag.pointerId) return
+  terminalStripClick = drag.moved ? drag.el : null
+  terminalStripDrag = null; terminalStripDragging.value = null
+  if (drag.capture.hasPointerCapture(drag.pointerId)) drag.capture.releasePointerCapture(drag.pointerId)
+}
+function cancelTerminalStripDrag() {
+  const drag = terminalStripDrag
+  if (!drag) return
+  terminalStripClick = drag.moved ? drag.el : null
+  terminalStripDrag = null; terminalStripDragging.value = null
+  if (drag.capture.hasPointerCapture(drag.pointerId)) drag.capture.releasePointerCapture(drag.pointerId)
+}
+function onTerminalStripBlur(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) cancelTerminalStripDrag()
+}
+function onTerminalStripClick(event) {
+  if (event.detail === 0 || terminalStripClick !== event.currentTarget) return
+  terminalStripClick = null
+  event.preventDefault(); event.stopPropagation()
+}
+watch([localProductStripRef, remoteTerminalStripRef], cancelTerminalStripDrag, { flush: 'sync' })
 function localProductSessionCount(kind) {
   return terminalStore.liveLocalSessions.filter(session => session.agentKind === kind).length
 }
@@ -1307,6 +1352,7 @@ watch(() => [user.currentUser?.id, user.token, user.captureSession().revision], 
   localWorkspaceBinding.value = false
   localTerminalFocus.value = false
   selectedLocalProduct.value = 'all'; localConfigOpen.value = null
+  selectedWorkspace.value = ''
 }, { flush: 'sync' })
 
 async function checkLocalObservation() {
@@ -1382,6 +1428,7 @@ function localProductName(kind) {
   return label ? t(label) : kind
 }
 
+
 const activeView = inject('activeView', ref('ai'))
 const navigationGeneration = inject('navigationGeneration', ref(0))
 const openMainTarget = inject('openMainTarget', async () => false)
@@ -1391,49 +1438,29 @@ const toggleList = inject('toggleList')
 const isMobile = inject('isMobile', ref(false))
 const newAgentSession = inject('newAgentSession')
 const creating = inject('creatingAgentSession', ref(false))
+const creation = inject('agentCreation', ref(null))
+const pendingFor = rootId => creation.value && creation.value.phase !== 'error' && !creation.value.sessionId && creation.value.parentSessionId === rootId
+function closeSessionMenu(event) {
+  const menu = event?.currentTarget?.closest?.('details')
+  if (menu) { menu.open = false; if (event.type === 'keydown') menu.querySelector('summary')?.focus() }
+}
 const newDisabled = computed(() => creating.value || agentStore.streaming || agentStore.switching)
 const modifier = /Mac|iPad|iPhone/.test(globalThis.navigator?.platform || '') ? '⌘' : 'Ctrl+'
 
-const searchQuery = ref('')
-const sectionView = ref('all')
-const treeExpanded = ref(true)
-const workspaceExpanded = ref(false)
-const workspaceView = ref('list')
-const taskFilter = ref('all')
-const terminalGuide = ref('') // '' | 'local' | 'remote'
-const selectedRunKey = ref(null) // Read-only inspection pointer inside Run tab only
+const searchQuery = ref(''), sectionView = ref('all'), workspaceView = ref('list'), taskFilter = ref('all')
+const collapsedRoots = ref(new Set()), workspaceExpanded = ref(false), terminalGuide = ref(''), selectedRunKey = ref(null)
+const localTerminalExpanded = ref(false), remoteTerminalExpanded = ref(false)
 const feedback = ref('')
-
 const filterTabs = computed(() => [
   { key: 'all', label: t('tab.all') },
   { key: 'pulse', label: t('tab.pulse') },
   { key: 'quire', label: t('tab.quire') },
   { key: 'splice', label: t('tab.splice') }
 ])
-
 let actionGeneration = 0, listAlive = true, ownedConfirmation = null
 function closeOwnedConfirmation() { if (ownedConfirmation) { ownedConfirmation = null; ElMessageBox.close?.() } }
-watch(
-  () => [navigationGeneration.value, activeView.value, agentStore.sessionId, user.currentUser?.id, user.currentUser, user.token],
-  () => {
-    ++actionGeneration
-    feedback.value = ''
-    selectedRunKey.value = null
-    closeOwnedConfirmation()
-    terminalStore.cancelLocalSessionOpen()
-  },
-  { flush: 'sync' }
-)
-onBeforeUnmount(() => {
-  listAlive = false
-  stopTerminalObserving()
-  terminalStore.cancelLocalSessionOpen()
-  closeRemoteHostDialog()
-  ++actionGeneration
-  terminalStore.clearSelectedTargetEvents()
-  closeOwnedConfirmation()
-})
-
+watch(() => [navigationGeneration.value, activeView.value, agentStore.sessionId, user.currentUser?.id, user.currentUser, user.token], () => { ++actionGeneration; cancelTerminalStripDrag(); terminalStore.cancelLocalSessionOpen(); feedback.value = ''; selectedRunKey.value = null; closeOwnedConfirmation() }, { flush: 'sync' })
+onBeforeUnmount(() => { window.removeEventListener('blur', cancelTerminalStripDrag); cancelTerminalStripDrag(); stopTerminalObserving(); terminalStore.cancelLocalSessionOpen(); listAlive = false; ++actionGeneration; terminalStore.clearSelectedTargetEvents(); closeOwnedConfirmation() })
 function actionTicket() { return { generation: actionGeneration, account: user.captureSession(), sid: agentStore.sessionId, view: activeView.value } }
 function actionCurrent(ticket) {
   const now = user.captureSession(), account = ticket.account
@@ -1448,7 +1475,6 @@ async function openAction(action) {
     if (actionCurrent(ticket) && !opened) feedback.value = t('actionUnavailable')
   } catch (error) { if (actionCurrent(ticket)) feedback.value = error?.message || globalT('common.failed') }
 }
-
 const hasSearchQuery = computed(() => Boolean(searchQuery.value.trim()))
 const loadedFiles = computed(() => workspace.sessionId === agentStore.sessionId ? workspace.attachments : [])
 const loadedTasks = computed(() => workspace.sessionId === agentStore.sessionId ? workspace.tasks : [])
@@ -1457,116 +1483,74 @@ const taskProgressPct = computed(() => loadedTasks.value.length > 0 ? Math.round
 const matchesQuery = text => !searchQuery.value.trim() || String(text || '').toLowerCase().includes(searchQuery.value.trim().toLowerCase())
 const visibleTasks = computed(() => loadedTasks.value.filter(task => (taskFilter.value === 'all' || task.status === taskFilter.value) && matchesQuery(task.title)))
 const visibleFiles = computed(() => loadedFiles.value.filter(file => matchesQuery(file.fileName)))
-const taskStateLabel = state => t('taskState.' + (['pending', 'done'].includes(state) ? state : 'unknown'))
-
+const taskStateLabel = state => t('taskState.' + (['pending','done'].includes(state) ? state : 'unknown'))
 const scopeSummaryText = computed(() => {
   const targets = workspace.scopeSelection?.targets
-  if (!Array.isArray(targets) || !targets.length) return t('scopePrivateOnly')
-  return t('scopeTargetsCount', { n: targets.length })
+  return Array.isArray(targets) && targets.length ? t('scopeTargetsCount', { n: targets.length }) : t('scopePrivateOnly')
 })
-
-function cycleTaskFilter() {
-  const states = ['all', 'pending', 'done']
-  taskFilter.value = states[(states.indexOf(taskFilter.value) + 1) % states.length]
-}
-
+function cycleTaskFilter() { const states = ['all','pending','done']; taskFilter.value = states[(states.indexOf(taskFilter.value) + 1) % states.length] }
 function ensureWorkspaceLoaded() {
-  if (agentStore.sessionId && workspace.sessionId !== agentStore.sessionId) {
-    workspace.load(agentStore.sessionId).catch(() => {})
-  }
+  if (agentStore.sessionId && workspace.sessionId !== agentStore.sessionId) workspace.load(agentStore.sessionId).catch(() => {})
 }
-
-// Separate entering Workspace tab (default-open) from subsequent user expand/collapse toggles
-// so switch, details panel, and ARIA always reflect one truthful state.
 watch(sectionView, next => {
-  if (next === 'splice') {
-    workspaceExpanded.value = true
-    ensureWorkspaceLoaded()
-  }
+  if (next === 'splice') { workspaceExpanded.value = true; ensureWorkspaceLoaded() }
 })
-
 watch(hasSearchQuery, active => {
-  if (active) {
-    workspaceExpanded.value = true
-    ensureWorkspaceLoaded()
-  }
+  if (active) { workspaceExpanded.value = true; ensureWorkspaceLoaded() }
 })
-
-async function toggleWorkspaceSection() {
+function toggleWorkspaceSection() {
   workspaceExpanded.value = !workspaceExpanded.value
   if (workspaceExpanded.value) ensureWorkspaceLoaded()
 }
-
-async function onToggleLocalTerminals() {
-  if (terminalStore.localSetupBusy) return false
-  terminalGuide.value = 'local'
-  if (!enabledLocalProducts.value.length) localConfigOpen.value = true
-  const ticket = actionTicket()
-  await terminalStore.refreshLocalSetup()
-  if (!actionCurrent(ticket)) return false
-  if (enabledLocalProducts.value.length) return confirmRevokeLocalObservation([...enabledLocalProducts.value])
-  return enableLocalObservation()
-}
-
-async function onToggleRemoteTerminals() {
-  terminalGuide.value = terminalGuide.value === 'remote' ? '' : 'remote'
-  await terminalStore.refresh()
-}
-
+function toggleLocalTerminalSection() { localTerminalExpanded.value = !localTerminalExpanded.value }
+function toggleRemoteTerminalSection() { remoteTerminalExpanded.value = !remoteTerminalExpanded.value }
 async function onSelectTerminalTarget(target, group) {
+  if (!listAlive || activeView.value !== 'ai' || !user.isLoggedIn || terminalStore.locationOfTarget(target) !== group) return false
+  const ticket = actionTicket()
   terminalGuide.value = group
-  terminalStore.selectTarget(target)
-  await terminalStore.loadTargetEvents(target)
+  if (terminalStore.selectTarget(target) !== target.targetId) { feedback.value = t('actionUnavailable'); return false }
+  try {
+    const loaded = await terminalStore.loadTargetEvents(target)
+    if (!actionCurrent(ticket)) return false
+    if (terminalStore.selectedTargetId !== target.targetId) {
+      if (terminalStore.error) feedback.value = terminalStore.error === 'TERMINAL_TARGET_BINDING_REQUIRED'
+        ? t(terminalStore.error) : terminalStore.error
+      return false
+    }
+    feedback.value = terminalStore.eventsError || terminalStore.error || (loaded ? '' : t('actionUnavailable'))
+    return loaded && !terminalStore.eventsError
+  } catch (error) {
+    if (actionCurrent(ticket)) feedback.value = error?.message || t('terminalUnavailable')
+    return false
+  }
 }
-
 async function onCheckMonitor() {
   if (sectionView.value !== 'all' && sectionView.value !== 'splice') sectionView.value = 'splice'
   terminalGuide.value = 'local'
-  if (!enabledLocalProducts.value.length) localConfigOpen.value = true
-  await checkLocalObservation()
+  localTerminalExpanded.value = true
+  await terminalStore.refresh()
 }
-
-async function onOpenTerminalDock(kind = '') {
+async function onOpenTerminalDock() {
   sectionView.value = 'splice'
-  terminalGuide.value = 'local'
-  if (kind) selectedLocalProduct.value = kind
-  else if (!enabledLocalProducts.value.length) localConfigOpen.value = true
-  await checkLocalObservation()
+  terminalGuide.value = terminalStore.remoteTargets.length && !terminalStore.localTargets.length ? 'remote' : 'local'
+  if (terminalGuide.value === 'local') localTerminalExpanded.value = true
+  if (terminalGuide.value === 'remote') remoteTerminalExpanded.value = true
+  await terminalStore.refresh()
 }
-
-const selectedRemoteTarget = computed(() => {
-  const matched = terminalStore.remoteTargets.find(item => item.targetId === terminalStore.selectedTargetId)
-  return matched || terminalStore.remoteTargets[0] || null
-})
-
-const localObservationSummary = computed(() => {
-  if (terminalStore.localLiveSessionCount) return t('onlineCount', { n: terminalStore.localLiveSessionCount })
-  if (terminalStore.localSetup.status === 'authorization_required') return t('firstLocalAuthorizationRequired')
-  if (terminalStore.localSetup.status === 'revoked') return t('localObservationRevoked')
-  if (enabledLocalProducts.value.length) return t('noObservedSessions')
-  return t('localSetupState', { state: terminalStore.localSetup.status })
-})
-function targetDisplayName(target) {
-  return target?.name || target?.externalSessionId || target?.kind || target?.targetId || t('unwiredShort')
-}
-
-function targetMetaLine(target) {
-  return [target?.hostName || target?.hostId, target?.kind, target?.location].filter(Boolean).join(' · ')
-}
-
+const selectedLocalTarget = computed(() => terminalStore.localTargets.find(item => item.targetId === terminalStore.selectedTargetId) || terminalStore.localTargets[0] || null)
+const selectedRemoteTarget = computed(() => terminalStore.remoteTargets.find(item => item.targetId === terminalStore.selectedTargetId) || terminalStore.remoteTargets[0] || null)
+function targetDisplayName(target) { return target?.name || target?.externalSessionId || target?.kind || target?.targetId || t('unwiredShort') }
+function targetMetaLine(target) { return [target?.hostName || target?.hostId, target?.kind, target?.location].filter(Boolean).join(' · ') }
 function targetStateLabel(target) {
   if (!target) return t('unwiredShort')
   if (target.taskState === 'unsupported' || target.unsupportedReason) return t('claudeUnsupported')
   return [target.connectionState, target.taskState].filter(Boolean).join(' · ')
 }
-
 function terminalDotClass(target) {
   if (!target) return ''
   if (target.taskState === 'unsupported' || target.unsupportedReason) return 'is-warn'
-  if (target.connectionState === 'connected') return 'is-online'
-  return ''
+  return target.connectionState === 'connected' ? 'is-online' : ''
 }
-
 function resolveTargetGuide(selectedTarget, targets, serviceState, labels) {
   if (serviceState === 'disabled') return labels.disabled
   if (serviceState === 'unauthorized') return labels.unauthorized
@@ -1577,9 +1561,19 @@ function resolveTargetGuide(selectedTarget, targets, serviceState, labels) {
   }
   return targets.length ? labels.ready : labels.empty
 }
-
-const localGuideText = computed(() => `${t('localNativeConsentReminder')} ${t('localResumeBoundary')}`)
-
+const nativeLocalGuideText = computed(() => t('localNativeConsentReminder') + ' ' + t('localResumeBoundary'))
+const localTerminalStatusText = computed(() => {
+  const connected = terminalStore.localTargets.filter(item => item.connectionState === 'connected' && item.taskState !== 'unsupported' && !item.unsupportedReason).length
+  if (connected > 0) return t('connectedTargetsCount', { n: connected })
+  if (terminalStore.localTargets.some(item => item.taskState === 'unsupported' || item.unsupportedReason)) return t('claudeUnsupported')
+  if (terminalStore.serviceState === 'disabled') return t('terminalServiceDisabled')
+  if (terminalStore.serviceState === 'unauthorized') return t('terminalUnauthorized')
+  if (terminalStore.serviceState === 'unavailable') return t('terminalUnavailable')
+  return t('localObserverNotConnected')
+})
+const localGuideText = computed(() => resolveTargetGuide(selectedLocalTarget.value, terminalStore.localTargets, terminalStore.serviceState, {
+  disabled: t('localGuideDisabled'), unauthorized: t('localGuideUnauthorized'), unsupported: t('localGuideUnsupported'), ready: t('localGuideReady'), empty: t('localGuideEmpty')
+}))
 const remoteStatusText = computed(() => {
   const connected = terminalStore.remoteTargets.filter(item => item.connectionState === 'connected' && item.taskState !== 'unsupported' && !item.unsupportedReason).length
   if (connected > 0) return t('connectedTargetsCount', { n: connected })
@@ -1589,41 +1583,37 @@ const remoteStatusText = computed(() => {
   if (terminalStore.serviceState === 'unavailable') return t('terminalUnavailable')
   return t('remoteDisconnected')
 })
-
-const remoteGuideText = computed(() => resolveTargetGuide(
-  selectedRemoteTarget.value,
-  terminalStore.remoteTargets,
-  terminalStore.serviceState,
-  {
-    disabled: t('remoteGuideDisabled'),
-    unauthorized: t('remoteGuideUnauthorized'),
-    unsupported: t('remoteGuideUnsupported'),
-    ready: t('remoteGuideReady'),
-    empty: t('remoteGuideEmpty')
-  }
+const remoteGuideText = computed(() => resolveTargetGuide(selectedRemoteTarget.value, terminalStore.remoteTargets, terminalStore.serviceState, {
+  disabled: t('remoteGuideDisabled'), unauthorized: t('remoteGuideUnauthorized'), unsupported: t('remoteGuideUnsupported'), ready: t('remoteGuideReady'), empty: t('remoteGuideEmpty')
+}))
+const remoteHasExtendedDiagnostic = computed(() => Boolean(
+  remoteGuideText.value.length > 64 ||
+  selectedRemoteTarget.value?.unsupportedReason ||
+  terminalStore.eventsError ||
+  terminalStore.error
 ))
-
-const monitorButtonText = computed(() => terminalStore.localSetupBusy || terminalStore.localDiscovery.status === 'loading'
-  ? t('checking') : t('checkLocalObservation'))
-
-const terminalDockTitle = computed(() => `${t('terminalDock')} (${t('onlineCount', { n: terminalStore.localLiveSessionCount })})`)
-
+const monitorButtonText = computed(() => terminalStore.loading ? t('checking') : terminalStore.localMonitorActive ? t('monitorActive') : t('enableMonitor'))
+const terminalDockTitle = computed(() => `${t('terminalDock')} (${t('onlineCount', { n: terminalStore.onlineCount })})`)
 const enabledMcpCount = computed(() => String(workspace.mcp.owner) === String(user.currentUser?.id) ? workspace.mcp.servers.filter(server => server.enabled).length : 0)
 const artifactCount = computed(() => agentStore.messages.reduce((n, msg) => n + (msg.artifacts?.length || 0), 0))
-
 const searchInput = ref(null)
 const focusSearch = () => searchInput.value?.focus()
 const focusSignal = inject('agentHistoryFocusSignal', ref(0))
+// Only an explicit request moves the caret. Mounting the pane (e.g. after switching
+// sections) must leave focus wherever the user had it.
 watch(focusSignal, focusSearch, { flush: 'post' })
-
 onMounted(() => {
+  window.addEventListener('blur', cancelTerminalStripDrag)
+  // A focus request that arrived before this pane existed is served by the watcher
+  // above once the signal changes; taking focus here would also fire on an ordinary
+  // visit, pulling the caret out of whatever the user was in.
   const ticket = actionTicket()
   agentStore.loadSessions().catch(err => { if (actionCurrent(ticket)) ElMessage.error(err.message || globalT('common.failed')) })
+  if (!providersStore.loading && (!providersStore.loaded || providersStore.lastError)) void providersStore.fetchAll()
 })
 
 function titleOf(s) { return s?.title || globalT('agent.history.untitled') }
 function previewOf(s) {
-  if (!s?.sessionId) return ''
   const transcript = s.sessionId === agentStore.sessionId ? agentStore.messages : agentStore.messagesBySessionId[s.sessionId]
   const last = transcript?.findLast(m => typeof m.content === 'string' && m.content.trim())
   return last?.content.trim().replace(/\s+/g, ' ').slice(0, 160) || ''
@@ -1633,6 +1623,8 @@ function createdLabel(s) {
     ? globalT('agent.history.createdAt', { time: settings.format(s.createdAt, 'YYYY-MM-DD HH:mm') }) : ''
 }
 function childSessionPreviewText(s) {
+  if (s.deletePending) return t('deletePending')
+  if (s.scopeUnavailable) return t('scopeUnavailable')
   return previewOf(s) || createdLabel(s)
 }
 function childSessionTooltip(s) {
@@ -1642,6 +1634,7 @@ function childSessionTooltip(s) {
 function formatTime(time) {
   if (!time || !dayjs(time).isValid()) return ''
   const d = dayjs(time)
+  // Settings → 时间显示格式 applies to every timestamp, this list included.
   return settings.format(time, d.isSame(dayjs(), 'day') ? 'HH:mm' : d.isSame(dayjs(), 'year') ? 'MM-DD' : 'YYYY-MM-DD')
 }
 function formatRunClock(time) {
@@ -1649,55 +1642,66 @@ function formatRunClock(time) {
   return settings.format(time, 'HH:mm')
 }
 
-function sessionMatchesSearch(s, query) {
-  if (!query) return true
-  const transcript = s.sessionId === agentStore.sessionId ? agentStore.messages : agentStore.messagesBySessionId[s.sessionId]
-  return titleOf(s).toLowerCase().includes(query) || previewOf(s).toLowerCase().includes(query) ||
-    (isWorkbench.value && transcript?.some(msg => typeof msg.content === 'string' && msg.content.toLowerCase().includes(query)))
-}
-
+// Sorting depends only on metadata, not selection, text deltas or the filter.
 const orderedSessions = computed(() => [...agentStore.sessions].sort((a, b) =>
   (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)))
-
 const matchedSessions = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
-  return query ? orderedSessions.value.filter(s => sessionMatchesSearch(s, query)) : orderedSessions.value
+  return query ? orderedSessions.value.filter(s => {
+    const transcript = s.sessionId === agentStore.sessionId ? agentStore.messages : agentStore.messagesBySessionId[s.sessionId]
+    return titleOf(s).toLowerCase().includes(query) || previewOf(s).toLowerCase().includes(query) ||
+      (isWorkbench.value && transcript?.some(msg => typeof msg.content === 'string' && msg.content.toLowerCase().includes(query)))
+  }) : orderedSessions.value
 })
-
-const activeSessionMatchesQuery = computed(() => {
-  if (!agentStore.activeSession) return false
-  return sessionMatchesSearch(agentStore.activeSession, searchQuery.value.trim().toLowerCase())
+const sessionIndex = computed(() => new Map(agentStore.sessions.map(s => [s.sessionId, s])))
+function hierarchyOf(session) {
+  if (!session) return null
+  const seen = new Set(); let node = session, depth = 0
+  while (node.parentSessionId != null) {
+    if (seen.has(node.sessionId) || ++depth > 8) return null
+    seen.add(node.sessionId); node = sessionIndex.value.get(node.parentSessionId)
+    if (!node) return null
+  }
+  return { root: node, depth }
+}
+const childrenByRoot = computed(() => {
+  const groups = new Map()
+  for (const session of orderedSessions.value) {
+    const hierarchy = hierarchyOf(session)
+    if (!hierarchy || !hierarchy.depth) continue
+    const id = hierarchy.root.sessionId
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id).push({ session, depth: hierarchy.depth })
+  }
+  return groups
 })
-
-// Root obeys search query: when searching, only show root if the active session itself matches.
-// When idle (no query), show root for active session or the explicit empty-session creation cue.
-const showRootRow = computed(() => {
-  if (!hasSearchQuery.value) return Boolean(agentStore.activeSession || !orderedSessions.value.length)
-  return activeSessionMatchesQuery.value
+const childrenOf = id => childrenByRoot.value.get(id) || []
+const rootSessions = computed(() => {
+  const matches = new Set(matchedSessions.value.map(s => s.sessionId))
+  return orderedSessions.value.filter(s => s.parentSessionId == null && (matches.has(s.sessionId) || childrenOf(s.sessionId).some(child => matches.has(child.session.sessionId))))
 })
-
-// Children always exclude activeSessionId so active session never appears twice during search.
-const listSessions = computed(() => {
-  const activeId = agentStore.activeSession ? agentStore.sessionId : null
-  return activeId ? matchedSessions.value.filter(s => s.sessionId !== activeId) : matchedSessions.value
+const currentRootId = computed(() => hierarchyOf(agentStore.activeSession)?.root.sessionId || null)
+const orphanSessions = computed(() => agentStore.sessions.filter(s => !hierarchyOf(s)))
+const deleting = sid => agentStore.isDeletingSession?.(sid) || false
+function isRootExpanded(rootId) { return hasSearchQuery.value ? true : !collapsedRoots.value.has(rootId) }
+function toggleRootExpanded(rootId) {
+  const next = new Set(collapsedRoots.value)
+  if (next.has(rootId)) next.delete(rootId)
+  else next.add(rootId)
+  collapsedRoots.value = next
+}
+function onNewRoot() { if (!newDisabled.value) return newAgentSession?.() }
+function onNewChild(root) {
+  if (!newDisabled.value && !deleting(root.sessionId) && root.parentSessionId == null) return newAgentSession?.({ parentSessionId: root.sessionId })
+}
+const activePreview = computed(() => previewOf({ sessionId: agentStore.sessionId }))
+const activeMessage = computed(() => {
+  const messages = agentStore.messages
+  return (agentStore.streaming && messages.findLast(m => m.role === 'assistant' && m.status === 'streaming')) || messages.findLast(m => m.role === 'assistant')
 })
-
-// When searching, auto-reveal matched children even if the user had collapsed the tree.
-const effectiveTreeExpanded = computed(() => hasSearchQuery.value ? true : treeExpanded.value)
-
-const showSessionEmptyState = computed(() => {
-  if (agentStore.sessionsLoading) return true
-  if (hasSearchQuery.value) return matchedSessions.value.length === 0
-  return !agentStore.activeSession && listSessions.value.length === 0
-})
-
-const activePreview = computed(() => agentStore.activeSession ? previewOf(agentStore.activeSession) : '')
-
-// Real telemetry scoped strictly to current owner + current sessionId.
 const activeHeatmapCapacity = computed(() =>
   sectionView.value === 'pulse' ? HEATMAP_CAPACITY_RUN : HEATMAP_CAPACITY_FUSED
 )
-
 const telemetry = computed(() => collectWorkbenchTelemetry({
   activeMessages: agentStore.messages,
   activeSessionId: agentStore.sessionId,
@@ -1707,22 +1711,35 @@ const telemetry = computed(() => collectWorkbenchTelemetry({
   heatmapCapacity: activeHeatmapCapacity.value,
   processSamples: null
 }))
-
 const selectedRun = computed(() => telemetry.value.selectedRun)
+const fallbackRunView = computed(() => {
+  if (selectedRun.value || telemetry.value.isInspectingHistory) return null
+  const m = activeMessage.value
+  if (!m?.runId) return null
+  return buildRunView(m.trace || [], {
+    live: agentStore.streaming && m.status === 'streaming',
+    status: m.finishReason || m.status,
+    usage: m.usage,
+    sources: m.sources
+  })
+})
 const selectedRunSteps = computed(() => selectedRun.value?.steps || [])
-const activeRunStatus = computed(() => selectedRun.value?.status || (agentStore.streaming ? 'running' : 'idle'))
-
+const activeRunStatus = computed(() => selectedRun.value?.status || fallbackRunView.value?.summary?.status || (agentStore.streaming ? 'running' : 'idle'))
 function statusToneOf(status) {
   if (status === 'done' || status === 'running') return 'is-ok'
   if (['error', 'interrupted', 'cancelled', 'limited', 'partial', 'stop_requested'].includes(status)) return 'is-warn'
   return 'is-idle'
 }
-
 const runStatusTone = computed(() => statusToneOf(activeRunStatus.value))
-const modelLabel = computed(() => selectedRun.value?.model || '')
+const selectedProvider = computed(() => providersStore.getById(agentStore.activeProviderId) || providersStore.defaultProvider)
+const modelLabel = computed(() => selectedRun.value?.model || fallbackRunView.value?.meta?.model || '')
 const latency = computed(() => selectedRun.value?.latestModelMs ?? null)
-const canonicalUsage = computed(() => selectedRun.value?.usage || null)
-
+const canonicalUsage = computed(() => {
+  if (selectedRun.value?.usage) return selectedRun.value.usage
+  const u = fallbackRunView.value ? activeMessage.value?.usage : null
+  if (u?.usageReported === true && Number.isFinite(u.inputTokens)) return { inputTokens: Math.round(u.inputTokens), partial: false }
+  return null
+})
 const usageDisplayText = computed(() => {
   const usage = canonicalUsage.value
   if (!usage) return t('notReported')
@@ -1734,7 +1751,6 @@ const usageDisplayText = computed(() => {
   }
   return `${usage.inputTokens.toLocaleString()} tokens${usage.partial ? t('partialSuffix') : ''}`
 })
-
 function formatCompactTokens(usage) {
   if (!usage) return t('unwiredShort')
   const count = usage.inputTokens ?? usage.totalTokens
@@ -1742,18 +1758,18 @@ function formatCompactTokens(usage) {
   const compact = count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count)
   return usage.partial ? `${compact}*` : compact
 }
-
-const kbSources = computed(() => selectedRun.value?.kbSources || [])
+const kbSources = computed(() => selectedRun.value?.kbSources || fallbackRunView.value?.sources?.filter(s => s.kind === 'knowledge') || [])
 // Strictly resolve historical/selected run KB from actual run metadata (linkedKbId / kbSources);
 // never borrow the workspace's current knowledgeStore.activeKb as fake historical usage.
 const selectedRunKbLabel = computed(() => {
-  const used = selectedRun.value?.linkedKbId
+  const used = selectedRun.value?.linkedKbId || (fallbackRunView.value ? activeMessage.value?.linkedKbId : null)
   if (used) return knowledgeStore.kbs.find(kb => kb.kbId === used)?.name || used
   const sourceKb = kbSources.value.find(source => source.kbName || source.kbId)
   if (!sourceKb) return ''
   return sourceKb.kbName || knowledgeStore.kbs.find(kb => kb.kbId === sourceKb.kbId)?.name || sourceKb.kbId || ''
 })
 const workspaceKbLabel = computed(() => knowledgeStore.activeKb?.name || knowledgeStore.activeKbId || '')
+const workspaceKbSelectionText = computed(() => workspaceKbLabel.value ? t('currentKnowledgeSelection', { name: workspaceKbLabel.value }) : '')
 const telemetrySub = computed(() => {
   const completed = selectedRun.value?.lastCompletedModel
   if (latency.value == null && completed) {
@@ -1762,17 +1778,14 @@ const telemetrySub = computed(() => {
   if (kbSources.value.length) return t('kbSources', kbSources.value.length)
   return selectedRunKbLabel.value || globalT('agent.knowledge.selectorNone')
 })
-
 function selectHistoryRun(key) {
   // Strictly read-only inspection: never mutates sessionId, composer state, or triggers send/retry/resume.
   selectedRunKey.value = telemetry.value.liveRun?.key === key ? null : key
 }
-
 function stepDotClass(step) {
   if (step.reused) return 'is-reused'
   return statusToneOf(step.state)
 }
-
 function stepDisplayTitle(step) {
   const phaseKey = `phase.${step.kind}`
   const localizedPhase = t(phaseKey) !== phaseKey ? t(phaseKey) : step.kind
@@ -1780,7 +1793,6 @@ function stepDisplayTitle(step) {
   if (step.kind === 'model' && step.model) return `${localizedPhase} · ${step.model}`
   return step.title && step.title !== step.kind ? step.title : localizedPhase
 }
-
 function stepMetaText(step) {
   const parts = []
   if (step.agentId) parts.push(step.agentId)
@@ -1793,7 +1805,11 @@ function stepMetaText(step) {
 let selectionRequest = 0
 async function onSelect(sid) {
   if (!listAlive || activeView.value !== 'ai' || !user.isLoggedIn || creating.value || agentStore.switching || !sid) return
+  externalTerminal.select(null)
+  externalTerminal.clearSelectedTargetEvents()
   const request = ++selectionRequest, account = user.captureSession(), previous = agentStore.sessionId
+  // The owned list is an explicit target even when the sid is unchanged. Main commits
+  // the AI route first, then mounts the sole new canvas and preserves cache-first history.
   const pending = openMainTarget({ kind: 'agent', sessionId: sid })
   const generation = navigationGeneration.value
   try {
@@ -1832,27 +1848,49 @@ async function onRename(s) {
 }
 
 async function onDelete(s) {
-  const ticket = actionTicket(), confirmation = {}
-  if (!actionCurrent(ticket) || activeView.value !== 'ai' || ownedConfirmation) return
+  const ticket = actionTicket(), confirmation = {}, account = user.captureSession()
+  const feedbackCurrent = () => listAlive && activeView.value === 'ai' && sameAccountSession(account, user.captureSession())
+  if (!actionCurrent(ticket) || activeView.value !== 'ai' || ownedConfirmation || deleting(s.sessionId)) return
+  if (agentStore.sessions.some(child => child.parentSessionId === s.sessionId)) { ElMessage.warning(globalT('agent.history.deleteChildrenFirst')); return }
   ownedConfirmation = confirmation
   try {
     await ElMessageBox.confirm(globalT('agent.history.deleteConfirm', { name: titleOf(s) }), globalT('common.delete'), {
-      confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning', customClass: isWorkbench.value ? 'wb-overlay wb-session-confirm' : ''
+      confirmButtonText: globalT('common.confirm'), cancelButtonText: globalT('common.cancel'), type: 'warning',
+      customClass: 'wb-overlay wb-session-confirm', modalClass: 'wb-session-confirm-backdrop'
     })
   } catch { return }
   finally { if (ownedConfirmation === confirmation) ownedConfirmation = null }
-  if (!actionCurrent(ticket)) return
+  if (!actionCurrent(ticket) || deleting(s.sessionId)) return
   try {
-    await agentStore.deleteSession(s.sessionId)
-    if (actionCurrent(ticket)) ElMessage.success(globalT('agent.history.deleted'))
-  } catch (err) { if (actionCurrent(ticket)) ElMessage.error(err.message || globalT('common.failed')) }
+    const deleted = await agentStore.deleteSession(s.sessionId)
+    // Deleting this sid intentionally invalidates the display ticket, not this operation's feedback.
+    if (deleted && feedbackCurrent()) ElMessage.success(globalT('agent.history.deleted'))
+  } catch (err) {
+    if (!feedbackCurrent()) return
+    const code = err?.response?.data?.code || err?.code
+    const message = err?.response?.data?.message || err?.message || globalT('common.failed')
+    ElMessage.error(/non-leaf/i.test(message) ? globalT('agent.history.deleteChildrenFirst')
+      : code === 'AGENT_STREAM_40901' ? globalT('agent.history.stopBeforeDelete') : message)
+  }
 }
 </script>
 
 <style scoped>
-.agent-history :is(button, input):focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+:global(.wb-session-confirm-backdrop) { z-index: 12019 !important; }
+:global(.wb-session-confirm) { z-index: 12020 !important; }
+.wb-root-group + .wb-root-group { margin-top: 8px; }
+.wb-creation-row { display:flex; align-items:center; gap:8px; min-height:44px; padding:8px; color:var(--wb-text-muted); font-size:11px; }
+.icon-button { @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high; }
+.icon-button > span { font-size: 16px; }
+.section-label { @apply mb-1 px-2 font-code text-[11px] uppercase tracking-wider text-on-surface-variant; }
+.stamp { @apply shrink-0 font-code text-[10px] text-on-surface-variant; }
+.agent-history :is(button, input):focus-visible { outline: none; box-shadow: none; background: var(--wb-surface-hover); }
 .agent-history button:disabled { cursor: default; opacity: .55; }
 .agent-history input[type='search']::-webkit-search-cancel-button { display: none; }
+.session-scroll { scrollbar-width: thin; }
+@media (max-width: 768px), (pointer: coarse), (any-pointer: coarse) { .icon-button { min-width: 44px; min-height: 44px; } }
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse), (any-pointer: coarse) { .agent-history input { font-size: 16px; } .agent-history button { min-height: 44px; } }
+
 
 /* Card 1: Workspace collapsible summary chevron & bounded CLI session cards */
 .wb-splice-summary-btn { display: inline-flex; align-items: center; gap: 4px; }
@@ -1922,13 +1960,35 @@ async function onDelete(s) {
   border-radius: 12px;
   background: var(--nx-surface-card);
 }
+.wb-local-product-strip-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
 .wb-local-product-strip {
+  flex: 1 1 0%;
+  width: 0;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
   scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
 }
+.wb-local-product-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.wb-local-product-strip, .wb-remote-pills { cursor: grab; user-select: none; }
+.wb-local-product-strip .wb-local-product-pill, .wb-remote-pills .wb-term-pill { cursor: grab; }
+.wb-local-product-strip.is-dragging, .wb-remote-pills.is-dragging { scroll-behavior: auto; cursor: grabbing; }
+.wb-local-product-strip.is-dragging button, .wb-remote-pills.is-dragging button { cursor: grabbing; }
 .wb-local-product-pill {
   flex: 0 0 auto;
   display: inline-flex;
@@ -1942,6 +2002,7 @@ async function onDelete(s) {
   font-size: 11.5px;
   line-height: 16px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -2320,14 +2381,134 @@ async function onDelete(s) {
 .wb-context-icon { width: 14px; height: 14px; flex-shrink: 0; color: var(--nx-text-muted); }
 .wb-context-state.is-live { color: var(--nx-text-strong); font-weight: 500; font-variant-numeric: tabular-nums; }
 
+/* Card 3: Remote Terminal — Bounded Header, Long-Text Wrapping, and Pairing Dialog */
+[data-terminal-group='remote'] .wb-splice-row { flex-wrap: wrap; gap: 6px; }
+[data-terminal-group='remote'] .wb-splice-title-wrap { flex: 1 1 auto; min-width: 0; }
+.wb-remote-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.wb-remote-pair-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 6px;
+  background: var(--wb-inset-bg);
+  color: var(--nx-text-secondary);
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.wb-remote-pair-btn:hover {
+  color: var(--nx-text-strong);
+  border-color: var(--nx-border-hover);
+  background: var(--nx-surface-hover);
+}
+.wb-remote-pills {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
+}
+.wb-remote-pills::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.wb-remote-stat { flex: 1 1 auto; min-width: 0; text-align: right; }
+.wb-remote-guide { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.wb-remote-guide-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.wb-remote-guide .wb-terminal-detail { min-width: 0; }
+.wb-remote-guide .wb-terminal-detail-head { flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.wb-remote-guide .wb-terminal-detail-cmd { flex: 1 1 auto; min-width: 0; }
+.wb-remote-state-badge {
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--nx-border-subtle);
+  background: var(--nx-surface-card);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--nx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-remote-diag-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--nx-text-secondary);
+}
+.wb-remote-guide .wb-terminal-events {
+  max-height: 120px;
+  overflow-y: auto;
+  min-width: 0;
+  padding-top: 2px;
+}
+.wb-remote-guide .wb-terminal-ev-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.wb-remote-host-dialog { display: grid; gap: 10px; font-size: 12px; color: var(--nx-text-primary); }
+.wb-remote-host-dialog p { margin: 0; line-height: 1.5; color: var(--nx-text-secondary); overflow-wrap: anywhere; }
+.wb-remote-host-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.wb-remote-host-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--nx-border-subtle);
+  border-radius: 8px;
+  background: var(--wb-inset-bg);
+  min-width: 0;
+}
+.wb-remote-host-list li span { min-width: 0; overflow-wrap: anywhere; }
+.wb-remote-host-dialog form { display: grid; gap: 8px; }
+.wb-remote-host-dialog form label { display: grid; gap: 4px; color: var(--nx-text-secondary); }
+.wb-remote-host-dialog form label.wb-remote-host-check { display: flex; align-items: flex-start; gap: 6px; }
+.wb-remote-host-dialog input:not([type='checkbox']),
+.wb-remote-host-dialog select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--nx-border);
+  border-radius: 6px;
+  background: var(--nx-surface-card);
+  color: var(--nx-text-primary);
+}
+.wb-remote-host-dialog button {
+  justify-self: start;
+  padding: 5px 10px;
+  border: 1px solid var(--nx-border);
+  border-radius: 6px;
+  background: var(--nx-surface-card);
+  color: var(--nx-text-primary);
+  cursor: pointer;
+}
+
 /* Bottom Local Monitor Strip — Monochrome Border & Ellipsis Guard */
 .wb-monitor-strip { border: 1px solid var(--nx-border-subtle); }
 .wb-monitor-label { flex: 1 1 auto; min-width: 0; }
 .wb-monitor-label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-monitor-btn { border: 1px solid var(--nx-border-subtle); }
 
-@media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
-  .agent-history input { font-size: 16px; }
-  .agent-history button { min-height: 44px; }
-}
+
 </style>

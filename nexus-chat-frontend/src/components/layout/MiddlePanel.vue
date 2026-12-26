@@ -1,9 +1,10 @@
 <template>
   <div class="middle-panel" :class="{ 'module-middle': !isAiAssistant }">
-    <!-- AI Assistant view (Mode A) -->
-    <template v-if="isAiAssistant">
-      <AgentChatView v-show="!isTerminalDetail" ref="agentChatRef" />
+    <div class="middle-panel-content" :inert="creationVisible" :aria-hidden="creationVisible || undefined">
+    <!-- External targets have their own entry; the internal session keeps its mounted state. -->
+    <template v-if="isAiAssistant || isTerminalDetail">
       <ExternalTerminalDetail v-if="isTerminalDetail" />
+      <AgentChatView v-if="isAiAssistant" :key="navigationGeneration" v-show="!isTerminalDetail" ref="agentChatRef" />
     </template>
 
     <!-- Prism c2 / c3: directory detail cards for the selected contact / group -->
@@ -224,62 +225,54 @@
       </div>
     </div>
 
+    <!-- Target/session transition loading stage (prevents HomeWelcome flash before target is ready). -->
+    <div v-else-if="isContentLoading" class="middle-loading-stage" role="status" aria-busy="true">
+      <ParticleSphereLoader
+        size="md"
+        :visible="isContentLoading"
+        :active="isContentLoading && !creationVisible"
+        :aria-label="$t('common.loading')"
+      />
+    </div>
+
     <!-- Unified welcome empty state for unselected chats, directory views, and AI transient empty state. -->
     <div v-else class="welcome-empty-stage">
       <HomeWelcome
         :model-value="props.welcomeDraft"
         :busy="props.welcomeBusy"
         :error="props.welcomeError"
+        :files="props.welcomeFiles"
         :channels="props.welcomeChannels"
         :active-provider-id="props.welcomeActiveProviderId"
         :model-label="props.welcomeModelLabel"
         :model-configuration="props.welcomeModelConfiguration"
         :effort-label="props.welcomeEffortLabel"
         :effort-short="props.welcomeEffortShort"
+        :options="props.welcomeOptions"
         @update:model-value="emit('update:welcomeDraft', $event)"
-        @submit="emit('submitAiPrompt', $event)"
+        @submit="(text, payload) => emit('submitAiPrompt', text, payload)"
         @open-ai="emit('openAi')"
+        @add-attachment="emit('welcomeAddAttachment', $event)"
+        @remove-attachment="(file, index) => emit('welcomeRemoveAttachment', file, index)"
         @select-provider="emit('welcomeSelectProvider', $event)"
         @manage-providers="emit('welcomeManageProviders')"
+        @update-options="emit('welcomeUpdateOptions', $event)"
       />
-      <div v-if="showDirectoryActions" class="welcome-context-actions">
-        <button
-          v-if="activeView === 'contacts'"
-          class="standby-btn primary"
-          type="button"
-          @click="openAddContact"
-        >
-          <span class="material-symbols-outlined">person_add</span>
-          <span class="standby-btn-label">{{ $t('contact.addContact') }}</span>
-        </button>
-        <button
-          v-if="activeView === 'groups'"
-          class="standby-btn primary"
-          type="button"
-          @click="openNewGroup"
-        >
-          <span class="material-symbols-outlined">group_add</span>
-          <span class="standby-btn-label">{{ $t('chat.newGroup') }}</span>
-        </button>
-        <button
-          v-if="activeView === 'contacts'"
-          class="standby-btn"
-          type="button"
-          @click="openNewGroup"
-        >
-          <span class="material-symbols-outlined">group_add</span>
-          <span class="standby-btn-label">{{ $t('chat.newGroup') }}</span>
-        </button>
-        <button
-          v-if="activeView === 'groups'"
-          class="standby-btn"
-          type="button"
-          @click="openNewChat"
-        >
-          <span class="material-symbols-outlined">add</span>
-          <span class="standby-btn-label">{{ $t('chat.startPrivateChat') }}</span>
-        </button>
-      </div>
+    </div>
+    </div>
+    <!-- Stable sibling, never part of the target/welcome conditional chain. -->
+    <div v-if="creationVisible" class="agent-creation-overlay" data-agent-creation-overlay :data-phase="agentCreation.phase" :aria-busy="agentCreation.phase !== 'error'">
+      <template v-if="agentCreation.phase !== 'error'">
+        <ParticleSphereLoader size="md" :aria-label="creationText('creating')" />
+        <p role="status">{{ creationText('creating') }}</p>
+      </template>
+      <template v-else>
+        <p role="alert">{{ agentCreation.error }}</p>
+        <div class="agent-creation-actions">
+          <button type="button" @click="retryAgentCreation">{{ $t('common.retry') }}</button>
+          <button type="button" @click="dismissAgentCreation">{{ $t('common.cancel') }}</button>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -324,15 +317,21 @@ import { useI18n } from 'vue-i18n'
 import { isMessageSelf, resolveMessageAuthor } from '@/utils/messageAuthor.mjs'
 
 const props = defineProps({
+  contentPending: Boolean,
   welcomeDraft: { type: String, default: '' },
   welcomeBusy: Boolean,
   welcomeError: { type: String, default: '' },
+  welcomeFiles: { type: Array, default: () => [] },
   welcomeChannels: { type: Array, default: () => [] },
   welcomeActiveProviderId: { type: [Number, String], default: null },
   welcomeModelLabel: { type: String, default: '' },
   welcomeModelConfiguration: { type: Object, default: null },
   welcomeEffortLabel: { type: String, default: '' },
   welcomeEffortShort: { type: String, default: '' },
+  welcomeOptions: {
+    type: Object,
+    default: () => ({ webSearchEnabled: false, collaborationEnabled: false })
+  },
   handoffBusy: Boolean
 })
 const chatStore = useChatStore()
@@ -357,10 +356,19 @@ const ownsTarget = kind => panelAlive && displayTarget.value?.kind === kind && d
   String(displayTarget.value.owner) === String(userStore.currentUser?.id) && sameAccountSession(displayTarget.value.account, userStore.captureSession())
 const isAiAssistant = computed(() => activeView.value === 'ai' && ownsTarget('agent') &&
   displayTarget.value.sessionId === (agentStore.sessionId || null) && chatStore.activeChat?.id === AI_ASSISTANT_CHAT_ID)
-const isTerminalDetail = computed(() => isAiAssistant.value && Boolean(terminalStore.selectedTargetId))
+const isTerminalDetail = computed(() => activeView.value === 'ai' && userStore.isLoggedIn &&
+  Boolean(terminalStore.selected && terminalStore.selectedTarget))
 const isImConversation = computed(() => activeView.value === 'chats' && ownsTarget('chat') &&
   String(displayTarget.value.id) === String(chatStore.activeChat?.id) && chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID && chatStore.activeChat?.type !== 'AI')
 const { t } = useI18n()
+const { t: creationText } = useI18n({ useScope: 'local', messages: {
+  en: { creating: 'Creating session…' }, zh: { creating: '正在创建会话…' }
+} })
+const agentCreation = inject('agentCreation', ref(null))
+const retryAgentCreation = inject('retryAgentCreation', () => {})
+const dismissAgentCreation = inject('dismissAgentCreation', () => {})
+const creationVisible = computed(() => activeView.value === 'ai' && Boolean(agentCreation.value) && userStore.isLoggedIn)
+const isContentLoading = computed(() => props.contentPending || (activeView.value === 'ai' && agentStore.switching))
 const messageListRef = ref(null)
 const messageInputRef = ref(null)
 const agentChatRef = ref(null)
@@ -643,17 +651,17 @@ const selectedContactId = inject('selectedContactId', ref(null))
 const selectedGroupId = inject('selectedGroupId', ref(null))
 
 function openWorkbenchAction(action) {
-  if (activeView.value !== 'ai' || !isAiAssistant.value || !userStore.isLoggedIn) return false
+  if (activeView.value !== 'ai' || !isAiAssistant.value || terminalStore.selected || !userStore.isLoggedIn) return false
   return agentChatRef.value?.openWorkbenchAction(action) ?? false
 }
 
 const detailContact = computed(() => {
   if (activeView.value !== 'contacts' || !ownsTarget('contact') || selectedContactId.value == null || String(displayTarget.value.id) !== String(selectedContactId.value)) return null
-  return contactStore.contacts.find((c) => c.id === selectedContactId.value) || null
+  return contactStore.contacts.find((c) => String(c.id) === String(selectedContactId.value)) || null
 })
 const detailGroup = computed(() => {
   if (activeView.value !== 'groups' || !ownsTarget('group') || selectedGroupId.value == null || String(displayTarget.value.id) !== String(selectedGroupId.value)) return null
-  return chatStore.groupChats.find((g) => g.id === selectedGroupId.value) || null
+  return chatStore.groupChats.find((g) => String(g.id) === String(selectedGroupId.value)) || null
 })
 
 const openContactChat = contact => openContactConversation(contact)
@@ -756,36 +764,30 @@ async function startVideoCall() {
 }
 
 // Emit event to open new chat modal (will be handled by parent)
-const emit = defineEmits(['openNewChat', 'update:welcomeDraft', 'submitAiPrompt', 'openAi', 'handoffToWorkbench', 'welcomeSelectProvider', 'welcomeManageProviders'])
+const emit = defineEmits([
+  'openNewChat',
+  'update:welcomeDraft',
+  'submitAiPrompt',
+  'openAi',
+  'handoffToWorkbench',
+  'welcomeAddAttachment',
+  'welcomeRemoveAttachment',
+  'welcomeSelectProvider',
+  'welcomeManageProviders',
+  'welcomeUpdateOptions'
+])
+async function waitForAgentReady(sid, callerCurrent) {
+  const current = captureMainContext(), view = agentChatRef.value
+  if (!panelAlive || !isAiAssistant.value || agentStore.sessionId !== sid || !view || !callerCurrent()) return false
+  const ready = await view.waitUntilReady?.(sid, callerCurrent)
+  await nextTick()
+  return ready === true && panelAlive && current() && callerCurrent() && isAiAssistant.value && agentChatRef.value === view && agentStore.sessionId === sid
+}
 defineExpose({
-  openWorkbenchAction,
+  openWorkbenchAction, waitForAgentReady,
   prepareAgentHandoff: payload => isAiAssistant.value && panelAlive
     ? agentChatRef.value?.prepareHandoff(payload) ?? Promise.resolve(false) : Promise.resolve(false)
 })
-const openNewChat = () => {
-  emit('openNewChat')
-}
-
-// ── Contextual directory actions on unified welcome empty state ──────────────
-const requestCreateGroup = inject('requestCreateGroup', null)
-const requestAddContact = inject('requestAddContact', null)
-const showDirectoryActions = computed(() => activeView.value === 'contacts' || activeView.value === 'groups')
-
-const openAddContact = () => {
-  if (requestAddContact) {
-    requestAddContact()
-    return
-  }
-  openNewChat()
-}
-
-const openNewGroup = () => {
-  if (requestCreateGroup) {
-    requestCreateGroup()
-    return
-  }
-  setActiveView('groups')
-}
 const wakeAi = () => emit('openAi')
 
 // Get messages for current chat from messageStore
@@ -1267,6 +1269,13 @@ const handleReactMessage = async (msg, emoji) => {
 
 
 <style scoped>
+.middle-panel-content { display:flex; flex:1; flex-direction:column; width:100%; min-width:0; min-height:0; height:100%; }
+.middle-panel-content[inert] { pointer-events:none; }
+.agent-creation-overlay { position:absolute; inset:0; z-index:12; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; background:var(--wb-canvas); color:var(--nx-text-primary); }
+.agent-creation-overlay p { max-width:min(400px, 85%); margin:0; font-size:13px; line-height:1.6; text-align:center; overflow-wrap:anywhere; }
+.agent-creation-actions { display:flex; gap:10px; }
+.agent-creation-actions button { padding:8px 16px; border:1px solid var(--nx-border); border-radius:8px; background:var(--nx-surface); color:var(--nx-text-primary); }
+.agent-creation-actions button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .middle-panel {
   display: flex;
   flex-direction: column;
@@ -1634,6 +1643,17 @@ const handleReactMessage = async (msg, emoji) => {
 }
 
 /* ── Unified welcome empty state & directory actions ────── */
+.middle-loading-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wb-canvas, var(--nx-bg-chat));
+  color: var(--nx-text-strong);
+}
+
 .welcome-empty-stage {
   flex: 1;
   min-height: 0;
@@ -1789,6 +1809,172 @@ const handleReactMessage = async (msg, emoji) => {
   .standby-btn {
     width: 100%;
     justify-content: center;
+  }
+}
+
+/* Batch 4C-3: macOS surface & typography alignment for MiddlePanel */
+.middle-panel {
+  --mp-canvas: var(--nx-bg-chat);
+  --mp-surface: var(--nx-surface-raised);
+  --mp-surface-hover: var(--nx-surface-hover);
+  --mp-text-primary: var(--nx-text-primary);
+  --mp-text-secondary: var(--nx-text-secondary);
+  --mp-focus-ring: 0 0 0 3px var(--nx-focus-glow);
+  background: var(--mp-canvas);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+.middle-panel .grid-overlay,
+.middle-panel .empty-state .grid-overlay {
+  display: none;
+  background-image: none;
+}
+
+.middle-panel .chat-header {
+  height: 64px;
+  min-height: 64px;
+  padding: 0 24px;
+  background: var(--mp-canvas);
+  border-bottom: none;
+  box-shadow: none;
+}
+
+.middle-panel .avatar-wrapper,
+.middle-panel .avatar-frame {
+  width: 36px;
+  height: 36px;
+}
+
+.middle-panel .avatar-frame {
+  border: none;
+  box-shadow: none;
+  background: var(--mp-surface);
+}
+
+.middle-panel .status-dot {
+  box-shadow: 0 0 0 2px var(--mp-canvas);
+}
+
+.middle-panel .chat-name {
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--mp-text-primary);
+}
+
+.middle-panel .chat-status {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--mp-text-secondary);
+}
+
+.middle-panel .role-chip {
+  font-family: inherit;
+  border: none;
+  border-radius: 6px;
+  background: var(--mp-surface);
+  color: var(--mp-text-secondary);
+}
+
+.middle-panel .action-btn,
+.middle-panel .blade-restore-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mp-text-secondary);
+  box-shadow: none;
+}
+
+.middle-panel .action-btn:hover:not(:disabled),
+.middle-panel .blade-restore-btn:hover:not(:disabled) {
+  background: var(--mp-surface);
+  color: var(--mp-text-primary);
+}
+
+.middle-panel .action-btn.action-btn--ai {
+  width: auto;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--mp-surface);
+  color: var(--mp-text-primary);
+}
+
+.middle-panel .action-btn.action-btn--ai:hover:not(:disabled) {
+  background: var(--mp-surface-hover);
+  color: var(--mp-text-primary);
+}
+
+.middle-panel .action-divider {
+  display: none;
+}
+
+.middle-panel .chat-stage,
+.middle-panel .messages-container,
+.middle-panel .input-area,
+.middle-panel .welcome-empty-stage,
+.middle-panel .welcome-context-actions,
+.middle-panel .empty-state {
+  background: var(--mp-canvas);
+  border: none;
+  box-shadow: none;
+}
+
+.middle-panel .msg-state-text {
+  font-family: inherit;
+  color: var(--mp-text-secondary);
+}
+
+.middle-panel .msg-retry {
+  font-family: inherit;
+  border: none;
+  border-radius: 10px;
+  background: var(--mp-surface);
+  color: var(--mp-text-primary);
+  box-shadow: none;
+}
+
+.middle-panel .msg-retry:hover:not(:disabled) {
+  background: var(--mp-surface-hover);
+}
+
+.middle-panel .standby-topbar,
+.middle-panel .standby-state,
+.middle-panel .standby-telemetry,
+.middle-panel .standby-copy,
+.middle-panel .welcome-title,
+.middle-panel .welcome-subtitle,
+.middle-panel .standby-actions,
+.middle-panel .standby-btn,
+.middle-panel .standby-strip,
+.middle-panel .standby-meta {
+  font-family: inherit;
+  border: none;
+  box-shadow: none;
+}
+
+.middle-panel .standby-btn {
+  border-radius: 12px;
+}
+
+.middle-panel .action-btn:focus-visible,
+.middle-panel .blade-restore-btn:focus-visible,
+.middle-panel .msg-retry:focus-visible,
+.middle-panel .standby-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--mp-focus-ring);
+}
+
+@media (max-width: 768px) {
+  .middle-panel .chat-header {
+    height: 56px;
+    min-height: 56px;
+    padding: 0 14px;
   }
 }
 </style>
