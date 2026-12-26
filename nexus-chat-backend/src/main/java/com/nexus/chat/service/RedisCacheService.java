@@ -1,6 +1,7 @@
 package com.nexus.chat.service;
 
 import com.nexus.chat.dto.WebSocketMessage;
+import com.nexus.chat.model.MessageProtocol;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -285,28 +286,55 @@ public class RedisCacheService {
 
     public void queueOfflineMessage(Long userId, WebSocketMessage message) {
         try {
-            String key = OFFLINE_QUEUE_PREFIX + userId;
-            String json = objectMapper.writeValueAsString(message);
-            stringRedisTemplate.opsForList().rightPush(key, json);
-            // Set TTL of 7 days for offline queue
-            stringRedisTemplate.expire(key, 7, TimeUnit.DAYS);
-            log.debug("Queued offline message for user {}", userId);
+            queueOfflineEventJson(userId, objectMapper.writeValueAsString(message));
         } catch (JsonProcessingException e) {
             log.error("Failed to serialize offline message for user {}", userId, e);
         }
     }
 
-    public List<String> drainOfflineQueue(Long userId) {
+    /** Same existing seven-day Redis list, not a new outbox or authorization source. */
+    void queueOfflineEventJson(Long userId, String json) {
+        MessageProtocol.legacyDestination(userId); // Validate the trusted recipient, not presence/capability.
+        try { MessageProtocol.minimumFor(objectMapper.readTree(json)); }
+        catch (JsonProcessingException invalid) { throw new IllegalArgumentException("Invalid offline event", invalid); }
         String key = OFFLINE_QUEUE_PREFIX + userId;
+        stringRedisTemplate.opsForList().rightPush(key, json);
+        stringRedisTemplate.expire(key, 7, TimeUnit.DAYS);
+        log.debug("Queued offline message for user {}", userId);
+    }
+
+    /** Every unchanged flush caller can drain USER-compatible frames only. Typed/malformed rows stay queued. */
+    public List<String> drainOfflineQueue(Long userId) {
         List<String> messages = new ArrayList<>();
-        String msg;
-        while ((msg = stringRedisTemplate.opsForList().leftPop(key)) != null) {
-            messages.add(msg);
+        for (String json : peekOfflineMessages(userId, MessageProtocol.LEGACY_USER)) {
+            if (removeOfflineEventJson(userId, json)) messages.add(json);
         }
-        if (!messages.isEmpty()) {
-            log.info("Drained {} offline messages for user {}", messages.size(), userId);
-        }
+        if (!messages.isEmpty()) log.info("Drained {} USER offline messages for user {}", messages.size(), userId);
         return messages;
+    }
+
+    /** Non-destructive route selection. Only the relay flushes typed rows after an authenticated subscription. */
+    List<String> peekOfflineMessages(Long userId, MessageProtocol protocol) {
+        MessageProtocol.legacyDestination(userId);
+        Objects.requireNonNull(protocol, "Offline route protocol required");
+        List<String> snapshot = stringRedisTemplate.opsForList().range(OFFLINE_QUEUE_PREFIX + userId, 0, -1);
+        if (snapshot == null || snapshot.isEmpty()) return List.of();
+        List<String> selected = new ArrayList<>();
+        for (String json : snapshot) {
+            try {
+                if (MessageProtocol.minimumFor(objectMapper.readTree(json)) == protocol) selected.add(json);
+            } catch (JsonProcessingException | IllegalArgumentException invalid) {
+                log.warn("Retained malformed offline frame for user {}", userId);
+            }
+        }
+        return selected;
+    }
+
+    /** Remove only this accepted frame; never delete the list, its TTL, or another protocol's rows. */
+    boolean removeOfflineEventJson(Long userId, String json) {
+        MessageProtocol.legacyDestination(userId);
+        Long removed = stringRedisTemplate.opsForList().remove(OFFLINE_QUEUE_PREFIX + userId, 1, json);
+        return removed != null && removed > 0;
     }
 
     // ==================== Message Sequence ====================

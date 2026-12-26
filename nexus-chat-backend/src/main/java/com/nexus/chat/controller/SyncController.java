@@ -5,6 +5,7 @@ import com.nexus.chat.service.PresenceService;
 import com.nexus.chat.model.Chat;
 import com.nexus.chat.model.Contact;
 import com.nexus.chat.model.Message;
+import com.nexus.chat.model.MessageProtocol;
 import com.nexus.chat.repository.ChatMemberRepository;
 import com.nexus.chat.repository.ChatRepository;
 import com.nexus.chat.repository.ContactRepository;
@@ -65,6 +66,7 @@ public class SyncController {
         Long userId = getAuthenticatedUserId();
         if (userId == null) return ResponseEntity.status(401).build();
         try {
+            return MessageProtocol.readHttp(() -> {
             if (since != null && !since.isBlank()) LocalDateTime.parse(since.replace("Z", "").replace("+00:00", ""));
             Set<Long> known = new HashSet<>();
             if (!knownChatIds.isBlank()) for (String id : knownChatIds.split(",")) known.add(Long.parseLong(id.trim()));
@@ -89,7 +91,8 @@ public class SyncController {
             response.setAuthoritativeChatIds(delta.chatIds());
             response.setBootstrapChatIds(delta.chatIds().stream().filter(id -> !known.contains(id)).toList());
             response.setRemovedChatIds(known.stream().filter(id -> !delta.chatIds().contains(id)).sorted().toList());
-            return ResponseEntity.ok(response);
+            return response;
+            });
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().build();
         }

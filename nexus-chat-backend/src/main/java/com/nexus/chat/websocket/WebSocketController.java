@@ -142,26 +142,25 @@ public class WebSocketController {
      * Delivers read receipt via user channel.
      */
     @MessageMapping("/message.read")
-    public void messageRead(@Payload Map<String, Object> payload, Principal principal) {
+    public void messageRead(@Payload Map<String, Object> payload, Principal principal,
+            org.springframework.messaging.simp.SimpMessageHeaderAccessor headers) {
         try {
             Long chatId = Long.valueOf(payload.get("chatId").toString());
             Long userId = actingUser(principal, payload.get("userId"));
             Long messageId = payload.get("messageId") != null
                     ? Long.valueOf(payload.get("messageId").toString())
                     : null;
-            if (!chatMemberRepository.existsByChatIdAndUserId(chatId, userId)) {
-                return;
-            }
-
-            if (messageId == null) messageService.markChatMessagesAsRead(chatId, userId);
-            else {
-                MessageDTO message = messageService.getMessageForUser(messageId, userId);
-                if (!chatId.equals(message.getChatId())) throw new IllegalArgumentException("Mismatched chat");
-                messageService.markMessageAsRead(messageId, userId);
-            }
+            // The accessor is Spring's current frame, not a payload map. Service verifies CONNECT user/session binding,
+            // then uses the SAME clock/member/applyRead pipeline as HTTP; no SecurityContext propagation is invented.
+            messageService.markMessagesAsReadFromStomp(chatId, messageId, principal, headers, userId);
         } catch (Exception e) {
             log.error("处理消息已读状态失败: chatId={}, userId={}", payload.get("chatId"), payload.get("userId"), e);
         }
+    }
+
+    /** Old direct-call signature has no authenticated frame binding: retain it but fail closed, never trust principal name alone. */
+    public void messageRead(Map<String, Object> payload, Principal principal) {
+        messageRead(payload, principal, null);
     }
 
     @MessageMapping("/message.delivered")

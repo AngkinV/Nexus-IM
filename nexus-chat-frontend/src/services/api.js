@@ -1,9 +1,40 @@
 import { resolveAvatarUrl } from '../utils/socialData.mjs'
+import { canonicalUnsignedDecimal } from '../utils/messageReadState.mjs'
 import axios from 'axios'
 import { failureBelongsToSession, isKnownExpiredJwt, isPublicAuthRequest, navigateToLogin } from '../utils/sessionGuard.js'
 import { useUserStore } from '@/stores/user'
 import { API_BASE_URL, SERVER_BASE_URL } from './runtimeConfig'
 import { rememberSignOut } from '../utils/loginSecurity.js'
+
+// Read-format declaration only; it never supplies JWT identity, Scope or AGENT write authority.
+export const HTTP_MESSAGE_PROTOCOL_HEADER = 'X-Nexus-Message-Protocol'
+export const HTTP_MESSAGE_PROTOCOL = 'typed-author-v1'
+
+export function isOwnBackendHttpRequest(config) {
+    try {
+        const page = globalThis.location?.href || 'http://nexus.invalid/'
+        const own = new URL(API_BASE_URL, page)
+        const url = config.url == null ? '' : String(config.url)
+        const base = config.baseURL === undefined ? API_BASE_URL : config.baseURL
+        // Match Axios' baseURL combination: a leading slash in a relative url retains /api.
+        const absolute = /^(?:[a-z][a-z\d+.-]*:)?\/\//i.test(url)
+        const combined = absolute || !base ? url : `${String(base).replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`
+        const target = new URL(combined, page)
+        const path = own.pathname.replace(/\/+$/, '') || '/'
+        return (target.protocol === 'http:' || target.protocol === 'https:') && target.origin === own.origin &&
+            (path === '/' || target.pathname === path || target.pathname.startsWith(`${path}/`))
+    } catch { return false }
+}
+
+export function declareOwnMessageProtocol(config) {
+    const headers = config.headers || (config.headers = {})
+    for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === HTTP_MESSAGE_PROTOCOL_HEADER.toLowerCase()) delete headers[name]
+    }
+    const own = isOwnBackendHttpRequest(config)
+    if (own) headers[HTTP_MESSAGE_PROTOCOL_HEADER] = HTTP_MESSAGE_PROTOCOL
+    return own
+}
 
 const apiClient = axios.create({
     baseURL: API_BASE_URL,
@@ -14,6 +45,21 @@ const apiClient = axios.create({
 
 // Add token to requests
 apiClient.interceptors.request.use(config => {
+    if (!declareOwnMessageProtocol(config)) {
+        // Reused configs retain our Bearer/session identity; never forward it off-backend.
+        const headers = config.headers
+        if (typeof headers.delete === 'function') {
+            headers.delete('Authorization')
+            headers.delete(HTTP_MESSAGE_PROTOCOL_HEADER)
+        }
+        // Plain objects (or unnormalized AxiosHeaders) can retain multiple casing variants.
+        for (const name of Object.keys(headers)) {
+            if (name.toLowerCase() === 'authorization' ||
+                name.toLowerCase() === HTTP_MESSAGE_PROTOCOL_HEADER.toLowerCase()) delete headers[name]
+        }
+        delete config._authSession
+        return config
+    }
     if (isPublicAuthRequest(config.url)) return config
     const token = localStorage.getItem('token')
     const userStore = useUserStore()
@@ -49,6 +95,59 @@ apiClient.interceptors.response.use(
         return Promise.reject(error)
     }
 )
+
+// Read calls stay on the original client/interceptors. Only the captured USER may dispatch.
+async function requestChatRead(chatId, userId, throughMessageId, options = {}, write = false) {
+    const positiveId = value => {
+        const id = canonicalUnsignedDecimal(value)
+        if (id === '0') throw new TypeError('Read IDs must be positive')
+        return id
+    }
+    const chat = positiveId(chatId), owner = positiveId(userId)
+    const boundary = throughMessageId == null ? null : positiveId(throughMessageId)
+    const store = useUserStore()
+    const session = Object.freeze({ ...(options.session || store.captureSession()) })
+    const cancelled = () => Object.assign(new Error('Read account context changed'), { code: 'CHAT_READ_CANCELLED' })
+    const check = () => {
+        if (options.signal?.aborted) throw cancelled()
+        const now = store.captureSession()
+        let storedOwner
+        try { storedOwner = positiveId(JSON.parse(session.storedUser)?.id) } catch { throw cancelled() }
+        if (positiveId(session.owner) !== owner || storedOwner !== owner ||
+            typeof session.token !== 'string' || !session.token || session.token !== session.storedToken ||
+            !Number.isSafeInteger(session.revision) || session.revision < 0 ||
+            ['owner', 'token', 'revision', 'storedToken', 'storedUser'].some(key => now[key] !== session[key])) throw cancelled()
+        options.assertCurrent?.()
+    }
+    check()
+    const config = {
+        params: { userId: owner, ...(write && boundary != null ? { throughMessageId: boundary } : {}) },
+        signal: options.signal,
+        headers: { Authorization: `Bearer ${session.token}` },
+        transformRequest: [function (data, headers) {
+            // Axios runs this AFTER the original interceptor. Never restore JWT on a foreign URL.
+            if (!isOwnBackendHttpRequest(this)) throw cancelled()
+            check()
+            for (const name of Object.keys(headers)) {
+                if (name.toLowerCase() === 'authorization') delete headers[name]
+            }
+            if (typeof headers.set === 'function') headers.set('Authorization', `Bearer ${session.token}`)
+            else headers.Authorization = `Bearer ${session.token}`
+            return data
+        }]
+    }
+    let response
+    try {
+        response = write
+            ? await apiClient.put(`/messages/chat/${chat}/read`, null, config)
+            : await apiClient.get(`/messages/chat/${chat}/read-state`, config)
+    } catch (error) { check(); throw error }
+    check()
+    if (response.status !== 200 && !(write && response.status === 204)) {
+        throw Object.assign(new Error('Read-state HTTP failure'), { response })
+    }
+    return response
+}
 
 // Auth API
 export const authAPI = {
@@ -204,9 +303,10 @@ export const chatAPI = {
     deleteChat: (chatId, userId) =>
         apiClient.delete(`/chats/${chatId}`, { params: { userId } }),
 
-    // Compatibility facade used by the existing chat read-state synchronizer.
-    markChatMessagesAsRead: (chatId, userId) =>
-        apiClient.put(`/messages/chat/${chatId}/read`, null, { params: { userId } })
+    // Both facades use the same owned read transport; two arguments remain explicit ALL.
+    getChatReadState: (chatId, userId, options) => requestChatRead(chatId, userId, null, options),
+    markChatMessagesAsRead: (chatId, userId, throughMessageId = null, options) =>
+        requestChatRead(chatId, userId, throughMessageId, options, true)
 }
 
 // Message API
@@ -241,8 +341,9 @@ export const messageAPI = {
     markMessageAsRead: (messageId, userId) =>
         apiClient.put(`/messages/${messageId}/read`, null, { params: { userId } }),
 
-    markChatMessagesAsRead: (chatId, userId) =>
-        apiClient.put(`/messages/chat/${chatId}/read`, null, { params: { userId } })
+    getChatReadState: (chatId, userId, options) => requestChatRead(chatId, userId, null, options),
+    markChatMessagesAsRead: (chatId, userId, throughMessageId = null, options) =>
+        requestChatRead(chatId, userId, throughMessageId, options, true)
 }
 
 // Contact API

@@ -58,6 +58,31 @@ class WebSocketControllerIdentityTest {
 
     private final Principal alice = () -> "7";
 
+    // SOURCE_ONLY / NOT RUN: controller forwarding only; real CONNECT->service->publication contracts are in MessageRevisionEventContractTest.
+    private org.springframework.messaging.simp.SimpMessageHeaderAccessor readHeaders() {
+        var frame = headers(); frame.setUser(alice); frame.setSessionAttributes(new HashMap<>());
+        com.nexus.chat.model.MessageProtocol.LEGACY_USER.bind(frame.getSessionAttributes(), 7L, frame.getSessionId());
+        return frame;
+    }
+    @Test void readCarriesTheActualFramePrincipalAndBindingToTheServiceRatherThanAnHttpUidAdapter() {
+        var frame = readHeaders();
+        controller.messageRead(Map.of("chatId", 5, "messageId", 100, "userId", 7), alice, frame);
+        controller.messageRead(Map.of("chatId", 5), alice, frame);
+        verify(messageService).markMessagesAsReadFromStomp(5L, 100L, alice, frame, 7L);
+        verify(messageService).markMessagesAsReadFromStomp(5L, null, alice, frame, 7L);
+        verify(messageService, never()).markMessageAsRead(anyLong(), anyLong());
+        verify(messageService, never()).markChatMessagesAsRead(anyLong(), anyLong());
+        verify(messageService, never()).getMessageForUser(anyLong(), anyLong());
+        verifyNoInteractions(chatMemberRepository, messagingTemplate, redisMessageRelay);
+    }
+    @Test void readPayloadSpoofMissingOrAgentShapedPrincipalNeverReachesTheService() {
+        var frame = readHeaders();
+        controller.messageRead(Map.of("chatId", 5, "userId", 8), alice, frame);
+        controller.messageRead(Map.of("chatId", 5, "messageId", 100), null, frame);
+        controller.messageRead(Map.of("chatId", 5), () -> "nexus-assistant", frame);
+        verifyNoInteractions(messageService, chatMemberRepository, messagingTemplate, redisMessageRelay);
+    }
+
     private Map<String, Object> chatMessage(Object senderId) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("chatId", 5);

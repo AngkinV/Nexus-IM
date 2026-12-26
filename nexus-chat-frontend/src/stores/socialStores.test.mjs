@@ -12,11 +12,15 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 async function loadStore(file, f) {
     let source = await readFile(new URL(file, import.meta.url), 'utf8')
     source = source.replace(/from 'pinia'/g, `from '${import.meta.resolve('pinia')}'`).replace(/from 'vue'/g, `from '${import.meta.resolve('vue')}'`)
-    source = source.replace(/from '@\/utils\/socialData.mjs'/g, `from '${new URL('../utils/socialData.mjs', import.meta.url).href}'`)
+    source = source.replace(/from '@\/utils\/(socialData|messageReadState|messageAuthor)\.mjs'/g,
+        (_line, name) => `from '${new URL(`../utils/${name}.mjs`, import.meta.url).href}'`)
     source = source.replace(/from '@\/router\/navigation'/g, `from '${new URL('../router/navigation.js', import.meta.url).href}'`)
     const bindings = {
         '@/services/api': 'const { contactAPI, userAPI, chatAPI, resolveFileUrl } = f',
         '@/services/offlineStore': 'const offlineStore = f.offlineStore',
+        '@/services/syncService': 'const syncService = f.syncService',
+        '@/services/db': 'const getCacheDatabase = () => f.db; const getCacheOwner = () => String(f.user.currentUser?.id)',
+        '@/stores/message': 'const useMessageStore = () => f.message',
         './user': 'const useUserStore = () => f.user',
         '@/stores/user': 'const useUserStore = () => f.user',
         '@/stores/chat': 'const useChatStore = () => f.chat',
@@ -33,22 +37,50 @@ async function setup() {
     const memory = new Map()
     globalThis.localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v), removeItem: k => memory.delete(k) }
     setActivePinia(createPinia())
+    // SOURCE_ONLY / NOT RUN. Existing assertions stay; only boundary fixtures now supply actual
+    // ReadState record fields/rendered IDs. The separate CORE2 harness exercises the real delta/API/cache.
+    memory.set('token', 'synthetic-social-owner-1'); memory.set('user', '{"id":1}')
     const f = {
-        user: reactive({ currentUser: { id: 1 } }),
+        user: reactive({ currentUser: { id: 1 }, token: 'synthetic-social-owner-1' }),
         resolveFileUrl: v => resolveAvatarUrl(v, 'https://server'), userAPI: {}, contactAPI: {},
-        // Read receipts are recorded so the badge tests can assert on the PUT
-        // that keeps a cleared unread count from coming back.
-        readReceipts: [],
-        savedChats: [],
+        readReceipts: [], savedChats: [], loaded: new Map(), serverCounts: new Map(), serverRevision: 10,
+        visibleList: false,
+        db: { name: 'synthetic-social-owner-1', chats: {},
+            async transaction(_mode, _table, callback) { return callback({ active: true, abort() {} }) } },
         chatAPI: {
-            markChatMessagesAsRead: async (chatId, userId) => { f.readReceipts.push([chatId, userId]) }
+            async getChatReadState(chatId, userId) {
+                const count = f.serverCounts.get(String(chatId)) ?? 0
+                const row = f.loaded.get(String(chatId))?.at(-1)
+                const latest = row ? { messageId: row.id, sequenceNumber: row.sequenceNumber } : null
+                return { status: 200, data: { chatId, reader: { type: 'USER', id: userId }, userId, proof: 'PROVEN',
+                    readWatermark: count === 0 ? latest?.sequenceNumber ?? 0 : 0, readThrough: count === 0 ? latest : null,
+                    latest, unreadCount: count, knownUnreadCount: count, unknownMessageCount: 0, storedUnreadCount: count,
+                    revision: f.serverRevision, issues: [] } }
+            },
+            async markChatMessagesAsRead(chatId, userId) {
+                f.readReceipts.push([Number(chatId), Number(userId)]); f.serverCounts.set(String(chatId), 0); ++f.serverRevision
+                return { status: 200, data: undefined }
+            }
         },
         offlineStore: {
-            saveContacts: async () => {},
+            isAvailable: () => true, saveContacts: async () => {},
             saveChats: async chats => { f.savedChats.push(chats.map(c => ({ id: c.id, unreadCount: c.unreadCount }))) },
+            saveChat: async chat => { f.savedChats.push([{ id: chat.id, unreadCount: chat.unreadCount }]) },
             getContacts: async () => [], getChats: async () => [], deleteChat: async () => {}
         }
     }
+    f.user.captureSession = () => ({ owner: f.user.currentUser?.id, token: f.user.token, revision: 1,
+        storedToken: memory.get('token'), storedUser: memory.get('user') })
+    f.message = { getMessages: id => f.loaded.get(String(id)) || [], getChatGeneration: () => 0 }
+    f.syncService = {
+        async waitForDeltaSync() { return { status: 'COMPLETE', owner: '1', sessionRevision: 1, namespace: f.db.name, coveredRevision: '0', pages: 1 } },
+        isDeltaSyncReceiptCurrent: (_stores, receipt) => receipt.owner === String(f.user.currentUser?.id)
+    }
+    const rect = { top: 0, bottom: 300, left: 0, right: 500 }
+    const list = { isConnected: true, getBoundingClientRect: () => rect,
+        querySelectorAll: () => (f.loaded.get(String(f.chat?.activeChat?.id)) || []).map(row => ({ isConnected: true,
+            dataset: { messageId: String(row.id) }, getBoundingClientRect: () => ({ ...rect, bottom: 30 }) })) }
+    globalThis.document = { visibilityState: 'visible', querySelectorAll: () => f.visibleList ? [list] : [] }
     f.contact = (await loadStore('./contact.js', f)).useContactStore()
     f.chat = (await loadStore('./chat.js', f)).useChatStore()
     return f
@@ -113,7 +145,12 @@ test('real stores: contact removal beats older full snapshot; cache presence is 
 test('real stores: opening a chat persists the read state so the badge stays gone', async () => {
     const f = await setup()
     const flush = () => new Promise(r => setTimeout(r, 0))
-    const snapshot = () => [{ id: 11, type: 'direct', members: [{ id: 1 }, { id: 7 }], unreadCount: 1 }]
+    f.visibleList = true
+    f.loaded.set('11', [{ id: 101, chatId: 11, author: { type: 'USER', id: '7' }, sequenceNumber: 1, revision: 0 }])
+    const snapshot = () => {
+        f.serverCounts.set('11', 1); ++f.serverRevision // A real new unread, not a stale zero/optimistic reset fixture.
+        return [{ id: 11, type: 'direct', members: [{ id: 1 }, { id: 7 }], unreadCount: 1 }]
+    }
 
     f.chat.mergeChats(snapshot(), 1)
     assert.equal(f.chat.chats.find(c => c.id === 11).unreadCount, 1)
@@ -124,16 +161,16 @@ test('real stores: opening a chat persists the read state so the badge stays gon
     assert.deepEqual(f.readReceipts, [[11, 1]])
     assert.deepEqual(f.savedChats.at(-1), [{ id: 11, unreadCount: 0 }])
 
-    // A later snapshot still carrying the old server count must not revive it;
-    // because that means the reset has not landed yet, it self-heals with a
-    // second receipt instead of trusting the stale number.
+    // A later real unread is only read by another explicit visible-boundary command.
+    // mergeChats itself remains read-only; all original count/receipt assertions below stay.
     f.chat.mergeChats(snapshot(), 1)
+    await f.chat.markVisibleChatAsRead(11)
     await flush()
     assert.equal(f.chat.chats.find(c => c.id === 11).unreadCount, 0)
     assert.equal(f.chat.activeChat.unreadCount, 0)
     assert.deepEqual(f.readReceipts, [[11, 1], [11, 1]])
 
-    // Re-activating the same chat sends no duplicate receipt.
+    // Re-activation still refreshes; a current proven prefix already covers this exact boundary, so no duplicate PUT.
     f.chat.setActiveChat(f.chat.chats.find(c => c.id === 11))
     await flush()
     assert.equal(f.readReceipts.length, 2)
@@ -211,7 +248,10 @@ test('real stores: mark-all-read also persists, and the AI chat is skipped', asy
         { id: 12, type: 'direct', members: [{ id: 1 }, { id: 8 }], unreadCount: 1 }
     ], 1)
 
-    f.chat.markAllChatsRead()
+    f.serverCounts.set('11', 2); f.serverCounts.set('12', 1)
+    f.loaded.set('11', [{ id: 101, chatId: 11, author: { type: 'USER', id: '7' }, sequenceNumber: 1, revision: 0 }])
+    f.loaded.set('12', [{ id: 102, chatId: 12, author: { type: 'USER', id: '8' }, sequenceNumber: 2, revision: 0 }])
+    await f.chat.markAllChatsRead()
     await flush()
     assert.deepEqual(f.chat.chats.map(c => c.unreadCount), [0, 0])
     assert.equal(f.chat.totalUnreadCount, 0)

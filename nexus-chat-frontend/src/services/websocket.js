@@ -16,6 +16,14 @@ import i18n from '@/locales/i18n'
 import offlineStore from './offlineStore'
 import apiClient from './api'
 import { rememberSignOut, signOutMessageKey } from '@/utils/loginSecurity.js'
+import { isMessageSelf, messageAckKey, normalizeMessageAuthor, resolveAckAuthor, resolveMessageAuthor, sameMessageIdentity } from '@/utils/messageAuthor.mjs'
+import { canonicalUnsignedDecimal, normalizeMessageReadState } from '@/utils/messageReadState.mjs'
+import syncService from './syncService'
+import { getCacheDatabase } from './db'
+
+// Receive capability only; an authenticated CONNECT never grants AGENT write permission.
+export const MessageProtocol = Object.freeze({ LEGACY_USER: 'LEGACY_USER', TYPED_AUTHOR_V1: 'TYPED_AUTHOR_V1' })
+export const MESSAGE_PROTOCOL_HEADER = 'X-Nexus-Message-Protocol'
 
 /**
  * Call signaling message types
@@ -62,7 +70,62 @@ function decodeJwtSid(token) {
     }
 }
 
-class WebSocketService {
+function positiveIdentity(value) {
+    if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0
+    return typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+}
+
+function ackHasServerFields(payload) {
+    return positiveIdentity(payload?.serverMsgId) && positiveIdentity(payload?.sequenceNumber)
+}
+
+function userAuthorFromQueuedPayload(payload) {
+    const author = resolveAckAuthor({ author: { type: 'USER', id: payload?.senderId } })
+    return author?.type === 'USER' ? author : null
+}
+
+export function pendingIdentityFromPayload(payload, ownerId) {
+    let declared = null
+    if (Object.prototype.hasOwnProperty.call(payload || {}, 'author')) {
+        declared = resolveAckAuthor(payload)
+        if (!declared || declared.type !== 'USER') return null
+    }
+    const author = userAuthorFromQueuedPayload(payload)
+    if (declared && !sameId(declared.id, author?.id)) return null
+    if (!author) return null
+    const identity = {
+        ownerId,
+        chatId: payload.chatId,
+        clientMsgId: payload.clientMsgId,
+        author
+    }
+    return messageAckKey(identity) ? identity : null
+}
+
+export function matchPendingAck(pendingAcks, data, { currentUserId, generation, transport } = {}) {
+    const payload = data?.payload
+    const author = resolveAckAuthor(payload, { fallbackUserId: currentUserId })
+    const key = messageAckKey(payload, { fallbackUserId: currentUserId })
+    if (!author || !key || !ackHasServerFields(payload)) return null
+    const pending = pendingAcks?.get(key)
+    const expectedAuthor = pending?.expectedAuthor
+    if (!pending || pending.key !== key || pending.generation !== generation ||
+        pending.transport !== transport || !sameId(pending.ownerId, currentUserId) ||
+        !expectedAuthor || expectedAuthor.type !== author.type || String(expectedAuthor.id) !== String(author.id) ||
+        messageAckKey(pending.identity) !== key) return null
+    return { key, author, pending }
+}
+
+export function expirePendingAck(pendingAcks, key, entry, { currentUserId, generation, transport } = {}) {
+    if (pendingAcks?.get(key) !== entry || entry?.generation !== generation ||
+        entry?.transport !== transport || !sameId(entry?.ownerId, currentUserId)) return false
+    clearTimeout(entry.timeout)
+    pendingAcks.delete(key)
+    entry.reject(new Error('Message ACK timeout'))
+    return true
+}
+
+export class WebSocketService {
     constructor() {
         this.generation = 0
         this.reconnectTimer = null
@@ -75,10 +138,12 @@ class WebSocketService {
         this.onConnectCallback = null
         this.currentUserId = null
         this.visibilityHandler = null
+        this.readController = null
+        this.readSession = null
         this.heartbeatInterval = null
         this.serverHeartbeatInterval = null
         this.lastHeartbeatResponse = Date.now()
-        // ACK tracking: clientMsgId -> { resolve, reject, timeout }
+        // ACK tracking: [chatId, author.type, author.id, clientMsgId] -> entry
         this.pendingAcks = new Map()
         // Call signaling callback
         this.onCallSignal = null
@@ -107,6 +172,9 @@ class WebSocketService {
 
         if (this.client) this.disconnect()
         this.forcedLogout = false
+        // A reconnect creates a new transport generation. Old ACK callbacks and
+        // promises cannot cross into the new transport.
+        if (this.pendingAcks.size) this.rejectPendingAcks(new Error('Transport replaced'))
         const generation = ++this.generation
         const current = () => generation === this.generation && sameId(useUserStore().currentUser?.id, userId) &&
             localStorage.getItem('token') === token && useUserStore().token === token
@@ -121,12 +189,14 @@ class WebSocketService {
         // Get JWT token for authentication
         const token = localStorage.getItem('token')
         const authSession = useUserStore().captureSession()
+        this.readSession = Object.freeze({ ...authSession })
+        this.readController = new AbortController()
 
         this.client = new Client({
             webSocketFactory: () => socket,
             connectHeaders: {
-                // Prefer JWT; fallback to userId for backwards compatibility
-                ...(token ? { Authorization: `Bearer ${token}` } : { userId: String(userId) })
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                [MESSAGE_PROTOCOL_HEADER]: MessageProtocol.TYPED_AUTHOR_V1
             },
             reconnectDelay: 0,
             heartbeatIncoming: 10000,
@@ -162,6 +232,7 @@ class WebSocketService {
                 useContactStore().invalidatePresence()
                 console.error('STOMP error:', frame)
                 this.connected = false
+                this.readController?.abort()
                 useConnectionStore().markConnecting()
             },
 
@@ -172,6 +243,7 @@ class WebSocketService {
                 useContactStore().invalidatePresence()
                 console.log('WebSocket closed')
                 this.connected = false
+                this.readController?.abort()
                 useConnectionStore().markConnecting()
                 this.stopHeartbeatMonitor()
                 this.stopServerHeartbeat()
@@ -183,8 +255,8 @@ class WebSocketService {
     }
 
     /**
-     * Subscribe to unified user channel.
-     * All messages (chat, typing, read receipts, ACK) come through one channel.
+     * Subscribe to USER compatibility and typed-author notification lanes.
+     * Both lanes share the same acceptance/ACK handler; contacts/private chat routes stay unchanged.
      */
     subscribeToTopics(userId) {
         const client = this.client, generation = this.generation
@@ -192,10 +264,10 @@ class WebSocketService {
             if (client !== this.client || generation !== this.generation || !sameId(useUserStore().currentUser?.id, userId)) return
             const data = parseTypedEvent(message)
             if (!data) { console.warn('[WebSocket] Invalid typed event'); return }
-            try { handler({ body: JSON.stringify(data) }) } catch (e) { console.error('[WebSocket] Event rejected', data.type, e) }
+            try { return handler({ body: JSON.stringify(data) }) } catch (e) { console.error('[WebSocket] Event rejected', data.type, e) }
         })
-        // Primary unified channel - receives ALL real-time events
-        subscribe(`/topic/user.${userId}.messages`, (message) => {
+        // Both routes keep the same C1 acceptance/ACK handler and owner/transport generation guards.
+        const handleMessages = (message) => {
             this.updateHeartbeat()
             const data = parseTypedEvent(message)
         if (!data) return
@@ -205,8 +277,7 @@ class WebSocketService {
                     this.handleChatMessage(data).catch(e => console.warn('[WebSocket] Message acceptance failed', e))
                     break
                 case 'MESSAGE_ACK':
-                    this.handleMessageAck(data)
-                    break
+                    return this.handleMessageAck(data).catch(e => console.warn('[WebSocket] ACK acceptance failed', e))
                 case 'MESSAGE_DELIVERED':
                     this.handleMessageDelivered(data)
                     break
@@ -224,7 +295,7 @@ class WebSocketService {
                     this.handleTypingIndicator(data)
                     break
                 case 'MESSAGE_READ':
-                    this.handleReadReceipt(data)
+                    this.handleReadReceipt(data).catch(e => console.warn('[WebSocket] Read-state acceptance failed', e))
                     break
                 case 'USER_PROFILE_UPDATED':
                     useContactStore().updateUserPresence(data.payload.userId ?? data.payload.id, data.payload)
@@ -269,7 +340,10 @@ class WebSocketService {
                 default:
                     console.log('Unhandled message type via user channel:', data.type)
             }
-        })
+        }
+        // USER compatibility route stays subscribed; only declared typed sessions may use the second route.
+        subscribe(`/topic/user.${userId}.messages`, handleMessages)
+        subscribe(`/topic/user.${userId}.messages.typed-author-v1`, handleMessages)
 
         // Contact events channel
         subscribe(`/topic/user.${userId}.contacts`, (message) => {
@@ -284,21 +358,87 @@ class WebSocketService {
         })
     }
 
+    captureReadTransport() {
+        const userStore = useUserStore(), session = this.readSession
+        if (!session || !this.connected || !this.client || !this.readController) return null
+        const generation = this.generation, transport = this.client, signal = this.readController.signal
+        const assertCurrent = () => {
+            const now = userStore.captureSession()
+            if (signal.aborted || !this.connected || generation !== this.generation || transport !== this.client ||
+                !sameId(session.owner, this.currentUserId) || !session.token || session.token !== session.storedToken ||
+                ['owner', 'token', 'revision', 'storedToken', 'storedUser'].some(key => now[key] !== session[key])) {
+                throw Object.assign(new Error('Read transport/account changed'), { code: 'CHAT_READ_CANCELLED' })
+            }
+        }
+        try { assertCurrent() } catch { return null }
+        return { signal, assertCurrent }
+    }
+
     async handleChatMessage(data) {
         const generation = this.generation
+        const transport = this.client
         const messageStore = useMessageStore()
         const chatStore = useChatStore()
         const userStore = useUserStore()
 
         const payload = data.payload
         const currentUserId = userStore.currentUser?.id
-        const isSelf = sameId(payload.senderId, currentUserId)
-        const duplicate = messageStore.getMessages(payload.chatId).some(m => sameId(m.id, payload.id))
+        const normalizedPayload = normalizeMessageAuthor(payload, currentUserId)
+        const hasMemoryConflict = message => messageStore.getMessages(message.chatId).some(m =>
+            resolveMessageAuthor(m) && ((sameId(m.id, message.id) && !sameMessageIdentity(m, message)) ||
+                (!resolveMessageAuthor(message) && message.clientMsgId && sameId(m.clientMsgId, message.clientMsgId))))
+        if (hasMemoryConflict(normalizedPayload)) return
 
-        const msg = {
+        // CANONICAL_ORDINARY_MIN1P1T_ENTRY_BEGIN — snapshots are guards, never cache/message facts.
+        const chatId = payload.chatId, account = userStore.captureSession()
+        const messageMap = messageStore.messages, messageArray = messageMap[chatId]
+        const chatGeneration = messageStore.getChatGeneration(chatId)
+        const keyOf = message => messageAckKey({ ...message, chatId: message.chatId ?? chatId },
+            { fallbackUserId: message.senderId })
+        const sameActor = (left, right) => {
+            const a = resolveMessageAuthor(left), b = resolveMessageAuthor(right)
+            return a != null && b != null && a.type === b.type && sameId(a.id, b.id)
+        }
+        const sameRequest = (row, message) => {
+            const key = keyOf(message)
+            return sameId(row.id, message.id) || (key != null && keyOf(row) === key) || sameMessageIdentity(row, message)
+        }
+        const memoryMatch = (row, message) => sameRequest(row, message) ||
+            (!message.clientMsgId && isMessageSelf(message, currentUserId) &&
+                String(row.id).startsWith('temp-') && sameActor(row, message) && row.content === message.content)
+        const compatible = (row, message) => {
+            const a = resolveMessageAuthor(row), b = resolveMessageAuthor(message)
+            return sameId(row.chatId ?? chatId, chatId) && (a == null || b == null || sameActor(row, message))
+                && (!row.clientMsgId || !message.clientMsgId || sameId(row.clientMsgId, message.clientMsgId))
+                && (row.id == null || message.id == null || String(row.id).startsWith('temp-') || sameId(row.id, message.id))
+        }
+        const originalRows = (messageArray || []).map(row => {
+            const author = resolveMessageAuthor(row)
+            return { ref: row, id: row.id, chatId: row.chatId ?? chatId, clientMsgId: row.clientMsgId,
+                author: author ? { type: author.type, id: author.id } : null, content: row.content }
+        })
+        const originalTargets = originalRows.filter(row => sameRequest(row, normalizedPayload))
+        if (originalTargets.length > 1 || originalTargets.some(row => !compatible(row, normalizedPayload))) return
+        const current = () => {
+            const latest = useUserStore(), now = latest.captureSession()
+            return latest === userStore && useMessageStore() === messageStore
+                && sameId(account.owner, latest.currentUser?.id)
+                && ['owner', 'token', 'revision', 'storedToken', 'storedUser'].every(field => account[field] === now[field])
+                && generation === this.generation && transport === this.client
+                && messageStore.messages === messageMap && messageMap[chatId] === messageArray
+                && chatGeneration === messageStore.getChatGeneration(chatId)
+        }
+        if (!current()) return
+        // CANONICAL_ORDINARY_MIN1P1T_ENTRY_END
+
+        let msg = {
             id: payload.id,
             chatId: payload.chatId,
             senderId: payload.senderId,
+            ...(Object.prototype.hasOwnProperty.call(normalizedPayload, 'author')
+                ? { author: normalizedPayload.author } : {}),
+            invokingUserId: payload.invokingUserId,
+            source: payload.source,
             senderName: payload.senderNickname,
             senderAvatar: resolveFileUrl(payload.senderAvatar),
             content: payload.content,
@@ -313,23 +453,82 @@ class WebSocketService {
             timestamp: payload.createdAt,
             createdAt: payload.createdAt,
             isRead: payload.isRead,
-            isSelf: isSelf,
+            isSelf: normalizedPayload.isSelf,
             revision: payload.revision,
             sequenceNumber: payload.sequenceNumber,
             clientMsgId: payload.clientMsgId,
             isEdited: payload.isEdited,
             editedAt: payload.editedAt,
             editCount: payload.editCount || 0,
-            canEdit: payload.canEdit,
-            canRecall: payload.canRecall,
+            canEdit: normalizedPayload.canEdit,
+            canRecall: normalizedPayload.canRecall,
             isRecalled: payload.isRecalled,
             recalledAt: payload.recalledAt,
             replyToMessageId: payload.replyToMessageId,
-            replyToMessage: payload.replyToMessage,
+            replyToMessage: normalizedPayload.replyToMessage,
             reactions: payload.reactions || [],
             deliveredCount: payload.deliveredCount || 0,
             readCount: payload.readCount || 0
         }
+
+        // Accept and read the canonical row before any observable memory/chat effects.
+        // Undefined is safeWrite's existing memory-only fallback, not an identity rejection.
+        // CANONICAL_ORDINARY_MIN1P1T_ACCEPT_BEGIN
+        const accepted = await offlineStore.acceptMessage(msg, currentUserId)
+        if (!current() || accepted === null) return
+        if (accepted === undefined && offlineStore.isAvailable() !== false) {
+            throw new Error('CHAT_MESSAGE acceptance missing while cache is available')
+        }
+        if (accepted !== undefined && (!accepted || typeof accepted !== 'object' || Array.isArray(accepted))) {
+            throw new Error('CHAT_MESSAGE canonical acceptance missing')
+        }
+        msg = normalizeMessageAuthor(accepted === undefined ? msg : {
+            ...accepted,
+            type: accepted.type || accepted.messageType?.toUpperCase() || 'TEXT',
+            timestamp: accepted.timestamp ?? accepted.createdAt,
+            senderName: accepted.senderName || accepted.senderNickname,
+            senderAvatar: resolveFileUrl(accepted.senderAvatar)
+        }, currentUserId)
+        if (!positiveIdentity(msg.id) || !sameId(msg.chatId, chatId)
+            || (payload.id != null && !sameId(msg.id, payload.id))
+            || (payload.clientMsgId && !sameId(msg.clientMsgId, payload.clientMsgId))) return
+        const incomingAuthor = resolveMessageAuthor(normalizedPayload), canonicalAuthor = resolveMessageAuthor(msg)
+        if (incomingAuthor ? !sameActor(normalizedPayload, msg) :
+            Object.prototype.hasOwnProperty.call(normalizedPayload, 'author') && canonicalAuthor != null) return
+        if (hasMemoryConflict(msg)) return
+
+        const expected = originalRows.filter(row => memoryMatch(row, msg))
+        const actual = messageStore.getMessages(chatId).filter(row => memoryMatch(row, msg))
+        if (expected.length > 1 || actual.length !== expected.length
+            || (originalTargets[0] && expected[0] !== originalTargets[0])) return
+        const before = expected[0], live = actual[0]
+        if (live && (live !== before.ref || !compatible(live, msg)
+            || (before.id !== live.id && !sameId(before.id, live.id))
+            || (before.clientMsgId !== live.clientMsgId && !sameId(before.clientMsgId, live.clientMsgId))
+            || !sameId(before.chatId, live.chatId ?? chatId)
+            || (before.author == null ? resolveMessageAuthor(live) != null : !sameActor(before, live)))) return
+        const revisionOf = value => {
+            if (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)) return null
+            if (typeof value !== 'number' && (typeof value !== 'string' || !/^[0-9]+$/.test(value))) return null
+            try { return BigInt(value) } catch { return null }
+        }
+        if (live) {
+            const next = revisionOf(msg.revision), have = revisionOf(live.revision)
+            if (msg.revision != null && next == null) return
+            if (have != null && (next != null ? next < have :
+                ['content', 'type', 'fileUrl', 'isEdited', 'editedAt', 'editCount', 'isRecalled', 'recalledAt', 'reactions'].some(field => {
+                    if (msg[field] === undefined) return false
+                    const prior = field === 'type' ? (live.type || live.messageType?.toUpperCase() || 'TEXT') :
+                        field === 'editCount' ? (live.editCount || 0) : field === 'reactions' ? (live.reactions || []) : live[field]
+                    if (field === 'isEdited' || field === 'isRecalled') return Boolean(msg[field]) !== Boolean(prior)
+                    return JSON.stringify(msg[field] ?? null) !== JSON.stringify(prior ?? null)
+                }))) return
+        }
+        if (!current()) return
+        // CANONICAL_ORDINARY_MIN1P1T_ACCEPT_END
+        const isSelf = msg.isSelf
+        const duplicate = messageStore.getMessages(msg.chatId).some(m =>
+            !String(m.id).startsWith('temp-') && sameMessageIdentity(m, msg))
 
         // If the user previously hid this chat, a new inbound message
         // resurrects it (matches WhatsApp/WeChat behavior).
@@ -359,13 +558,13 @@ class WebSocketService {
             messageStore.addMessage(msg.chatId, msg)
         }
 
-        // Receipt is only emitted after the accepted DTO has reached local storage.
-        await offlineStore.saveMessage(msg)
-        if (generation !== this.generation || !sameId(currentUserId, useUserStore().currentUser?.id)) return
-        if (!isSelf && offlineStore.isAvailable()) {
+        // Receipts require successful cache acceptance; memory-only mode stays usable.
+        if (!isSelf && accepted !== undefined && offlineStore.isAvailable()) {
             apiClient.post(`/messages/${msg.id}/delivered`).catch(() => {})
             if (sameId(chatStore.selectedChatId, msg.chatId) && document.visibilityState === 'visible') {
-                apiClient.put(`/messages/chat/${msg.chatId}/read`).catch(() => {})
+                const context = this.captureReadTransport()
+                if (context) chatStore.markVisibleChatAsRead(msg.chatId, context)
+                    .catch(e => console.warn('[WebSocket] Visible bounded read failed', e))
             }
         }
         if (duplicate) return
@@ -375,10 +574,9 @@ class WebSocketService {
             lastMessageTime: msg.createdAt
         })
 
-        // Increment unread count if not current chat
-        if (!isSelf && chatStore.selectedChatId !== msg.chatId) {
-            chatStore.incrementUnreadCount(msg.chatId)
-
+        // Active/visible does not prove read: retain this new unread until a current owned GET proves otherwise.
+        if (!isSelf) chatStore.incrementUnreadCount(msg.chatId)
+        if (!isSelf && !sameId(chatStore.selectedChatId, msg.chatId)) {
             const settings = useSettingsStore()
             // The settings switch is authoritative: an explicit "off" wins.
             if (window.electronAPI && settings.shouldNotify()) {
@@ -391,112 +589,176 @@ class WebSocketService {
     /**
      * Handle MESSAGE_ACK from server (confirms message was persisted).
      */
-    handleMessageAck(data) {
-        const { clientMsgId, serverMsgId, chatId, sequenceNumber } = data.payload
-        if (!clientMsgId) return
-
-        // Resolve pending ACK promise
-        const pending = this.pendingAcks.get(clientMsgId)
-        if (pending) {
-            const settings = useSettingsStore()
-            if (settings.ready && settings.soundEnabled) playSendSound()
-            clearTimeout(pending.timeout)
-            pending.resolve({ serverMsgId, chatId, sequenceNumber })
-            this.pendingAcks.delete(clientMsgId)
-        }
-
-        // Update the optimistic message with server-assigned ID
-        const messageStore = useMessageStore()
-        messageStore.updateMessageByClientMsgId(chatId, clientMsgId, {
-            id: serverMsgId,
-            sequenceNumber,
-            status: 'sent', failed: false
+    async handleMessageAck(data) {
+        const userStore = useUserStore(), currentUserId = userStore.currentUser?.id
+        const match = matchPendingAck(this.pendingAcks, data, {
+            currentUserId,
+            generation: this.generation,
+            transport: this.client
         })
-        offlineStore.acknowledgePending(clientMsgId).catch(() => {})
+        if (!match) return
+        const { key, author, pending } = match
+        const payload = { ...data.payload }, ack = { payload: { ...payload, author } }
+        const account = userStore.captureSession(), generation = this.generation, transport = this.client
+        const current = () => {
+            const latest = useUserStore(), now = latest.captureSession()
+            const active = matchPendingAck(this.pendingAcks, ack, {
+                currentUserId: latest.currentUser?.id, generation: this.generation, transport: this.client
+            })
+            return latest === userStore && generation === this.generation && transport === this.client
+                && ['owner', 'token', 'revision', 'storedToken', 'storedUser'].every(field => account[field] === now[field])
+                && active?.pending === pending
+        }
+        if (!current()) return
+        const messageStore = useMessageStore()
+        let memoryCurrent = current
+        const updated = await messageStore.updateMessageByClientMsgId(payload.chatId, payload.clientMsgId, {
+            author,
+            id: payload.serverMsgId,
+            sequenceNumber: payload.sequenceNumber,
+            status: 'sent',
+            failed: false
+        }, current, async messageCurrent => {
+            memoryCurrent = messageCurrent
+            if (!messageCurrent()) throw new Error('ACK context changed before queue maintenance')
+            // Canonical acceptance and queue maintenance are separate original
+            // transactions. Neither is claimed as an atomic group or by receipt.
+            // Explicit disabled-cache acceptance skips persistent queue maintenance.
+            if (!offlineStore.isAvailable()) return
+            const acknowledged = await offlineStore.acknowledgePending(pending.identity, messageCurrent)
+            if (!messageCurrent()) throw new Error('ACK context changed during queue maintenance')
+            if (acknowledged === undefined) {
+                if (offlineStore.isAvailable()) throw new Error('ACK queue result missing while cache is available')
+                // Only safeWrite's original fatal/disabled result is memory-only.
+            } else if (typeof acknowledged !== 'boolean') {
+                throw new Error('ACK queue result invalid')
+            }
+            // False is an unmatched queue, not proof of deletion. It does not
+            // invalidate a still-current canonical server ACK. Nonfatal rejection
+            // propagates instead, deferring local settlement without denying it.
+        })
+        if (!updated || !memoryCurrent()) return
+        clearTimeout(pending.timeout)
+        this.pendingAcks.delete(key)
+        pending.resolve({
+            serverMsgId: payload.serverMsgId,
+            chatId: payload.chatId,
+            sequenceNumber: payload.sequenceNumber,
+            author
+        })
+        const settings = useSettingsStore()
+        if (settings.ready && settings.soundEnabled) playSendSound()
     }
 
     /**
      * Handle MESSAGE_DELIVERED (message reached recipient).
      */
     handleMessageDelivered(data) {
-        const { messageId, chatId, userId } = data.payload
+        const { messageId, chatId, userId, revision } = data.payload || {}
         const messageStore = useMessageStore()
-        messageStore.markMessageDelivered(chatId, messageId)
         const msg = messageStore.getMessages(chatId).find(m => sameId(m.id, messageId))
-        if (msg && userId != null) {
-            const ids = new Set(msg.deliveredUserIds || [])
+        if (!msg) return false
+        const updates = { status: 'delivered' }
+        if (revision != null) updates.revision = revision
+        if (userId != null) {
+            const ids = new Set((msg.deliveredUserIds || []).map(String))
             ids.add(String(userId))
-            messageStore.updateMessage(chatId, messageId, { deliveredUserIds: [...ids], deliveredCount: Math.max(msg.deliveredCount || 0, ids.size) })
+            updates.deliveredUserIds = [...ids]
+            updates.deliveredCount = Math.max(msg.deliveredCount || 0, ids.size)
         }
+        // Receipt status and its counts share one revision check and one write.
+        // A rejected old delivery must not leak through an unversioned update.
+        return messageStore.updateMessage(chatId, messageId, updates)
     }
 
     /**
      * Handle MESSAGE_DELIVERY_FAILED.
      */
     handleMessageDeliveryFailed(data) {
-        const { clientMsgId, chatId, error } = data.payload
-        console.error('Message delivery failed:', error)
+        const payload = data?.payload
+        const currentUserId = useUserStore().currentUser?.id
+        const author = resolveAckAuthor(payload, { fallbackUserId: currentUserId })
+        const key = messageAckKey(payload, { fallbackUserId: currentUserId })
+        if (!author || !key) return
+        console.error('Message delivery failed:', payload.error)
 
-        const pending = this.pendingAcks.get(clientMsgId)
-        if (pending) {
+        const pending = this.pendingAcks.get(key)
+        if (pending && pending.key === key && pending.generation === this.generation &&
+            pending.transport === this.client && sameId(pending.ownerId, currentUserId)) {
+            clearTimeout(pending.timeout)
+            this.pendingAcks.delete(key)
             const settings = useSettingsStore()
             if (settings.ready && settings.soundEnabled) playErrorSound()
-            clearTimeout(pending.timeout)
-            pending.reject(new Error(error))
-            this.pendingAcks.delete(clientMsgId)
+            pending.reject(new Error(payload.error || 'Message delivery failed'))
+            offlineStore.updatePendingState(pending.identity, 'failed').catch(() => {})
         }
 
         const messageStore = useMessageStore()
-        if (clientMsgId) {
-            messageStore.markMessageFailed(chatId, clientMsgId)
-        } else {
-            messageStore.markLastMessageFailed(chatId)
-        }
+        messageStore.markMessageFailed(payload.chatId, payload.clientMsgId, author)
     }
 
     handleMessageUpdated(data) {
         const payload = data.payload
         if (!payload?.chatId || !payload?.id) return
+        if (Object.prototype.hasOwnProperty.call(payload, 'author') && !resolveAckAuthor(payload)) return
+        const normalizedPayload = normalizeMessageAuthor(payload, useUserStore().currentUser?.id)
         const messageStore = useMessageStore()
-        const userStore = useUserStore()
-        messageStore.updateMessage(payload.chatId, payload.id, {
+        const accepted = messageStore.updateMessage(payload.chatId, payload.id, {
             content: payload.content,
-            type: payload.messageType?.toUpperCase() || 'TEXT',
+            ...(payload.messageType != null ? { type: payload.messageType.toUpperCase() } : {}),
             fileUrl: payload.fileUrl,
             isEdited: payload.isEdited,
             editedAt: payload.editedAt,
-            editCount: payload.editCount || 0,
+            ...(payload.editCount != null ? { editCount: payload.editCount } : {}),
             canEdit: payload.canEdit,
             canRecall: payload.canRecall,
             isRecalled: payload.isRecalled,
             recalledAt: payload.recalledAt,
-            reactions: payload.reactions || [],
+            author: normalizedPayload.author,
+            ...(payload.reactions != null ? { reactions: payload.reactions } : {}),
             replyToMessageId: payload.replyToMessageId,
-            replyToMessage: payload.replyToMessage,
-            isSelf: payload.senderId === userStore.currentUser?.id
+            replyToMessage: normalizedPayload.replyToMessage,
+            isSelf: normalizedPayload.isSelf,
+            ...(payload.revision != null ? { revision: payload.revision } : {})
         })
+        if (!accepted) return
 
-        // When a message is recalled, refresh the chat-list preview so it no
-        // longer shows the recalled content. Prefer the latest still-valid
-        // message. Only recompute when this chat's messages are loaded, so we
-        // never clobber a correct preview for a chat we haven't opened.
-        if (payload.isRecalled) {
-            const chatStore = useChatStore()
-            const msgs = messageStore.getMessages(payload.chatId)
-            if (msgs && msgs.length) {
-                const lastValid = [...msgs].reverse().find(m => !m.isRecalled)
-                chatStore.updateChat(payload.chatId, {
-                    lastMessage: lastValid ? (lastValid.content || '') : i18n.global.t('chat.messageRecalled')
-                })
+        const messages = messageStore.getMessages(payload.chatId)
+        const timestamp = message => Date.parse(message.createdAt || message.timestamp) || 0
+        const isNewer = (left, right) => {
+            if (left.sequenceNumber != null && right.sequenceNumber != null) {
+                try {
+                    const a = BigInt(left.sequenceNumber), b = BigInt(right.sequenceNumber)
+                    if (a !== b) return a > b
+                } catch { /* legacy/pending rows use timestamp order */ }
             }
+            return timestamp(left) > timestamp(right)
         }
+        const newest = messages.reduce((latest, message) =>
+            !latest || isNewer(message, latest) ? message : latest, null)
+        if (!newest || !sameId(newest.id, payload.id)) return
+
+        const chatStore = useChatStore()
+        const chat = chatStore.chats.find(item => sameId(item.id, payload.chatId))
+        if (!chat) return
+        const previewId = chat.lastMessageId ?? (typeof chat.lastMessage === 'object' ? chat.lastMessage?.id : null)
+        if (previewId != null && !sameId(previewId, newest.id)) return
+        const previewTime = Date.parse(chat.lastMessageTime || chat.lastMessageAt) || 0
+        // A cache window can lag the chat snapshot (or a newer local send).
+        if (previewId == null && previewTime > timestamp(newest)) return
+
+        // An edit or recall changes only the current newest preview, not its
+        // timestamp, unread count, membership, author metadata, or other chats.
+        chatStore.updateChat(chat.id, {
+            lastMessage: newest.isRecalled ? i18n.global.t('chat.messageRecalled') : (newest.content || '')
+        })
     }
 
     handleMessageReactionUpdated(data) {
-        const { chatId, messageId, reactions } = data.payload || {}
+        const { chatId, messageId, reactions, revision } = data.payload || {}
         if (!chatId || !messageId) return
         const messageStore = useMessageStore()
-        messageStore.updateReactions(chatId, messageId, reactions || [])
+        messageStore.updateReactions(chatId, messageId, reactions || [], revision)
     }
 
     /**
@@ -517,22 +779,91 @@ class WebSocketService {
     /**
      * Handle read receipt via unified channel.
      */
-    handleReadReceipt(data) {
-        const { chatId, userId, messageId } = data.payload
-        const messageStore = useMessageStore()
-        const currentUserId = useUserStore().currentUser?.id
-        const targets = messageStore.getMessages(chatId).filter(m => messageId == null || messageId === 'all' || sameId(m.id, messageId))
-        for (const msg of targets) {
-            if (sameId(msg.senderId, userId)) continue
-            const ids = new Set(msg.readUserIds || [])
-            if (userId != null) ids.add(String(userId))
-            messageStore.updateMessage(chatId, msg.id, {
-                isRead: sameId(userId, currentUserId) ? true : msg.isRead,
-                readUserIds: [...ids], readCount: Math.max(msg.readCount || 0, ids.size)
-            })
+    async handleReadReceipt(data) {
+        const context = this.captureReadTransport(), payload = data?.payload
+        const messageStore = useMessageStore(), chatStore = useChatStore(), userStore = useUserStore()
+        const ignored = () => ({ status: 'IGNORED' })
+        if (!context || !payload || Array.isArray(payload)) return ignored()
+        let chatId, userId, revision, boundary, state, mode
+        const positive = value => {
+            const id = canonicalUnsignedDecimal(value)
+            if (id === '0') throw new TypeError('Read event ID must be positive')
+            return id
         }
-        if (sameId(userId, currentUserId)) useChatStore().updateChat(chatId, { unreadCount: 0 })
+        try {
+            chatId = positive(payload.chatId); userId = positive(payload.userId)
+            revision = positive(payload.revision); mode = payload.readMode
+            if ((data.type != null && data.type !== 'MESSAGE_READ') || (data.chatId != null && !sameId(data.chatId, chatId)) ||
+                payload.reader?.type !== 'USER' || positive(payload.reader.id) !== userId ||
+                !['SINGLE_MESSAGE', 'THROUGH_MESSAGE', 'ALL_MESSAGES'].includes(mode)) return ignored()
+            state = normalizeMessageReadState(payload.state, { chatId, userId })
+            boundary = Object.freeze({ messageId: positive(payload.boundary?.messageId), sequenceNumber: positive(payload.boundary?.sequenceNumber) })
+            if (state.proof !== 'PROVEN' || state.revision !== revision || canonicalUnsignedDecimal(payload.unreadCount) !== state.unreadCount ||
+                !state.latest || BigInt(boundary.sequenceNumber) > BigInt(state.latest.sequenceNumber) ||
+                (boundary.sequenceNumber === state.latest.sequenceNumber && BigInt(boundary.messageId) > BigInt(state.latest.messageId))) return ignored()
+            if (mode === 'ALL_MESSAGES' ? payload.messageId !== 'all' || boundary.messageId !== state.latest.messageId ||
+                boundary.sequenceNumber !== state.latest.sequenceNumber : positive(payload.messageId) !== boundary.messageId) return ignored()
+            const chat = chatStore.chats.find(item => sameId(item.id, chatId))
+            if (!chat || (chat.members?.length && !chat.members.some(member => sameId(member.id ?? member.userId, userId)))) return ignored()
+            const known = Object.values(messageStore.messages).flat().filter(message => sameId(message.id, boundary.messageId))
+            if (known.some(message => !sameId(message.chatId, chatId) || positive(message.sequenceNumber) !== boundary.sequenceNumber ||
+                (message.revision != null && BigInt(canonicalUnsignedDecimal(message.revision)) > BigInt(revision)))) return ignored()
+        } catch { return ignored() }
+        if (chatStore.observeChatReadEvent(chatId, revision) == null) return ignored()
+        // These fields are OBSERVED only. All hole filling/current USER counts come from the existing owned pipeline.
+        const observed = Object.freeze({ readMode: mode, boundary, state, revision })
+        const result = await chatStore.syncChatReadState(chatId, context)
+        const stores = { userStore, chatStore, messageStore, contactStore: useContactStore() }
+        const check = () => {
+            context.assertCurrent()
+            if (!syncService.isDeltaSyncReceiptCurrent(stores, result.receipt) ||
+                !chatStore.chats.some(chat => sameId(chat.id, chatId))) {
+                throw Object.assign(new Error('Read receipt no longer current'), { code: 'CHAT_READ_CANCELLED' })
+            }
+        }
+        check()
+        if (result.status !== 'CURRENT' || sameId(userId, userStore.currentUser?.id)) return { ...result, observed }
 
+        // Preserve the original other-recipient sender receipts, but never mark the current USER read
+        // or stamp event revisions onto messages that the server did not change.
+        const targets = messageStore.getMessages(chatId).filter(message => {
+            try {
+                const id = positive(message.id), sequence = positive(message.sequenceNumber)
+                if (message.revision != null && BigInt(canonicalUnsignedDecimal(message.revision)) > BigInt(revision)) return false
+                return mode === 'SINGLE_MESSAGE' ? id === boundary.messageId && sequence === boundary.sequenceNumber :
+                    BigInt(sequence) < BigInt(boundary.sequenceNumber) ||
+                    (sequence === boundary.sequenceNumber && BigInt(id) <= BigInt(boundary.messageId))
+            } catch { return false }
+        }).filter(message => !isMessageSelf(message, userId))
+        const namespace = getCacheDatabase(), staged = []
+        let transaction
+        const abort = () => { if (transaction?.active !== false) transaction?.abort() }
+        context.signal.addEventListener('abort', abort, { once: true })
+        try {
+            check()
+            await namespace.transaction('rw', namespace.messages, async tx => {
+                transaction = tx
+                for (const message of targets) {
+                    check()
+                    const ids = new Set((message.readUserIds || []).map(String)); ids.add(userId)
+                    const candidate = { ...message, readUserIds: [...ids], readCount: Math.max(message.readCount || 0, ids.size) }
+                    const accepted = await offlineStore.acceptMessage(candidate, userStore.currentUser.id)
+                    check()
+                    if (!accepted || offlineStore.isAvailable() !== true || !sameMessageIdentity(message, accepted) || !sameId(accepted.chatId, chatId)) {
+                        throw Object.assign(new Error('Read receipt cache acceptance failed'), { code: 'CHAT_READ_CACHE_UNAVAILABLE' })
+                    }
+                    staged.push(accepted)
+                }
+                check()
+            })
+            check()
+        } finally { context.signal.removeEventListener('abort', abort) }
+        for (const message of staged) {
+            check()
+            messageStore.updateMessage(chatId, message.id, { readUserIds: message.readUserIds, readCount: message.readCount,
+                revision: message.revision }) // Only the actual cache/delta revision, never the observed event revision.
+        }
+        return { ...result, observed }
     }
 
     /**
@@ -832,37 +1163,83 @@ class WebSocketService {
     sendMessage(chatId, senderId, content, messageType = 'text', fileUrl = null, replyToMessageId = null, requestId = null) {
         const clientMsgId = requestId || generateClientMsgId()
         const generation = this.generation
-        const current = () => generation === this.generation && sameId(senderId, this.currentUserId) && sameId(senderId, useUserStore().currentUser?.id)
+        const ownerId = useUserStore().currentUser?.id
+        const current = () => generation === this.generation && sameId(senderId, this.currentUserId) &&
+            sameId(senderId, useUserStore().currentUser?.id)
         const payload = { chatId, senderId, content, messageType, fileUrl, replyToMessageId, clientMsgId }
+        let pendingIdentity = null
+        let pendingStateOwned = false
         const promise = (async () => {
-            if (!sameId(senderId, useUserStore().currentUser?.id)) throw new Error('Account changed')
-            await offlineStore.queuePendingMessage(payload)
-            const queued = (await offlineStore.getPendingMessages()).find(m => m.clientMsgId === clientMsgId)
+            if (!sameId(senderId, ownerId) || !sameId(senderId, useUserStore().currentUser?.id)) {
+                throw new Error('Account changed')
+            }
+            await offlineStore.queuePendingMessage(payload, ownerId)
+            const queued = (await offlineStore.getPendingMessages(ownerId)).find(m =>
+                String(m.clientMsgId) === String(clientMsgId))
+            if (!queued && offlineStore.isAvailable()) throw new Error('Pending message missing')
+            if (queued && Object.prototype.hasOwnProperty.call(queued, 'author')) {
+                const queuedAuthor = resolveAckAuthor(queued)
+                if (!queuedAuthor || queuedAuthor.type !== 'USER' || !sameId(queuedAuthor.id, queued.senderId)) {
+                    throw new Error('AGENT send path is not supported')
+                }
+            }
             if (queued) {
-                for (const key of ['chatId', 'senderId', 'content', 'messageType', 'fileUrl', 'replyToMessageId']) payload[key] = queued[key]
+                for (const key of ['chatId', 'senderId', 'content', 'messageType', 'fileUrl', 'replyToMessageId', 'clientMsgId']) {
+                    payload[key] = queued[key]
+                }
             }
             if (!current() || !this.connected) throw new Error('Not connected')
-            await offlineStore.updatePendingState(clientMsgId, 'sending')
-            if (!current()) throw new Error('Account changed')
-            if (this.pendingAcks.has(clientMsgId)) throw new Error('Request already sending')
+
+            pendingIdentity = pendingIdentityFromPayload(payload, ownerId)
+            if (!pendingIdentity) throw new Error('Invalid USER message identity')
+            const key = messageAckKey(pendingIdentity)
+            if (this.pendingAcks.has(key)) throw new Error('Request already sending')
+            if (offlineStore.isAvailable()) {
+                const stateUpdated = await offlineStore.updatePendingState(pendingIdentity, 'sending')
+                if (!stateUpdated) throw new Error('Pending message missing')
+                pendingStateOwned = true
+            }
+            if (!current()) {
+                throw new Error('Account changed')
+            }
+            const transport = this.client
+            if (!transport) throw new Error('Not connected')
+
             return new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => {
-                    this.pendingAcks.delete(clientMsgId)
-                    reject(new Error('Message ACK timeout'))
+                const entry = {
+                    key,
+                    identity: pendingIdentity,
+                    ownerId: String(ownerId),
+                    expectedAuthor: pendingIdentity.author,
+                    generation,
+                    transport,
+                    resolve,
+                    reject,
+                    timeout: null
+                }
+                entry.timeout = setTimeout(() => {
+                    expirePendingAck(this.pendingAcks, key, entry, {
+                        currentUserId: useUserStore().currentUser?.id,
+                        generation: this.generation,
+                        transport: this.client
+                    })
                 }, 10000)
                 // Register before publishing: a fast ACK must never be missed.
-                this.pendingAcks.set(clientMsgId, { resolve, reject, timeout })
+                this.pendingAcks.set(key, entry)
                 try {
-                    this.client.publish({ destination: '/app/chat.sendMessage', body: JSON.stringify(payload) })
+                    transport.publish({ destination: '/app/chat.sendMessage', body: JSON.stringify(payload) })
                 } catch (error) {
-                    clearTimeout(timeout)
-                    this.pendingAcks.delete(clientMsgId)
-                    reject(error)
+                    if (this.pendingAcks.get(key) === entry && entry.generation === this.generation) {
+                        clearTimeout(entry.timeout)
+                        this.pendingAcks.delete(key)
+                        reject(error)
+                    }
                 }
             })
         })().catch(async error => {
-            if (sameId(senderId, useUserStore().currentUser?.id) && generation === this.generation) {
-                await offlineStore.updatePendingState(clientMsgId, 'failed').catch(() => {})
+            if (pendingStateOwned && pendingIdentity && generation === this.generation &&
+                sameId(ownerId, useUserStore().currentUser?.id)) {
+                await offlineStore.updatePendingState(pendingIdentity, 'failed').catch(() => {})
             }
             throw error
         })
@@ -987,8 +1364,19 @@ class WebSocketService {
         this.lastHeartbeatResponse = Date.now()
     }
 
+    rejectPendingAcks(error) {
+        for (const [, pending] of this.pendingAcks) {
+            clearTimeout(pending.timeout)
+            pending.reject(error)
+        }
+        this.pendingAcks.clear()
+    }
+
     disconnect() {
         ++this.generation
+        this.readController?.abort()
+        this.readController = null
+        this.readSession = null
         this.stopOwnerWatch?.()
         this.stopOwnerWatch = null
         clearTimeout(this.reconnectTimer)
@@ -1003,11 +1391,7 @@ class WebSocketService {
         }
 
         // Clear pending ACKs
-        for (const [, pending] of this.pendingAcks) {
-            clearTimeout(pending.timeout)
-            pending.reject(new Error('Disconnected'))
-        }
-        this.pendingAcks.clear()
+        this.rejectPendingAcks(new Error('Disconnected'))
 
         if (this.client) {
             this.client.deactivate()

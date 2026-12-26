@@ -1,5 +1,6 @@
 <template>
-  <div class="message-list" ref="listRef" @scroll="handleScroll">
+  <div class="message-list" ref="listRef" tabindex="0" @scroll="handleScroll"
+    @wheel.passive="noteUserScroll" @touchmove.passive="noteUserScroll" @pointerdown="noteUserScroll" @keydown="noteUserScroll">
     <el-button v-if="pendingNew" class="new-message-notice" @click="scrollToBottom" aria-live="polite">{{ pendingNew }} ↓</el-button>
     <div class="message-stream" ref="streamRef">
     <el-button v-if="hasOlder && !loadingOlder" class="older-message-entry" :aria-label="$t('historyLoadOlder')" @click="$emit('loadMore')">{{ $t('historyLoadOlder') }} ↑</el-button>
@@ -11,22 +12,22 @@
         :aria-label="$t('historyLoadOlder')"
       />
     </div>
-    <template v-for="(msg, i) in messages" :key="msg.id">
+    <template v-for="(msg, i) in messages" :key="messageTailKey(msg)">
     <div v-if="startsNewDay(i)" class="date-divider">
       <span class="date-pill">{{ formatDayLabel(msg.timestamp) }}</span>
     </div>
     <div
       class="message-wrapper" :data-message-id="msg.id"
-      :class="{ 'sent': msg.isSelf, 'grouped': isGroupedWithPrev(i), 'picker-open': openPicker === msg.id }"
+      :class="{ 'sent': isSelfMessage(msg), 'grouped': isGroupedWithPrev(i), 'picker-open': openPicker === msg.id }"
     >
       <!-- Avatar for received messages; no portrait → monochrome initial -->
-      <div v-if="!msg.isSelf" class="message-avatar">
+      <div v-if="!isSelfMessage(msg)" class="message-avatar">
         <IdentityAvatar :src="msg.senderAvatar" :entity-id="msg.senderId" :label="msg.senderName" :size="32" class="clickable-avatar" @click="handleAvatarClick(msg.senderId)" />
       </div>
 
       <div class="message-content">
-        <div class="message-meta" :class="{ 'meta-sent': msg.isSelf }">
-          <span class="head-name">{{ msg.isSelf ? $t('group.me') : msg.senderName }}</span>
+        <div class="message-meta" :class="{ 'meta-sent': isSelfMessage(msg) }">
+          <span class="head-name">{{ messageAuthorLabel(msg, userStore.currentUser?.id, { selfLabel: $t('group.me'), unknownLabel: $t('chat.unknownUser') }) }}</span>
           <span class="message-time">{{ formatTime(msg.timestamp) }}</span>
           <button
             v-if="msg.isEdited && !msg.isRecalled"
@@ -35,15 +36,15 @@
             @click="$emit('viewEditHistory', msg)"
           >{{ $t('chat.editedCount', { count: msg.editCount || 1 }) }}</button>
           <!-- Sending indicator -->
-          <span v-if="msg.isSelf && msg.status === 'sending'" class="sending-status" :title="$t('chat.sending')">
+          <span v-if="isSelfMessage(msg) && msg.status === 'sending'" class="sending-status" :title="$t('chat.sending')">
             <el-icon :size="14" class="spin"><Loading /></el-icon>
           </span>
           <!-- Failed indicator (click to resend) -->
-          <button v-else-if="msg.isSelf && msg.failed" class="failed-status" :title="$t('chat.clickToResend')" @click="$emit('resend', msg)">
+          <button v-else-if="isSelfMessage(msg) && msg.failed" class="failed-status" :title="$t('chat.clickToResend')" @click="$emit('resend', msg)">
             <el-icon :size="16"><WarningFilled /></el-icon>
           </button>
           <!-- Read status -->
-          <span v-else-if="msg.isSelf" class="read-status">
+          <span v-else-if="isSelfMessage(msg)" class="read-status">
             <svg v-if="msg.read || msg.readCount > 0" class="check-icon read" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <path d="M2 12l5 5L20 4M7 12l5 5L22 4" />
             </svg>
@@ -68,6 +69,25 @@
               :aria-label="$t('chat.ai.replySuggest')"
               @click="$emit('suggestReply', msg)"
             ><span class="material-symbols-outlined">quickreply</span></button>
+            <el-button
+              v-if="canGenerateAgentDraft(msg)"
+              text
+              class="inline-action agent-draft-action"
+              :disabled="agentDraftBusy"
+              :title="`为 @${agentDraftBinding.agentId} 生成草稿（不会发送）`"
+              :aria-label="`为 @${agentDraftBinding.agentId} 生成助手回复草稿`"
+              @click="generateAgentDraft(msg)"
+            >@{{ agentDraftBinding.agentId }}</el-button>
+            <el-dropdown v-if="canSummarizeFrom(msg)" trigger="click"
+              @visible-change="visible => captureSummaryMenu(msg, visible)"
+              @command="command => command === 'summary-from' && summarizeFrom(msg)">
+              <el-button text class="inline-action" :disabled="summaryBusy" title="消息菜单" aria-label="消息菜单" aria-haspopup="menu">
+                <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu><el-dropdown-item command="summary-from" :disabled="summaryBusy">从这里总结</el-dropdown-item></el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <button class="inline-action" :title="$t('chat.reply')" :aria-label="$t('chat.reply')" @click="$emit('reply', msg)"><span class="material-symbols-outlined">reply</span></button>
             <el-popover
               placement="top"
@@ -94,18 +114,18 @@
             <button v-if="canRecallMessage(msg)" class="inline-action danger" :title="$t('chat.recall')" :aria-label="$t('chat.recall')" @click="$emit('recall', msg)"><span class="material-symbols-outlined">undo</span></button>
           </div>
         </div>
-        <div class="message-bubble" :class="[msg.isSelf ? 'bubble-out' : 'bubble-in', { 'grp-cont': isGroupedWithPrev(i) }]">
+        <div class="message-bubble" :class="[isSelfMessage(msg) ? 'bubble-out' : 'bubble-in', { 'grp-cont': isGroupedWithPrev(i) }]">
 
           <div v-if="msg.replyToMessage" class="reply-preview">
             <span class="material-symbols-outlined reply-icon">reply</span>
             <div class="reply-body">
-              <span class="reply-author">{{ msg.replyToMessage.senderNickname || msg.replyToMessage.senderName || $t('chat.unknownUser') }}</span>
+              <span class="reply-author">{{ messageAuthorLabel(msg.replyToMessage, userStore.currentUser?.id, { unknownLabel: $t('chat.unknownUser') }) }}</span>
               <span class="reply-text">{{ msg.replyToMessage.isRecalled ? $t('chat.messageRecalled') : msg.replyToMessage.content }}</span>
             </div>
           </div>
 
           <div v-if="msg.isRecalled" class="message-recalled">
-            {{ msg.isSelf
+            {{ isSelfMessage(msg)
               ? $t('chat.messageRecalledByYou')
               : $t('chat.messageRecalledBy', { name: msg.senderName || $t('chat.unknownUser') }) }}
           </div>
@@ -208,7 +228,7 @@
           </div>
         </div>
 
-        <div v-if="msg.reactions?.length" class="reaction-row" :class="{ 'reaction-sent': msg.isSelf }">
+        <div v-if="msg.reactions?.length" class="reaction-row" :class="{ 'reaction-sent': isSelfMessage(msg) }">
           <button
             v-for="reaction in msg.reactions"
             :key="reaction.emoji"
@@ -240,8 +260,11 @@ import { SERVER_BASE_URL } from '@/services/runtimeConfig'
 import { fileAPI } from '@/services/api'
 import { useSettingsStore } from '@/stores/settings'
 import { useUserStore } from '@/stores/user'
+import { sameAccountSession } from '@/router/navigation'
 import { createMessageFiles } from '@/utils/messageFiles.mjs'
-import { codeBlockLines, copyToClipboard, isValidServerMessageId, splitMessageCodeBlocks } from './chatAi.mjs'
+import { agentMessageBindingKey, agentMessageReference, canonicalSummaryMessageId, summaryAnchorReference,
+  codeBlockLines, copyToClipboard, isValidServerMessageId, splitMessageCodeBlocks } from './chatAi.mjs'
+import { isMessageSelf, messageAuthorLabel, messageTailKey, sameMessageAuthor } from '@/utils/messageAuthor.mjs'
 
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
@@ -260,10 +283,14 @@ const props = defineProps({
   },
   chatId: { type: [String, Number], default: null },
   hasOlder: { type: Boolean, default: false },
-  loadingOlder: { type: Boolean, default: false }
+  loadingOlder: { type: Boolean, default: false },
+  agentDraftBinding: { type: Object, default: null },
+  agentDraftBusy: Boolean,
+  summaryBusy: Boolean,
+  summaryContextKey: { type: String, default: null }
 })
 
-const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend', 'loadMore', 'suggestReply'])
+const emit = defineEmits(['reply', 'edit', 'recall', 'react', 'viewEditHistory', 'resend', 'loadMore', 'suggestReply', 'agentDraft', 'summaryFrom', 'visibleReady'])
 
 const listRef = ref(null)
 const fileRevision = ref(0)
@@ -328,15 +355,13 @@ const messageCreatedMs = (msg) => {
   return Number.isFinite(t) ? t : 0
 }
 
-// Consecutive-message grouping: same sender within a short window collapses
-// avatar/name and tightens spacing for a cleaner, more mature thread look.
+// Consecutive-message grouping: same typed author within the existing short window.
 const GROUP_GAP_MS = 5 * 60 * 1000
 
 const isGroupedWithPrev = (i) => {
   const cur = props.messages[i]
   const prev = props.messages[i - 1]
-  if (!cur || !prev) return false
-  if (prev.senderId !== cur.senderId) return false
+  if (!cur || !prev || !sameMessageAuthor(cur, prev)) return false
   return (messageCreatedMs(cur) - messageCreatedMs(prev)) < GROUP_GAP_MS
 }
 
@@ -345,6 +370,49 @@ const canCopyMessage = (msg) =>
 
 const canSuggestReply = (msg) =>
   Boolean(canCopyMessage(msg) && isValidServerMessageId(msg.id))
+
+const canGenerateAgentDraft = msg => Boolean(canCopyMessage(msg) && agentMessageBindingKey(props.agentDraftBinding)
+  && String(props.agentDraftBinding.targetChatId) === String(props.chatId)
+  && String(props.agentDraftBinding.ownerUserId) === String(userStore.currentUser?.id)
+  && agentMessageReference(props.messages, msg.id, props.chatId))
+const generateAgentDraft = msg => {
+  if (props.agentDraftBusy || !canGenerateAgentDraft(msg)) return
+  // Structured selection of a bound actor and a real row, never an arbitrary body-text @Agent regex.
+  emit('agentDraft', { type: 'AGENT', actorId: props.agentDraftBinding.agentId,
+    sourceMessageId: msg.id, replyToMessageId: msg.id })
+}
+
+let summaryMenuTicket = null
+const clearSummaryMenu = () => { summaryMenuTicket = null }
+const canSummarizeFrom = msg => {
+  const id = canonicalSummaryMessageId(msg?.id), current = summaryAnchorReference(props.messages, id, props.chatId)
+  const rendered = summaryAnchorReference([msg], id, props.chatId)
+  return Boolean(userStore.isLoggedIn && props.summaryContextKey && current && rendered && current.key === rendered.key)
+}
+const captureSummaryMenu = (msg, visible) => {
+  if (!visible) return // A dropdown may hide before dispatching its command; the ticket is consumed below.
+  clearSummaryMenu()
+  if (props.summaryBusy || !canSummarizeFrom(msg)) return
+  const anchor = summaryAnchorReference(props.messages, msg.id, props.chatId)
+  summaryMenuTicket = { anchorMessageId: anchor.id, anchorKey: anchor.key, contextKey: props.summaryContextKey,
+    account: userStore.captureSession() }
+}
+const summarizeFrom = msg => {
+  const ticket = summaryMenuTicket
+  clearSummaryMenu() // Exactly one explicit command may consume this local menu selection.
+  if (props.summaryBusy || !ticket || !canSummarizeFrom(msg)) return
+  const account = userStore.captureSession(), anchor = summaryAnchorReference(props.messages, msg.id, props.chatId)
+  if (!anchor || anchor.id !== ticket.anchorMessageId || anchor.key !== ticket.anchorKey || props.summaryContextKey !== ticket.contextKey
+      || account.token !== ticket.account.token || account.revision !== ticket.account.revision) return
+  // ID plus LOCAL invalidation only. No body/reply claim, Scope confirmation, author or message mutation is emitted.
+  emit('summaryFrom', { anchorMessageId: anchor.id, invalidation: { contextKey: ticket.contextKey, anchorKey: anchor.key } })
+}
+watch([() => userStore.token, () => userStore.currentUser?.id, () => userStore.captureSession().revision,
+  () => props.chatId, () => props.summaryContextKey], clearSummaryMenu, { flush: 'sync' })
+watch(() => props.messages, () => {
+  if (summaryMenuTicket && summaryAnchorReference(props.messages, summaryMenuTicket.anchorMessageId, props.chatId)?.key !== summaryMenuTicket.anchorKey) clearSummaryMenu()
+}, { deep: true, flush: 'sync' })
+onBeforeUnmount(clearSummaryMenu)
 
 const messageSegments = (content) => splitMessageCodeBlocks(content)
 const codeLines = (code) => codeBlockLines(code)
@@ -358,8 +426,10 @@ const handleCopyText = async (text) => {
   }
 }
 
+const isSelfMessage = (msg) => isMessageSelf(msg, userStore.currentUser?.id)
+
 const canEditMessage = (msg) => {
-  if (!msg || !msg.isSelf || msg.isRecalled) return false
+  if (!msg || !isSelfMessage(msg) || msg.isRecalled) return false
   if (msg.type !== 'TEXT') return false
   if (msg.canEdit === false) return false
   if ((msg.editCount || 0) >= MAX_EDIT_COUNT) return false
@@ -368,7 +438,7 @@ const canEditMessage = (msg) => {
 }
 
 const canRecallMessage = (msg) => {
-  if (!msg || !msg.isSelf || msg.isRecalled) return false
+  if (!msg || !isSelfMessage(msg) || msg.isRecalled) return false
   if (msg.canRecall === false) return false
   const created = messageCreatedMs(msg)
   return created > 0 && (now.value - created) < RECALL_WINDOW_MS
@@ -383,6 +453,25 @@ let resizeObserver = null
 let resizeFrame = null
 let scrollGeneration = 0
 let disposed = false
+let userScrollIntent = null, visibleReadyGeneration = 0
+function cancelVisibleReady() { userScrollIntent = null; ++visibleReadyGeneration }
+function noteUserScroll(event) {
+  if (!event.isTrusted || disposed || document.visibilityState !== 'visible') return
+  if (event.type === 'pointerdown' && event.target !== listRef.value) return // Only the scrollbar/list, not a summary/menu click.
+  if (event.type === 'keydown' && (event.target !== listRef.value ||
+      !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key))) return
+  userScrollIntent = { chatId: props.chatId, account: userStore.captureSession() }
+}
+async function emitVisibleReady(reason) {
+  const chatId = props.chatId, account = userStore.captureSession(), el = listRef.value, generation = scrollGeneration, readyGeneration = visibleReadyGeneration
+  if (disposed || !el || !userStore.isLoggedIn || document.visibilityState !== 'visible') return false
+  await nextTick()
+  if (disposed || generation !== scrollGeneration || readyGeneration !== visibleReadyGeneration || el !== listRef.value || el.isConnected === false ||
+      document.visibilityState !== 'visible' || String(chatId) !== String(props.chatId) ||
+      !sameAccountSession(account, userStore.captureSession())) return false
+  emit('visibleReady', { reason, chatId, owner: account.owner, sessionRevision: account.revision })
+  return true // Readiness only; the parent/CORE2 gets the actual visible boundary and server proof.
+}
 const captureAnchor = () => {
   const el = listRef.value
   if (!el) return null
@@ -391,6 +480,7 @@ const captureAnchor = () => {
   return node ? { id: node.dataset.messageId, offset: node.getBoundingClientRect().top - top } : null
 }
 const restoreAnchor = anchor => {
+  userScrollIntent = null // Programmatic anchor restoration is never a user read gesture.
   const el = listRef.value
   if (!el || !anchor) return
   const node = [...el.querySelectorAll('[data-message-id]')].find(n => n.dataset.messageId === anchor.id)
@@ -403,32 +493,38 @@ const handleScroll = () => {
   if (followBottom) pendingNew.value = 0
   savedAnchor = captureAnchor()
   if (el.scrollTop < 60 && !followBottom && props.hasOlder && !props.loadingOlder) emit('loadMore')
+  const intent = userScrollIntent; userScrollIntent = null
+  if (intent && String(intent.chatId) === String(props.chatId) && sameAccountSession(intent.account, userStore.captureSession())) {
+    void emitVisibleReady('scroll') // One explicit intent, not a message/delta watcher or a poll.
+  }
 }
 const scrollToBottom = () => {
+  userScrollIntent = null
   if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
   followBottom = true
   pendingNew.value = 0
   savedAnchor = captureAnchor()
 }
-watch(() => [props.chatId, ...props.messages.map(m => `${m.senderId}:${m.clientMsgId || m.id}`)], async (keys, oldKeys = []) => {
+watch(() => [props.chatId, ...props.messages.map(m => messageTailKey(m))], async (keys, oldKeys = []) => {
   const generation = ++scrollGeneration
   const changedChat = keys[0] !== oldKeys[0]
   const oldIds = oldKeys.slice(1), ids = keys.slice(1)
   const shouldFollow = followBottom || changedChat
   const anchor = captureAnchor()
   const lastOld = oldIds.length ? ids.indexOf(oldIds[oldIds.length - 1]) : -1
-  const appended = lastOld >= 0 ? props.messages.slice(lastOld + 1).filter(m => !oldIds.includes(`${m.senderId}:${m.clientMsgId || m.id}`)) : []
+  const appended = lastOld >= 0 ? props.messages.slice(lastOld + 1).filter(m => !oldIds.includes(messageTailKey(m))) : []
   // Prepending self history is not a send. Only a new optimistic tail is.
-  const ownSend = appended.some(m => m.isSelf && m.status === 'sending')
+  const ownSend = appended.some(m => isSelfMessage(m) && m.status === 'sending')
   await nextTick()
   if (disposed || generation !== scrollGeneration) return
   if (shouldFollow || !oldIds.length || ownSend) { scrollToBottom(); return }
   restoreAnchor(anchor)
   savedAnchor = captureAnchor()
-  pendingNew.value += appended.filter(m => !m.isSelf).length
+  pendingNew.value += appended.filter(m => !isSelfMessage(m)).length
 }, { flush: 'pre' })
 onMounted(() => {
   scrollToBottom()
+  void emitVisibleReady('open')
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
       if (resizeFrame != null) cancelAnimationFrame(resizeFrame)
@@ -445,23 +541,29 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  userScrollIntent = null
   ++scrollGeneration
   resizeObserver?.disconnect()
   if (resizeFrame != null) cancelAnimationFrame(resizeFrame)
 })
-defineExpose({ scrollToBottom, scrollToMessage: async (id) => {
+const scrollToMessage = async (id, options = null) => {
+  const current = typeof options?.isCurrent === 'function' ? options.isCurrent : () => true
+  if (!current()) return false
+  userScrollIntent = null // Source jump/summary navigation must stay read-only.
   const generation = ++scrollGeneration
   await nextTick()
-  if (disposed || generation !== scrollGeneration) return false
+  if (disposed || generation !== scrollGeneration || !current()) return false
   const el = listRef.value
   const node = [...(el?.querySelectorAll('[data-message-id]') || [])].find(n => n.dataset.messageId === String(id))
   if (node) {
+    if (!current()) return false
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - (el.clientHeight - node.offsetHeight) / 2
     followBottom = false
     savedAnchor = captureAnchor()
   }
   return !!node
-} })
+}
+defineExpose({ scrollToBottom, scrollToMessage, cancelVisibleReady })
 
 // A day pill opens every calendar day in the stream ("今天 14:10").
 const startsNewDay = (i) => {
@@ -513,6 +615,8 @@ const handleAvatarClick = (senderId) => {
 </script>
 
 <style scoped>
+.inline-action.agent-draft-action { width: auto; min-width: 44px; min-height: 32px; padding: 4px 8px; margin: 0; }
+@media (pointer: coarse) { .inline-action.agent-draft-action { min-height: 44px; } }
 .message-stream { display: flex; flex-direction: column; flex-shrink: 0; width: 100%; }
 .older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); background: var(--nx-chat-pill-bg, var(--nx-surface)); border-color: var(--nx-chat-pill-border, var(--nx-border)); }
 .older-message-loading { align-self: center; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; color: var(--nx-text-strong); }
@@ -1201,6 +1305,7 @@ const handleAvatarClick = (senderId) => {
   }
 
   .message-wrapper:hover .message-actions,
+  .message-wrapper:focus-within .message-actions,
   .message-wrapper.picker-open .message-actions {
     opacity: 1;
     pointer-events: auto;
