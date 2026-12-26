@@ -16,6 +16,7 @@ from app.efficiency.budgets import resolve_model_budget
 from app.efficiency.context import ContextBudget
 from app.efficiency.results import BudgetLimited
 from app.llm.base import LLMChunk, LLMToolCall, ProviderConfig
+from app.schemas import Options
 
 
 def test_auto_uses_trusted_model_capacity_instead_of_generic_reserve():
@@ -140,7 +141,7 @@ def context(client=None, **changes):
     request = SimpleNamespace(actor=SimpleNamespace(userId=7),
         session=SimpleNamespace(operationType="ASSISTANT_CHAT"),
         input=SimpleNamespace(text="Original actual user question"),
-        options=SimpleNamespace(maxOutputTokens=None, temperature=0))
+        options=Options(temperature=0))
     values = dict(request=request, client=client or Model(),
         cfg=ProviderConfig(name="openai", base_url="https://provider.invalid/v1",
                            model="synthetic-model", api_key="synthetic"),

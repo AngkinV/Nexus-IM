@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import pytest
+from app.checkpoint import RunRecord
 from app.scope import ScopeClient, ScopeDenied, ScopedModel
 from app.memory import ShortTermMemory
 from app.routes import pending_runs
@@ -48,10 +49,9 @@ async def test_finished_and_resumable_a_visible_b_filtered():
     a = grant()
     b = grant((202,)).model_copy(update={'runId': 'run-0002'})
     store = SimpleNamespace(saver=None,
-        pending=AsyncMock(return_value=[SimpleNamespace(thread_id='fixture-a', run_id=a.runId,
-            actor_user_id=1, operation_type='REPLY_SUGGEST', updated_at=1),
-            SimpleNamespace(thread_id='fixture-b', run_id=b.runId, actor_user_id=1,
-                            operation_type='REPLY_SUGGEST', updated_at=2)]),
+        pending=AsyncMock(return_value=[
+            RunRecord('fixture-a', a.runId, 1, a.sessionId, 'REPLY_SUGGEST', 1, 1),
+            RunRecord('fixture-b', b.runId, 1, b.sessionId, 'REPLY_SUGGEST', 2, 2)]),
         finished=AsyncMock(return_value=[a.runId, b.runId, 'legacy00']),
         result=AsyncMock(side_effect=[{'result': {'scope': a.model_dump(), 'answer': 'A-PRIVATE'}},
             {'result': {'scope': b.model_dump(), 'answer': 'B-PRIVATE'}},

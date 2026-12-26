@@ -8,6 +8,7 @@ from __future__ import annotations
 import abc
 import base64
 import contextlib
+from collections.abc import Mapping
 from contextvars import ContextVar
 import math
 import time
@@ -25,6 +26,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 import unittest
 from unittest.mock import patch
 
+import httpx
+import httpx2
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,6 +116,8 @@ def base_types():
              "_AuthenticatedModelContext", "_CURRENT_AUTHENTICATED_MODEL_CONTEXT", "LLMUsage", "LLMToolCall",
              "LLMError", "LLMChunk", "LLMClient", "error_chunks", "reasoning_effort_error",
              "reasoning_effort_metadata", "controlled_reasoning_error", "classify_error",
+             "close_model_transport", "ProviderModelClosure", "ProviderModelAck",
+             "_model_response_metadata", "model_ack", "model_protocol_ack",
              "_upstream_code", "retry_after", "_retry_after", "_SUMMARY_LIMIT", "CONTEXT_HINTS"}
     return source_nodes("app/llm/base.py", names, dict(globals()))
 
@@ -523,12 +528,10 @@ class SyntheticBudgetLimited(Exception):
     pass
 
 
-class SyntheticContextBudget:
-    def __init__(self, *args):
-        pass
-
-    def fit(self, messages, tools, **kwargs):
-        return types.SimpleNamespace(messages=messages, tools=tools)
+context_types = source_nodes("app/efficiency/context.py", {"PreparedContext", "ContextBudget"}, {
+    "dataclass": dataclasses.dataclass, "json": json, "BudgetLimited": SyntheticBudgetLimited,
+    "json_bytes": source_nodes("app/efficiency/results.py", {"json_bytes"}, {"json": json}).json_bytes,
+})
 
 
 class SyntheticSpan:
@@ -552,7 +555,7 @@ def runtime_types(base, offered=None, collaborate=None):
     namespace = dict(base.__dict__)
     namespace.update({
         "get_settings": lambda: types.SimpleNamespace(model_timeout_sec=30, trace_capture_content=False),
-        "BudgetLimits": lambda: types.SimpleNamespace(), "ContextBudget": SyntheticContextBudget,
+        "BudgetLimits": lambda: types.SimpleNamespace(), "ContextBudget": context_types.ContextBudget,
         "BudgetLimited": SyntheticBudgetLimited, "ScopeDenied": SyntheticScopeDenied,
         "_RunFailed": SyntheticRunFailed, "_ConsumerStalled": type("SyntheticStalled", (Exception,), {}),
         "_offered_tools": offered or no_tools, "run_collaboration": collaborate,
