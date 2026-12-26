@@ -176,6 +176,7 @@ function normalizeModels(models) {
     for (const m of Array.isArray(models) ? models : []) {
         const id = typeof m?.id === 'string' && m.id.trim()
         if (id && !unique.has(id)) unique.set(id, { id, chat: capability(m.chat), embedding: capability(m.embedding),
+            ...(m.reasoningEffortStatus === 'supported' ? { supportedReasoningEfforts: m.supportedReasoningEfforts } : {}),
             maxInputTokens: Number.isSafeInteger(m.maxInputTokens) && m.maxInputTokens > 0 ? m.maxInputTokens : null,
             maxOutputTokens: Number.isSafeInteger(m.maxOutputTokens) && m.maxOutputTokens > 0 ? m.maxOutputTokens : null })
     }
@@ -188,8 +189,14 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     const providers = ref([])
     const loading = ref(false)
     const lastError = ref(null)
-    const loaded = ref(false)
+    const loaded = ref(false), accountEpoch = ref(0)
     const accountCurrent = account => sameAccountSession(account, user.captureSession())
+    const providerViewFields = ['id', 'provider', 'vendor', 'apiFormat', 'keyOptional', 'purpose', 'displayName', 'baseUrl',
+        'defaultModel', 'hasApiKey', 'status', 'revision', 'createdAt', 'updatedAt']
+    const normalizeProvider = p => ({
+        ...Object.fromEntries(providerViewFields.filter(key => Object.hasOwn(p, key)).map(key => [key, p[key]])),
+        isDefault: (p.default ?? p.isDefault) === true
+    })
     const catalogs = ref({})
     const inflight = new Map()
     // Probe ownership belongs to the account, never to a dialog's lifecycle.
@@ -213,8 +220,9 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     }
 
     watch([accountId, () => user.token, () => user.currentUser], () => {
-        ++session
+        ++session; ++accountEpoch.value
         ++listRequest
+        listPending = null
         providers.value = []
         loaded.value = false
         catalogs.value = {}
@@ -230,31 +238,38 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     // updatedAt also partitions catalogs on older provider list responses.
     const catalogKey = p => JSON.stringify([accountId.value, String(p.id), p.purpose || 'chat', p.revision ?? p.updatedAt ?? null])
 
-    async function fetchAll({ background = false } = {}) {
-        if (accountId.value == null) return false
-        const account = user.captureSession(), request = ++listRequest
-        const current = () => request === listRequest && accountCurrent(account)
+    let listPending = null
+    function fetchAll({ background = false } = {}) {
+        if (accountId.value == null) return Promise.resolve(false)
+        const account = user.captureSession()
+        if (listPending && listPending.request === listRequest && accountCurrent(listPending.account) &&
+            sameAccountSession(listPending.account, account)) return listPending.promise
+
+        const request = ++listRequest, current = () => request === listRequest && accountCurrent(account)
         if (!background) loading.value = true
-        try {
-            const data = agentData(await agentAPI.listProviders())
-            if (!Array.isArray(data) || data.some(p => !p || p.id == null)) throw new Error('Invalid provider list')
-            if (!current()) return false
-            const rows = data.map(p => ({ ...p, isDefault: (p.default ?? p.isDefault) === true }))
-            const nextKeys = new Map(rows.map(p => [String(p.id), catalogKey(p)]))
-            for (const p of providers.value) {
-                if (nextKeys.get(String(p.id)) !== catalogKey(p)) invalidate(p.id)
+        const pending = { request, account, promise: null }
+        listPending = pending
+        pending.promise = Promise.resolve().then(async () => {
+            try {
+                const data = agentData(await agentAPI.listProviders())
+                if (!Array.isArray(data) || data.some(p => !p || p.id == null)) throw new Error('Invalid provider list')
+                if (!current()) return false
+                const rows = data.map(normalizeProvider)
+                const nextKeys = new Map(rows.map(p => [String(p.id), catalogKey(p)]))
+                for (const p of providers.value) if (nextKeys.get(String(p.id)) !== catalogKey(p)) invalidate(p.id)
+                providers.value = rows
+                loaded.value = true; lastError.value = null
+                return true
+            } catch (err) {
+                if (current()) lastError.value = err
+                // Preserve this account's last authoritative configuration; the UI marks it stale.
+                return false
+            } finally {
+                if (current()) loading.value = false
+                if (listPending === pending) listPending = null
             }
-            providers.value = rows
-            loaded.value = true; lastError.value = null
-            return true
-        } catch (err) {
-            if (current()) lastError.value = err
-            // A failed listing is not evidence that this account has no model.
-            // Keep its last authoritative rows and expose the failed/stale state.
-            return false
-        } finally {
-            if (current()) loading.value = false
-        }
+        })
+        return pending.promise
     }
 
     function resolveChatProvider(id) {
@@ -322,25 +337,37 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
         const owner = session, account = user.captureSession()
         const saved = agentData(await agentAPI.upsertProvider(payload))
         if (session !== owner || !accountCurrent(account)) return null
-        if (saved?.id != null) invalidate(saved.id)
+        if (saved?.id == null) throw new Error('Invalid saved provider')
+        ++listRequest
+        invalidate(saved.id)
+        const row = normalizeProvider(saved)
+        if (row.isDefault) providers.value = providers.value.map(p => (p.purpose || 'chat') === (row.purpose || 'chat') ? { ...p, isDefault: false } : p)
+        providers.value = [...providers.value.filter(p => String(p.id) !== String(row.id)), row]
+        loaded.value = true
         await fetchAll()
         return owner === session && accountCurrent(account) ? saved : null
     }
 
     async function remove(id) {
         const owner = session, account = user.captureSession()
-        agentData(await agentAPI.deleteProvider(id))
+        const result = agentData(await agentAPI.deleteProvider(id))
         if (session !== owner || !accountCurrent(account)) return
-        ++listRequest; invalidate(id)
+        if (result?.deleted !== true) throw new Error('Provider deletion was not confirmed')
+        ++listRequest
+        invalidate(id)
+        loading.value = true
         providers.value = providers.value.filter(p => String(p.id) !== String(id))
         await fetchAll()
     }
 
     async function setDefault(id) {
         const owner = session, account = user.captureSession()
-        agentData(await agentAPI.setDefaultProvider(id))
+        const saved = agentData(await agentAPI.setDefaultProvider(id))
         if (session !== owner || !accountCurrent(account)) return
-        invalidate(id)
+        if (saved?.id == null) throw new Error('Invalid default provider')
+        ++listRequest; invalidate(id)
+        const purpose = saved.purpose || 'chat'
+        providers.value = providers.value.map(p => (p.purpose || 'chat') === purpose ? { ...p, isDefault: String(p.id) === String(saved.id) } : p)
         await fetchAll()
     }
 
@@ -409,8 +436,7 @@ export const useAgentProvidersStore = defineStore('agentProviders', () => {
     }
 
     return {
-        accountId, providers, loading, lastError, loaded, chatProviders, embeddingProviders, defaultProvider, defaultEmbeddingProvider,
-        resolveChatProvider, configurationFor,
+        accountId, accountEpoch, providers, loading, loaded, lastError, chatProviders, embeddingProviders, defaultProvider, defaultEmbeddingProvider, resolveChatProvider, configurationFor,
         testingProviders, testEvents, testEpoch, isTesting, takeTestEvents,
         fetchAll, upsert, remove, setDefault, test, getById, getCatalog, fetchModels,
         getModelsForProvider: id => getCatalog(id)?.models || []

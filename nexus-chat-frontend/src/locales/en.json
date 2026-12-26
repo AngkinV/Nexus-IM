@@ -1236,6 +1236,15 @@
     "history": {
       "title": "Conversation history",
       "newConversation": "New conversation",
+      "keyConfigured": "Saved",
+      "newRoot": "New main session",
+      "newChild": "New sub-session",
+      "childCreated": "Sub-session created",
+      "childrenOf": "Sub-sessions of {name}",
+      "deleteChildrenFirst": "Delete the sub-sessions first, then delete this main session.",
+      "deleteUnconfirmed": "Deletion was not confirmed. The session is still shown.",
+      "stopBeforeDelete": "This session has a running task. Stop it before deleting.",
+      "hierarchyUnavailable": "Some session relationships could not be loaded. Refresh to check.",
       "untitled": "Untitled",
       "empty": "No history yet",
       "rename": "Rename",
@@ -1256,12 +1265,12 @@
     "providers": {
       "title": "AI Model Settings",
       "configuration": {
-        "loading": "Loading",
         "configured": "Configured",
         "unconfigured": "Not configured",
+        "loading": "Loading",
         "failed": "Could not load",
-        "stale": "Showing the last confirmed configuration.",
-        "hint": "Configuration is complete; connection tests are reported separately."
+        "stale": "Showing the last known settings.",
+        "hint": "Configuration is complete for requests. Connection tests are separate."
       },
       "help": "Add as many providers as you need: official APIs, aggregators, local servers or custom relays, each with its own address, API key and default model.",
       "add": "Add provider",

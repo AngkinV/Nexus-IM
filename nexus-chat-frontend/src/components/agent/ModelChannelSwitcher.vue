@@ -28,7 +28,7 @@
           <span v-else class="material-symbols-outlined" aria-hidden="true">memory</span>
           <span class="mcs-trigger-text"><template v-if="configuration">{{ $t('agent.providers.configuration.' + configuration.state) }} · </template>{{ label }}</span>
           <span v-if="!configuration && workbench && variant !== 'dock' && (effortShort || effortLabel)" class="mcs-sep" aria-hidden="true">|</span>
-          <span v-if="!configuration && workbench && (effortShort || effortLabel)" class="mcs-effort">{{ effortShort || effortLabel }}</span>
+          <span v-if="!configuration && workbench && (effortShort || effortLabel)" class="mcs-effort" :aria-label="effortLabel">{{ effortShort || effortLabel }}</span>
           <svg v-if="workbench" class="mcs-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m19.5 8.25-7.5 7.5-7.5-7.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
           <span v-else class="material-symbols-outlined" aria-hidden="true">arrow_drop_down</span>
         </button>
@@ -42,6 +42,7 @@
           <template #prefix><span class="material-symbols-outlined mcs-search-icon" aria-hidden="true">search</span></template>
         </el-input><el-button text circle :aria-label="$t('common.close')" @click="open = false"><span class="material-symbols-outlined" aria-hidden="true">close</span></el-button></div>
 
+        <p v-if="configuration?.state === 'failed'" class="mcs-effort-note" role="status">{{ $t('agent.providers.configuration.failed') }}<template v-if="configuration.stale"> · {{ $t('agent.providers.configuration.stale') }}</template></p>
         <p v-if="workbench && effortLabel" class="mcs-effort-note">{{ effortLabel }}</p>
         <el-scrollbar max-height="320px" class="mcs-scroll">
           <div role="listbox" :aria-label="$t('agent.providers.switcher.title')">
@@ -68,7 +69,8 @@
                 <span class="mcs-vendor">{{ c.vendorLabel }}</span>
               </button>
             </template>
-            <p v-if="configuration && ['loading', 'failed'].includes(configuration.state)" class="mcs-empty" role="status">{{ $t('agent.providers.configuration.' + configuration.state) }}<template v-if="configuration.stale"> · {{ $t('agent.providers.configuration.stale') }}</template></p>
+            <p v-if="configuration?.state === 'loading'" class="mcs-empty" role="status">{{ $t('agent.providers.configuration.loading') }}</p>
+            <p v-else-if="configuration?.state === 'failed'" class="mcs-empty" role="status">{{ $t('agent.providers.configuration.failed') }}</p>
             <p v-else-if="!channels.length" class="mcs-empty">{{ $t('agent.providers.switcher.none') }}</p>
             <p v-else-if="!groups.length" class="mcs-empty">{{ $t('agent.providers.switcher.noMatch') }}</p>
           </div>

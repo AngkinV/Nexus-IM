@@ -1,7 +1,12 @@
 """Pick the right LLM adapter based on the provider's name."""
 from __future__ import annotations
 
-from .base import LLMClient, ProviderConfig
+from dataclasses import replace
+
+from .base import (
+    LLMClient, ProviderConfig, ReasoningCapability, _REASONING_AUTH_SEAL,
+    _CURRENT_AUTHENTICATED_MODEL_CONTEXT,
+)
 from .openai_like import OpenAILikeClient
 
 # Provider names that ship with built-in OpenAI-compatible defaults if base_url is omitted.
@@ -70,7 +75,19 @@ def build_client(cfg: ProviderConfig) -> LLMClient:
     """Return an LLMClient for the given provider config."""
     name = (cfg.name or "openai").lower()
 
-    cfg = ProviderConfig(name=cfg.name, base_url=model_endpoint(name, cfg.base_url), model=cfg.model, api_key=cfg.api_key)
+    normalized = replace(cfg, base_url=model_endpoint(name, cfg.base_url))
+    capability = cfg.reasoning_capability
+    if type(capability) is ReasoningCapability and capability._is_authenticated(cfg):
+        # Preserve every declared field, but attest only this verified endpoint normalization.
+        capability = replace(capability)
+        object.__setattr__(capability, "_internal_auth_seal", _REASONING_AUTH_SEAL)
+        object.__setattr__(capability, "_internal_provider_binding", (
+            normalized.name, normalized.base_url, normalized.model, normalized.api_key))
+        # Copy the independent current verified expectation, not a caller's self-declared scope.
+        object.__setattr__(capability, "_internal_model_context", _CURRENT_AUTHENTICATED_MODEL_CONTEXT.get())
+    else:
+        capability = None  # direct/local source strings do not confer authority
+    cfg = replace(normalized, reasoning_capability=capability)
 
     if is_anthropic(name):
         from .anthropic_client import AnthropicClient

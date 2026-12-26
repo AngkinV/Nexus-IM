@@ -221,10 +221,62 @@ test('a channel that cannot answer says why; only a local server may lack a key'
   assert.equal(channels.channelIssue({ defaultModel: '  ', hasApiKey: true }), 'model')
   assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false }), 'key')
   assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, keyOptional: true }), null)
-  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, keyOptional: false, provider: 'ollama' }), 'key', 'the backend decides when it says')
-  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, provider: 'Ollama' }), 'key', 'a vendor id does not prove the backend accepts keyless requests')
-  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: 'false' }), 'key', 'only the actual backend boolean proves credential presence')
+  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, keyOptional: false, provider: 'ollama' }), 'key', 'an explicit false from the backend wins')
+  assert.equal(channels.channelIssue({ defaultModel: 'm', hasApiKey: false, provider: 'Ollama' }), 'key', 'missing protocol metadata is never inferred from the provider id')
+  assert.equal(channels.keyOptionalFor({ provider: 'lmstudio' }), false)
+  assert.equal(channels.keyOptionalFor({ keyOptional: true }), true)
   assert.equal(channels.channelIssue(null), 'model')
+})
+
+test('configuration state comes from the saved chat DTO; probe status and masked previews are separate', async () => {
+  const row = { id: 41, provider: 'ollama', vendor: 'ollama', purpose: 'chat', displayName: 'Local model',
+    defaultModel: 'model-id-from-dto', hasApiKey: false, keyOptional: true, isDefault: true,
+    status: 'invalid', revision: 'revision-7', apiKeyMask: 'MUST_NOT_ENTER_REACTIVE_STATE' }
+  rows = [row]
+  api.listProviders = async () => wrap(rows)
+  await store.fetchAll()
+  assert.equal(store.configurationFor(null).state, 'configured', 'the stored model and keyless protocol make a complete request config')
+  assert.equal(store.configurationFor(41).state, 'configured')
+  assert.equal(store.getById(41).status, 'invalid', 'a past explicit probe remains separate from request configuration')
+  assert.equal(store.getById(41).revision, 'revision-7')
+  assert.equal(Object.hasOwn(store.getById(41), 'apiKeyMask'), false)
+  assert.equal(store.configurationFor(5).state, 'unconfigured', 'embedding channels never satisfy chat selection')
+  assert.equal(channels.channelIssue({ defaultModel: 'typed-model', hasApiKey: true, keyOptional: false }), null, 'a saved model does not need a catalog or health probe')
+
+  store.providers[0].keyOptional = false
+  assert.equal(store.configurationFor(41).state, 'unconfigured')
+  store.providers[0].hasApiKey = true
+  assert.equal(store.configurationFor(41).state, 'configured')
+  store.providers[0].defaultModel = '  '
+  assert.equal(store.configurationFor(41).state, 'unconfigured')
+  const source = readFileSync(new URL('../components/agent/AgentProviderSettings.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /apiKeyMask/, 'the settings page never reads or renders the masked credential preview')
+})
+
+test('loading and malformed or failed provider envelopes cannot report a configured channel', async () => {
+  setActivePinia(createPinia())
+  user = useUserStore(); user.currentUser = { id: 7 }
+  store = useAgentProvidersStore()
+  const listing = Promise.withResolvers()
+  api.listProviders = () => listing.promise
+  const pending = store.fetchAll()
+  assert.equal(store.configurationFor(null).state, 'loading')
+  listing.resolve({ data: { data: [{ id: 4, purpose: 'chat', defaultModel: 'model', hasApiKey: true }] } })
+  await pending
+  assert.equal(store.loaded, false)
+  assert.equal(store.configurationFor(null).state, 'failed')
+  assert.equal(store.configurationFor(null).stale, false)
+  assert.equal(store.providers.length, 0)
+
+  rows = [{ id: 4, purpose: 'chat', defaultModel: 'model', hasApiKey: true, isDefault: true }]
+  api.listProviders = async () => wrap(rows)
+  await store.fetchAll()
+  assert.equal(store.configurationFor(null).state, 'configured')
+  api.listProviders = async () => ({ data: { code: 'DENIED', data: rows } })
+  await store.fetchAll()
+  assert.equal(store.configurationFor(null).state, 'failed')
+  assert.equal(store.configurationFor(null).stale, true)
+  assert.equal(store.providers[0].defaultModel, 'model', 'the last valid configuration remains visible as stale data')
 })
 
 test('dozens of channels stay findable: search spans name, vendor, model and address; groups keep the default first', () => {
@@ -480,6 +532,7 @@ test('configuration distinguishes an in-flight list, complete configuration and 
   const pending = Promise.withResolvers()
   api.listProviders = () => pending.promise
   const request = store.fetchAll()
+  await Promise.resolve()
   assert.equal(store.configurationFor(4).state, 'loading')
   pending.resolve(wrap([{ id: 4, default: true, defaultModel: 'configured-model', hasApiKey: true }]))
   await request
@@ -524,6 +577,7 @@ test('a replaced account rejects a delayed successful listing without retaining 
   const delayed = Promise.withResolvers()
   api.listProviders = () => delayed.promise
   const request = store.fetchAll()
+  await Promise.resolve()
   user.currentUser = { id: 8 }
   api.listProviders = async () => wrap([{ id: 44, default: true, defaultModel: 'new-account-model', hasApiKey: true }])
   await store.fetchAll()
@@ -539,6 +593,7 @@ test('deletion rejects a pre-delete listing, but does not hide a subsequent auth
   const old = [{ id: 4, default: true, defaultModel: 'old-model', hasApiKey: true }]
   api.listProviders = () => delayed.promise
   const request = store.fetchAll()
+  await Promise.resolve()
   api.deleteProvider = async () => wrap({ deleted: true })
   api.listProviders = async () => wrap([])
   await store.remove(4)

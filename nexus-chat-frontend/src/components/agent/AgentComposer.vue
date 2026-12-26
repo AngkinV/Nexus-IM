@@ -1,9 +1,9 @@
 <template>
   <footer class="composer-foot" :class="{ 'wb-composer': isWorkbench, 'stars-on': starsVisible }" :data-purpose="isWorkbench ? 'bottom-input-dock' : undefined">
-    <div v-if="starsVisible" class="wb-dock-stars" aria-hidden="true"></div>
-    <div v-if="isWorkbench && (settings.resolvedTheme === 'dark' || starNotice)" class="wb-dock-heading">
+    <div v-if="starsVisible" class="wb-dock-stars" :class="{ 'is-reduced-motion': reducedMotion }" aria-hidden="true"></div>
+    <div v-if="isWorkbench" class="wb-dock-heading">
       <span v-if="starNotice" class="wb-stars-feedback" role="status">{{ starNotice }}</span>
-      <button v-if="settings.resolvedTheme === 'dark'" type="button" class="wb-stars-toggle" :disabled="!starOwner || !starsReady" :aria-pressed="starsEnabled" :title="t('starsHint')" @click="toggleStars">
+      <button v-if="isWorkbench" type="button" class="wb-stars-toggle" :disabled="!starOwner || !starsReady" :aria-pressed="starsEnabled" :title="t('starsHint')" @click="toggleStars">
         <span>{{ t(starsEnabled ? 'hideStars' : 'showStars') }}</span>
         <span aria-hidden="true">{{ starsEnabled ? '×' : '+' }}</span>
       </button>
@@ -198,7 +198,7 @@ function composerContext() {
 }
 const starsEnabled = ref(false), starsReady = ref(false), starNotice = ref(''), reducedMotion = ref(true)
 const starOwner = computed(() => user.isLoggedIn && user.currentUser?.id != null ? String(user.currentUser.id) : null)
-const starsVisible = computed(() => uiVisible() && isWorkbench && settings.resolvedTheme === 'dark' && starOwner.value != null && starsEnabled.value && !reducedMotion.value)
+const starsVisible = computed(() => uiVisible() && isWorkbench && starOwner.value != null && starsEnabled.value)
 // Follow nexus.settings.<owner>'s account-bucket convention, but never rewrite that settings bucket.
 const starKey = owner => `nexus.workbench.stars.${encodeURIComponent(owner)}`
 watch(starOwner, owner => {
@@ -239,7 +239,7 @@ const markTaskBusy = (id, active) => {
   taskBusyIds.value = next
 }
 const count = computed(() => Array.from(draft.value).length)
-const busy = computed(() => agent.switching || submitting.value || agent.streaming || Boolean(pendingSend.value))
+const busy = computed(() => agent.switching || submitting.value || agent.streaming || Boolean(pendingSend.value) || Boolean(agent.isDeletingSession?.(agent.sessionId)))
 const selected = computed(() => workspace.attachments.filter(f => selection.value.includes(f.id)))
 const activeHandoff = computed(() => workspace.handoffNotice && workspace.handoffNotice.sid === agent.sessionId ? workspace.handoffNotice : null)
 const taskProgress = computed(() => summarizeTaskProgress(workspace.tasks))
@@ -540,8 +540,8 @@ async function useSyncedContextOnly() {
 </script>
 
 <style scoped>
-.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,var(--nx-bg));min-width:0}
-.prompt-box{padding:6px;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
+.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,var(--nx-bg));min-width:0;max-width:100%;box-sizing:border-box}
+.prompt-box{padding:6px;min-width:0;max-width:100%;box-sizing:border-box;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
 .prompt-box:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}
 .prompt-box:focus-within{box-shadow:0 0 0 1px var(--field-ring-focus) inset}
 .prompt-row{display:flex;align-items:flex-end;gap:8px}
@@ -572,7 +572,7 @@ textarea::placeholder{color:var(--field-placeholder)}
 .count{padding:0 4px;color:var(--field-placeholder)}
 .disclosure{display:flex;gap:6px;flex-wrap:wrap;margin:4px 8px 0}
 .selected-files{flex-wrap:wrap;padding:2px 2px 6px}
-.selected-files button{display:flex;align-items:center;gap:4px;border-radius:13px;padding:3px 9px;font-size:11px;color:var(--field-btn-ink);background:var(--field-btn-bg);transition:background-color var(--field-ease),color var(--field-ease)}
+.selected-files button{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;overflow-wrap:anywhere;border-radius:13px;padding:3px 9px;font-size:11px;color:var(--field-btn-ink);background:var(--field-btn-bg);transition:background-color var(--field-ease),color var(--field-ease)}
 .selected-files button:hover{color:var(--nx-text-strong);background:var(--field-btn-bg-hover)}
 .selected-files .material-symbols-outlined{font-size:14px}
 .feedback button,.file-row button{text-decoration:underline}
@@ -584,8 +584,8 @@ textarea::placeholder{color:var(--field-placeholder)}
 .scope-reason-banner{justify-content:flex-start;color:var(--nx-text-secondary)}
 .scope-guide-btn,.scope-primary-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11.5px;font-weight:500;cursor:pointer}
 .scope-guide-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
-.scope-primary-btn{border-color:var(--wb-text-strong,var(--nx-primary));background:var(--wb-text-strong,var(--nx-primary));color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
-.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
+.scope-primary-btn{border-color:var(--wb-text-strong,var(--nx-text-strong,var(--nx-primary)));background:var(--wb-text-strong,var(--nx-text-strong,var(--nx-primary)));color:var(--wb-canvas,var(--nx-on-primary))}
+.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-canvas,var(--nx-on-primary))}
 .scope-guide-close{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;color:var(--nx-text-secondary)}
 .scope-guide-close:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}
 .workspace h4{font-weight:600;margin:14px 0 6px}

@@ -34,6 +34,7 @@ function turnSettings(input) {
         if (typeof input[key] !== 'boolean') throw new TypeError(`Invalid ${key}`)
         options[key] = input[key]
     }
+    if (input.reasoningEffort != null) options.reasoningEffort = input.reasoningEffort
     const ids = input.attachmentIds ?? []
     if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !id.trim())) {
         throw new RangeError('Select up to four distinct attachment IDs')

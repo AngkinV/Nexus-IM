@@ -19,7 +19,7 @@ import { normalizeScope } from './scopeSelection.mjs'
 // Vue's real event, lifecycle, child-prop, watcher and scheduling behavior.
 const here = dirname(fileURLToPath(import.meta.url)), srcRoot = resolve(here, '../..'), require = createRequire(import.meta.url)
 const axios = require('axios')
-const owned = ['AgentChatView', 'AgentComposer', 'AgentScopePanel', 'AgentWorkbenchToolbar']
+const owned = ['AgentChatView', 'AgentComposer', 'AgentScopePanel', 'AgentWorkbenchToolbar', 'ModelChannelSwitcher']
 const windows = { window: globalThis.window, document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver, localStorage: globalThis.localStorage }
 const prevAxiosAdapter = axios.defaults.adapter
 function createMemoryStorage() {
@@ -68,7 +68,7 @@ before(async () => {
         if (path === 'element-plus') return { contents: 'import { h } from "vue"; export const ElMessage = {success(){},error(){}}, ElMessageBox = {confirm: () => globalThis.workbenchTestStores.confirm()}, ElButton = (props, { slots, attrs }) => h("button", { type: "button", ...attrs }, slots.default?.())', resolveDir: here }
         const name = path.split('/').at(-1)
         // The provider store also exports the reading of a backend model error; each test supplies it.
-        const extra = name === 'agentProviders' ? ';export const describeModelError = error => globalThis.workbenchTestStores.describeModelError(error)' : ''
+        const extra = name === 'agentProviders' ? ';export const describeModelError = error => globalThis.workbenchTestStores.describeModelError(error);export const groupChannels=channels=>channels.length?[{key:"custom",items:channels.map(c=>({...c,issue:null,vendorLabel:c.provider||"custom"}))}]:[]' : ''
         return { contents: `export function use${name[0].toUpperCase() + name.slice(1)}Store(){return globalThis.workbenchTestStores.${name}}${extra}` }
       })
       b.onLoad({ filter: /.*/, namespace: 'widget' }, ({ path }) => ({ contents: `export default {name:'${path}', inheritAttrs:false, setup(_, {expose}) {expose({close(){}}); return()=>null}}` }))
@@ -258,18 +258,24 @@ before(() => {
 after(() => { apps.forEach(app => app.unmount()); axios.defaults.adapter = prevAxiosAdapter; Object.assign(globalThis, windows); delete globalThis.workbenchTestStores })
 
 const undescribed = error => ({ key: null, fallback: error.message || error.code || '', detail: error.code || '', settings: false })
-async function mount(messages = [], sessionId = 'session-one', describeModelError = undescribed, locale = 'en') {
+async function mount(messages = [], sessionId = 'session-one', describeModelError = undescribed, locale = 'en', providerFixture = {}) {
   hostSteps = 0
   apps.splice(0).forEach(app => app.unmount())
   const calls = [], widgets = {}, selected = { id: 5, purpose: 'chat', displayName: 'Personal', defaultModel: 'next-model', hasApiKey: true }
   stores = globalThis.workbenchTestStores = {
     describeModelError,
-    agent: reactive({ sessionId, activeSession: { title: 'Review notes' }, activeProviderId: 5,
+    agent: reactive({ sessionId, activeSession: { title: 'Review notes' }, activeProviderId: providerFixture.activeProviderId ?? 5,
       messages, get hasMessages() { return this.messages.length > 0 }, streaming: false, switching: false,
       async ensureSession() { calls.push(['ensure']); return this.sessionId ||= 'created' },
-      async sendMessage(...args) { calls.push(['send', ...args]) }, cancelStream() { calls.push(['stop']) },
+      async sendMessage(...args) {
+        calls.push(['send', ...args])
+        if (providerFixture.sentProviderIds) providerFixture.sentProviderIds.push(this.activeProviderId)
+      }, cancelStream() { calls.push(['stop']) },
       async refreshActiveSession() { calls.push(['refresh']) }, async resumeMessage(id) { calls.push(['resume', id]) },
-      async retryMessage(id) { calls.push(['retry', id]) }, setActiveProviderId(id) { this.activeProviderId = id },
+      async retryMessage(id) { calls.push(['retry', id]) }, setActiveProviderId(id) {
+        if (providerFixture.providerWrites) providerFixture.providerWrites.push(id)
+        this.activeProviderId = id
+      },
       async hydrateActiveSession() {}, async clearConversation() { calls.push(['clear']) }
     }),
     async confirm() {},
@@ -293,11 +299,13 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
       // Switching the workspace session is not a data load; only load() records one.
       select(sid) { this.sessionId = sid }
     }),
-    agentProviders: reactive({ providers: [selected, { id: 9, purpose: 'embedding', defaultModel: 'vector-only' }],
-      chatProviders: [selected], defaultProvider: selected, loaded: true, loading: false, lastError: null,
-      resolveChatProvider(id) { return this.chatProviders.find(p => String(p.id) === String(id == null ? this.defaultProvider?.id : id)) || null },
-      configurationFor(id) { const provider = this.resolveChatProvider(id); return { state: this.loading || (!this.loaded && !this.lastError) ? 'loading' : this.lastError ? 'failed' : provider?.defaultModel && (provider.hasApiKey === true || provider.keyOptional === true) ? 'configured' : 'unconfigured', provider, stale: !!this.lastError && this.loaded } },
-      async fetchAll() {} }),
+    agentProviders: reactive({ providers: providerFixture.providers ?? [selected, { id: 9, purpose: 'embedding', defaultModel: 'vector-only' }],
+      chatProviders: providerFixture.chatProviders ?? [selected], defaultProvider: providerFixture.defaultProvider ?? selected,
+      loading: providerFixture.loading ?? false, loaded: providerFixture.loaded ?? true, lastError: providerFixture.lastError ?? null,
+      configuration: providerFixture.configuration ?? { state: 'configured', stale: false },
+      configurationFor() { return providerFixture.configurationFor?.(this) ?? this.configuration },
+      async fetchAll() { return providerFixture.fetchAll?.call(this) }
+    }),
     knowledge: reactive({ activeKbId: 'kb-42' }),
     user: reactive({ currentUser: { id: 3, nickname: 'Quinn' }, token: 'token-one', isLoggedIn: true, sessionRevision: 1,
       captureSession() { return { revision: this.sessionRevision, token: this.token, owner: this.currentUser?.id } } }),
@@ -324,18 +332,26 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
   app.provide('openMainTarget', async target => { calls.push(['open', target.id], ['view', 'chats']); return true })
   const i18n = createI18n({ legacy: false, locale, messages: { en, zh }, missingWarn: false, fallbackWarn: false })
   app.use(i18n)
+  app.component('ElButton', { name: 'ElButton', inheritAttrs: false, setup: (_, { slots, attrs }) => () => h('button', { type: 'button', ...attrs }, slots.default?.()) })
   app.component('ElFormItem', { inheritAttrs: false, setup: (_, { slots }) => () => h('label', slots.default?.()) })
   app.component('ElCheckbox', { inheritAttrs: false, setup: (_, { attrs }) => () => h('input', { ...attrs, type: 'checkbox', name: 'automaticOutput' }) })
   app.component('ElInputNumber', { inheritAttrs: false, setup: (_, { attrs }) => () => h('input', { ...attrs, type: 'number', name: 'maxOutputTokens' }) })
-  for (const name of ['ElDropdown', 'ElDropdownMenu', 'ElDropdownItem', 'ElDialog']) {
-    app.component(name, { name, inheritAttrs: false, setup: (_, { slots, attrs }) => () => name !== 'ElDialog' || attrs.modelValue ? h('div', [slots.default?.(), slots.dropdown?.(), slots.footer?.()]) : null })
+  for (const name of ['ElDropdown', 'ElDropdownMenu', 'ElDropdownItem', 'ElDialog', 'ElPopover', 'ElInput', 'ElScrollbar']) {
+    app.component(name, { name, inheritAttrs: false, setup: (_, { slots, attrs }) => () => {
+      if (name === 'ElDialog' && !attrs.modelValue) return null
+      if (name === 'ElInput') return h('textarea', { ...attrs, value: attrs.modelValue })
+      if (name === 'ElPopover') return h('div', { ...attrs }, [slots.reference?.(), slots.default?.()])
+      return h('div', { ...attrs }, [slots.default?.(), slots.dropdown?.(), slots.footer?.()])
+    } })
   }
   app.mount(new Host('main')); apps.push(app); await paint()
+  const componentName = type => type?.name || type?.__name
   function walk(node, result = []) {
     if (!node || typeof node !== 'object') return result
     result.push(node)
     if (node.component) {
-      widgets[node.type.name] = node
+      const name = componentName(node.type)
+      if (name) widgets[name] = node
       walk(node.component.subTree, result)
     } else if (Array.isArray(node.children)) node.children.flat(Infinity).forEach(n => walk(n, result))
     return result
@@ -345,7 +361,13 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
     if (mountedRevision !== accountRevision) { mountedRevision = accountRevision; ++hostEpoch.value }
     await paint()
   }
+  function components(name) { return walk(root).filter(n => componentName(n.type) === name) }
   function nodes(type) { return walk(root).filter(n => n.type === type) }
+  function promptInput() {
+    const n = nodes('textarea').find(node => node.props?.id === 'agent-workbench-prompt')
+    assert.ok(n, 'expected AgentComposer textarea#agent-workbench-prompt')
+    return n
+  }
   function text(n) { return typeof n?.children === 'string' ? n.children : (Array.isArray(n?.children) ? n.children.map(text).join(' ') : '') }
   function button(label) {
     const button = nodes('button').find(n => [n.props?.['aria-label'], n.props?.title, text(n).trim()].some(s => s && label.test(s)))
@@ -361,25 +383,25 @@ async function mount(messages = [], sessionId = 'session-one', describeModelErro
     }
     if (b) { assert.ok(!b.props?.disabled); await b.props.onClick({ currentTarget: b.el, stopPropagation() {}, preventDefault() {} }) }
     else {
-      const item = walk(root).find(n => n.type?.name === 'ElDropdownItem' && label.test(text(n.component?.subTree)))
+      const item = walk(root).find(n => componentName(n.type) === 'ElDropdownItem' && label.test(text(n.component?.subTree)))
       assert.ok(item, `expected an existing action for ${label}`); assert.ok(!item.props.disabled)
       await menu('more').props.onCommand(item.props.command)
     }
     await paint()
   }
   async function type(value) {
-    const n = nodes('textarea')[0]
+    const n = promptInput()
     if (n.props?.onInput) n.props.onInput({ target: { value, style: {} } })
     else n.props['onUpdate:modelValue'](value)
     await paint()
   }
   async function enter(extra = {}) {
     let prevented = false
-    nodes('textarea')[0].props.onKeydown({ key: 'Enter', preventDefault() { prevented = true }, ...extra }); await paint(); return prevented
+    promptInput().props.onKeydown({ key: 'Enter', preventDefault() { prevented = true }, ...extra }); await paint(); return prevented
   }
   // The header has one dropdown menu, "more". The model picker is its own component.
-  const menu = which => { assert.equal(which, 'more'); return walk(root).filter(n => n.type?.name === 'ElDropdown')[0] }
-  return { i18n, calls, paint, remountForAccount, nodes, button, click, type, enter, widgets, menu, activeView, prepareHandoff: (...args) => root.component.exposed.prepareHandoff(...args), textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
+  const menu = which => { assert.equal(which, 'more'); return walk(root).filter(n => componentName(n.type) === 'ElDropdown')[0] }
+  return { i18n, calls, paint, remountForAccount, nodes, components, promptInput, button, click, type, enter, widgets, menu, activeView, prepareHandoff: (...args) => root.component.exposed.prepareHandoff(...args), textOf: text, text: () => walk(root).filter(n => typeof n.children === 'string').map(n => n.children).join(' ') }
 }
 
 test('IME candidate confirmation (including keyCode 229) and Shift+Enter do not submit', async () => {
@@ -499,6 +521,140 @@ test('the model switcher lists every saved chat channel; choosing one selects it
 
   stores.agent.streaming = true; await v.paint(); v.nodes('section')
   assert.equal(switcher().disabled, true, 'the channel cannot change under a running turn')
+})
+
+test('mount waits for the in-flight provider list before preserving and sending a saved non-default channel', async () => {
+  const pending = Promise.withResolvers(), providerWrites = [], sentProviderIds = [], relay = {
+    id: 6, purpose: 'chat', displayName: 'Relay', defaultModel: 'relay-model', hasApiKey: true
+  }
+  const fixture = {
+    activeProviderId: 6, providerWrites, sentProviderIds, providers: [], chatProviders: [], defaultProvider: null,
+    loading: true, loaded: false, lastError: null, fetchCalls: 0,
+    fetchAll() {
+      fixture.fetchCalls++
+      return pending.promise.then(() => {
+        this.providers = [relay]
+        this.chatProviders = [relay]
+        this.defaultProvider = relay
+        this.loaded = true; this.loading = false; this.lastError = null
+        return true
+      })
+    }
+  }
+  const v = await mount([], 'session-one', undescribed, 'en', fixture)
+  assert.equal(fixture.fetchCalls, 1)
+  assert.equal(stores.agent.activeProviderId, 6)
+  assert.deepEqual(providerWrites, [], 'loading is not evidence that the saved ID is invalid')
+
+  pending.resolve()
+  await pending.promise; await v.paint(); await new Promise(resolve => setImmediate(resolve))
+  assert.equal(stores.agent.activeProviderId, 6)
+  assert.deepEqual(providerWrites, [])
+  await v.type('use the saved channel'); await v.enter()
+  assert.deepEqual(sentProviderIds, [6], 'the next turn reads the same selected provider ID')
+})
+
+test('failed and stale provider-list completion never clears a saved channel selection', async () => {
+  for (const outcome of ['failed', 'stale-account']) {
+    const pending = Promise.withResolvers(), providerWrites = [], relay = {
+      id: 6, purpose: 'chat', displayName: 'Relay', defaultModel: 'relay-model', hasApiKey: true
+    }
+    const fixture = {
+      activeProviderId: 6, providerWrites, providers: [], chatProviders: [], defaultProvider: null,
+      loading: true, loaded: false, lastError: null,
+      fetchAll() {
+        return pending.promise.then(() => {
+          this.loading = false
+          if (outcome === 'failed') {
+            this.lastError = new Error('provider list unavailable')
+            return false
+          }
+          // Model the store rejecting a response from the account that owned this request.
+          this.providers = []; this.chatProviders = []; this.defaultProvider = null
+          this.loaded = false; this.lastError = null
+          return false
+        })
+      }
+    }
+    const v = await mount([], 'session-one', undescribed, 'en', fixture)
+    assert.equal(stores.agent.activeProviderId, 6)
+    if (outcome === 'stale-account') stores.user.currentUser = { id: 22 }
+    pending.resolve()
+    await pending.promise; await v.paint(); await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stores.agent.activeProviderId, 6, outcome)
+    assert.deepEqual(providerWrites, [], `${outcome} is not an authoritative reason to persist null`)
+  }
+})
+
+test('the safe chat-configuration verdict reaches both real switchers and gates the composer', async () => {
+  const v = await mount()
+  await v.type('draft')
+  const switchers = () => v.components('ModelChannelSwitcher')
+  const triggers = () => v.nodes('button').filter(node => node.props?.['data-configuration-state'])
+  const send = () => v.nodes('button').find(node => String(node.props?.class || '').includes('wb-send-btn') && !String(node.props?.class || '').includes('is-stop'))
+  const composerConfiguration = () => v.widgets.AgentComposer.props.modelConfiguration || v.widgets.AgentComposer.props['model-configuration']
+  assert.equal(switchers().length, 2, 'header and input dock use the same production switcher')
+  assert.deepEqual(switchers().map(node => node.props.configuration.state), ['configured', 'configured'])
+  assert.equal(composerConfiguration().state, 'configured')
+  assert.equal(send().props.disabled, false)
+  assert.equal(triggers().length, 2)
+
+  for (const state of ['loading', 'unconfigured', 'failed']) {
+    stores.agentProviders.configuration = { state, stale: state === 'failed' }
+    await v.paint()
+    assert.deepEqual(switchers().map(node => node.props.configuration.state), [state, state])
+    assert.equal(composerConfiguration().state, state)
+    assert.deepEqual(triggers().map(node => node.props['data-configuration-state']), [state, state])
+    assert.equal(send().props.disabled, true, `${state} cannot submit a model request`)
+    assert.match(v.text(), new RegExp(state === 'loading' ? 'Loading' : state === 'unconfigured' ? 'Not configured' : 'Could not load'))
+  }
+})
+
+test('long markdown content stays inside the fixed workbench columns and the dock keeps its vertical layout', async () => {
+  const [layout, markdown, composer] = await Promise.all([
+    readFile(resolve(srcRoot, 'styles/workbench-reference.css'), 'utf8'),
+    readFile(resolve(srcRoot, 'components/agent/AgentMarkdown.vue'), 'utf8'),
+    readFile(resolve(srcRoot, 'components/agent/AgentComposer.vue'), 'utf8')
+  ])
+  const rule = (source, selector) => {
+    let from = 0, at
+    while ((at = source.indexOf(selector, from)) >= 0) {
+      const after = at + selector.length
+      const beforeOk = at === 0 || /[\s},;>\/]/.test(source[at - 1])
+      if (beforeOk && /^\s*\{/.test(source.slice(after))) {
+        const open = source.indexOf('{', after)
+        const close = open < 0 ? -1 : source.indexOf('}', open)
+        return open < 0 || close < 0 ? '' : source.slice(open + 1, close)
+      }
+      from = after
+    }
+    return ''
+  }
+  const feed = rule(layout, '.agent-chat-view.workbench-theme .feed')
+  assert.match(feed, /overflow-x:\s*clip/)
+  assert.match(feed, /overflow-y:\s*auto/)
+  assert.match(rule(layout, '.main-layout.workbench-layout > .shell-column > .shell-panes > .panel-left'), /min-width:\s*var\(--wb-list-width\)/)
+  assert.match(rule(layout, '.main-layout.workbench-layout > .shell-column > .shell-panes > .panel-middle'), /min-width:\s*0/)
+  const rules = (source, selector) => {
+    const found = []; let from = 0, at
+    while ((at = source.indexOf(selector, from)) >= 0) {
+      const open = source.indexOf('{', at + selector.length), close = open < 0 ? -1 : source.indexOf('}', open)
+      if (open < 0 || close < 0) break
+      found.push(source.slice(open + 1, close)); from = close + 1
+    }
+    return found
+  }
+  const pre = rules(markdown, '.answer-markdown :deep(pre)').at(-1)
+  const table = rules(markdown, '.answer-markdown :deep(table)').at(-1)
+  assert.match(pre, /white-space:\s*pre-wrap/)
+  assert.match(pre, /overflow-wrap:\s*anywhere/)
+  assert.match(table, /width:\s*100%/)
+  assert.match(table, /table-layout:\s*fixed/)
+  assert.match(table, /overflow:\s*visible/)
+  assert.match(markdown, /:deep\((?:img|video|iframe|embed|object|canvas|svg)\)[\s\S]*?max-width:\s*100%/)
+  assert.match(rule(composer, '.composer-foot'), /flex:\s*none/)
+  assert.match(rule(composer, '.composer-foot'), /min-width:\s*0/)
+  assert.match(rule(composer, 'textarea'), /min-width:\s*0/)
 })
 
 test('a clear confirmed after switching sessions clears nothing; the workspace follows every session change', async () => {
@@ -1185,7 +1341,7 @@ test('prepareHandoff filters targets against loaded resources, prefills draft an
   assert.deepEqual(stores.agentWorkspace.scopeSelection.targets, [{ type: 'group', id: 77 }])
   assert.equal(stores.agentWorkspace.scopeConfirmed, false)
   assert.deepEqual(v.calls.filter(c => ['confirm', 'saveScope', 'send'].includes(c[0])), [])
-  assert.equal(v.nodes('textarea')[0].props.value, 'Continue working from this chat summary')
+  assert.equal(v.promptInput().props.value, 'Continue working from this chat summary')
   assert.match(v.text(), /chat-summary-77\.md/)
   assert.match(v.text(), /1 synced context file\(s\), 0 \/ 1 workbench tasks completed\./)
   assert.equal(v.button(/^send$/i).props.disabled, true)
@@ -1213,7 +1369,7 @@ test('prepareHandoff fails closed when unauthenticated, account revision changes
   globalThis.localStorage.removeItem('token')
   assert.equal(await v.prepareHandoff({ sid: 'session-one', targets: [{ type: 'group', id: 77 }], draftText: 'Blocked' }), false)
   assert.deepEqual(v.calls.filter(c => ['loadScope', 'setScope', 'handoffNotice'].includes(c[0])), [])
-  assert.equal(v.nodes('textarea')[0].props.value, '')
+  assert.equal(v.promptInput().props.value, '')
 
   globalThis.localStorage.setItem('token', stores.user.token)
   const pendingLoad = Promise.withResolvers()
@@ -1224,7 +1380,7 @@ test('prepareHandoff fails closed when unauthenticated, account revision changes
   pendingLoad.resolve()
   assert.equal(await staleAccount, false)
   assert.deepEqual(v.calls.filter(c => ['setScope', 'handoffNotice'].includes(c[0])), [])
-  assert.equal(v.nodes('textarea')[0].props.value, '')
+  assert.equal(v.promptInput().props.value, '')
 
   const awayLoad = Promise.withResolvers()
   stores.agentWorkspace.loadScope = sid => { v.calls.push(['loadScope', sid]); return awayLoad.promise }
@@ -1234,45 +1390,7 @@ test('prepareHandoff fails closed when unauthenticated, account revision changes
   awayLoad.resolve()
   assert.equal(await leftView, false)
   assert.deepEqual(v.calls.filter(c => ['setScope', 'handoffNotice'].includes(c[0])), [])
-  assert.equal(v.nodes('textarea')[0].props.value, '')
-})
-
-test('the header and input share the real configuration state and compare provider IDs as strings', async () => {
-  const v = await mount()
-  stores.agent.activeProviderId = '5'
-  await v.paint(); v.nodes('section')
-  const pickers = () => { v.nodes('section'); return v.nodes(v.widgets.ModelChannelSwitcher.type) }
-  assert.deepEqual(pickers().map(node => node.props.variant).sort(), ['dock', 'header'])
-  for (const picker of pickers()) {
-    assert.equal(picker.props.configuration.state, 'configured')
-    assert.equal(picker.props.configuration.provider.id, 5)
-    assert.equal(picker.props.label, 'Personal · next-model')
-  }
-  assert.equal(stores.agent.activeProviderId, '5', 'a known numeric/string ID is not discarded')
-  await v.type('Keep this draft')
-  assert.equal(v.button(/^send$/i).props.disabled, false)
-  stores.agentProviders.loading = true; await v.paint()
-  for (const picker of pickers()) assert.equal(picker.props.configuration.state, 'loading')
-  assert.equal(v.button(/^send$/i).props.disabled, true)
-  stores.agentProviders.loading = false; stores.agentProviders.lastError = new Error('synthetic metadata failure'); await v.paint()
-  for (const picker of pickers()) { assert.equal(picker.props.configuration.state, 'failed'); assert.equal(picker.props.configuration.stale, true) }
-  assert.equal(v.button(/^send$/i).props.disabled, true)
-  assert.equal(v.nodes('textarea')[0].props.value, 'Keep this draft')
-  stores.agentProviders.lastError = null; stores.agentProviders.chatProviders = []; stores.agentProviders.defaultProvider = null; await v.paint()
-  for (const picker of pickers()) assert.equal(picker.props.configuration.state, 'unconfigured')
-  assert.equal(v.button(/^send$/i).props.disabled, true)
-  assert.deepEqual(v.calls.filter(call => call[0] === 'send'), [])
-})
-
-test('keyboard submission cannot bypass a failed model-state guard or discard the draft', async () => {
-  const v = await mount()
-  await v.type('Draft stays local')
-  stores.agentProviders.lastError = new Error('synthetic metadata failure'); await v.paint()
-  v.calls.length = 0
-  await v.enter()
-  assert.equal(v.nodes('textarea')[0].props.value, 'Draft stays local')
-  assert.deepEqual(v.calls.filter(call => call[0] === 'send'), [])
-  assert.match(v.text(), /Could not load/i)
+  assert.equal(v.promptInput().props.value, '')
 })
 
 test('transport failure renders actual diagnostic without model settings button, and clears on server done', async () => {

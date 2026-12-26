@@ -575,6 +575,12 @@ public class AgentGatewayService {
         options.put("temperature", request.getOptions() != null && request.getOptions().getTemperature() != null ? request.getOptions().getTemperature() : 0.2);
         options.put("collaborationEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getCollaborationEnabled()));
         options.put("webSearchEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()));
+        if (request.getOptions() != null) {
+            request.getOptions().validateReasoningEffort();
+            if (request.getOptions().getReasoningEffort() != null) {
+                options.put("reasoningEffort", request.getOptions().getReasoningEffort());
+            }
+        }
         body.put("options", options);
         return body;
     }
@@ -675,6 +681,10 @@ public class AgentGatewayService {
                                              String traceId,
                                              String bodyJson,
                                              AgentProviderService.ResolvedProvider provider) throws Exception {
+        // Both existing manual caller mappings feed this seam. Absent/null effort does no catalogue I/O.
+        if (provider != null && objectMapper.readTree(bodyJson).path("options").hasNonNull("reasoningEffort")) {
+            provider = providerService.withReasoningCapability(actorUserId, provider);
+        }
         return InternalRequestSigner.headers(signingSecret, actorUserId, traceId, bodyJson, provider);
     }
 }

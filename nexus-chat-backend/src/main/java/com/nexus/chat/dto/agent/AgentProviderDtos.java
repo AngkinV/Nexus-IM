@@ -76,6 +76,12 @@ public final class AgentProviderDtos {
         private String displayName;
         private String baseUrl;
         private String defaultModel;
+        /** null = unreported; an explicitly reported empty list = unsupported. */
+        private java.util.List<String> supportedReasoningEfforts;
+        /** provider_reported / account_model_declaration / not_reported; never inferred from model id. */
+        private String reasoningEffortSource;
+        /** supported / unsupported / unreported / invalid_report. Not a confirmed request result. */
+        private String reasoningEffortStatus;
         private String apiKeyMask;          // e.g. "sk-***wXyZ"
         private boolean hasApiKey;
         private boolean isDefault;
@@ -83,6 +89,28 @@ public final class AgentProviderDtos {
         private String revision;
         private LocalDateTime createdAt;
         private LocalDateTime updatedAt;
+    }
+
+    /** Server-output declaration only; never accepted by UpsertProviderRequest or run options. */
+    public record ReasoningCapability(String model, java.util.List<String> supportedReasoningEfforts, String source,
+                                      java.util.List<String> unreportedReasoningEfforts) {
+        private static final java.util.List<String> LEVELS = java.util.List.of("low", "medium", "high", "xhigh", "max");
+        public ReasoningCapability(String model, java.util.List<String> supportedReasoningEfforts, String source) {
+            this(model, supportedReasoningEfforts, source, java.util.List.of());
+        }
+        public ReasoningCapability {
+            if (model == null || model.isBlank() || model.length() > 512 || model.chars().anyMatch(c -> c < 32)
+                    || !"provider_reported".equals(source) || supportedReasoningEfforts == null
+                    || supportedReasoningEfforts.stream().anyMatch(e -> e == null || !LEVELS.contains(e))
+                    || new java.util.HashSet<>(supportedReasoningEfforts).size() != supportedReasoningEfforts.size()
+                    || unreportedReasoningEfforts == null
+                    || !(unreportedReasoningEfforts.isEmpty() || unreportedReasoningEfforts.equals(java.util.List.of("xhigh")))
+                    || unreportedReasoningEfforts.stream().anyMatch(supportedReasoningEfforts::contains)) {
+                throw new IllegalArgumentException("Invalid model capability declaration");
+            }
+            supportedReasoningEfforts = LEVELS.stream().filter(supportedReasoningEfforts::contains).toList();
+            unreportedReasoningEfforts = java.util.List.copyOf(unreportedReasoningEfforts);
+        }
     }
 
     @Data

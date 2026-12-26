@@ -1236,6 +1236,15 @@
     "history": {
       "title": "历史会话",
       "newConversation": "新建对话",
+      "keyConfigured": "已保存",
+      "newRoot": "新建主会话",
+      "newChild": "新建分会话",
+      "childCreated": "已创建分会话",
+      "childrenOf": "「{name}」的分会话",
+      "deleteChildrenFirst": "请先删除分会话，再删除此主会话。",
+      "deleteUnconfirmed": "删除未确认，会话已保留。",
+      "stopBeforeDelete": "此会话有运行中的任务，请先停止任务再删除。",
+      "hierarchyUnavailable": "部分会话关系无法读取，请刷新核对。",
       "untitled": "未命名对话",
       "empty": "还没有历史会话",
       "rename": "重命名",
@@ -1256,12 +1265,12 @@
     "providers": {
       "title": "AI 模型设置",
       "configuration": {
-        "loading": "正在加载",
         "configured": "已配置",
         "unconfigured": "未配置",
+        "loading": "加载中",
         "failed": "读取失败",
         "stale": "当前显示最近一次确认的配置。",
-        "hint": "配置完整，可用于请求；连接测试结果独立显示。"
+        "hint": "配置完整，可用于请求；网络连接测试结果单独显示。"
       },
       "help": "可以添加任意数量的服务商：官方接口、聚合平台、本机服务或自定义中转，各自保存地址、API Key 与默认模型。",
       "add": "新增服务商",
