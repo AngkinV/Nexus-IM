@@ -745,11 +745,12 @@
   border-radius: 10px;
   background: var(--wb-inset-bg);
   color: var(--wb-text-muted);
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .wb-session-list .wb-session-search:focus-within {
   background: var(--wb-surface-raised);
+  box-shadow: 0 0 0 1px var(--field-ring-focus) inset;
 }
 
 .wb-session-list .wb-search-icon {
@@ -2582,8 +2583,8 @@
   font: 10px/1.5 var(--wb-mono);
 }
 
-.wb-session-list :focus-visible,
-.wb-collapsed-list :focus-visible {
+.wb-session-list :focus-visible:not(:where(input[type='search'])),
+.wb-collapsed-list :focus-visible:not(:where(input[type='search'])) {
   outline: 2px solid var(--wb-focus);
   outline-offset: -2px;
 }
@@ -3767,7 +3768,13 @@
   color: var(--wb-text-muted);
 }
 
-.wb-overlay :focus-visible,
+.wb-overlay :focus-visible:not(:where(
+  .nx-field,
+  .el-input__inner,
+  .el-select__input,
+  .el-textarea__inner,
+  .nx-field-shell > input
+)),
 .agent-chat-view.workbench-theme button:focus-visible {
   outline: 2px solid var(--wb-focus);
   outline-offset: 2px;

@@ -1850,7 +1850,7 @@ async function onDelete(s) {
 </script>
 
 <style scoped>
-.agent-history :is(button, input):focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.agent-history :is(button, input):focus-visible:not(:where(input[type='search'])) { outline: 2px solid currentColor; outline-offset: -2px; }
 .agent-history button:disabled { cursor: default; opacity: .55; }
 .agent-history input[type='search']::-webkit-search-cancel-button { display: none; }
 
