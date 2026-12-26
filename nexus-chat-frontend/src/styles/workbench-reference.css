@@ -779,11 +779,12 @@
   border-radius: 10px;
   background: var(--wb-inset-bg);
   color: var(--wb-text-muted);
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .wb-session-list .wb-session-search:focus-within {
   background: var(--wb-surface-raised);
+  box-shadow: 0 0 0 1px var(--field-ring-focus) inset;
 }
 
 .wb-session-list .wb-search-icon {
@@ -1354,8 +1355,8 @@
 .wb-collapsed-list .el-button { margin: 0; padding: 4px; min-width: 28px; height: 28px; color: var(--wb-text-secondary); }
 .wb-collapsed-list > small { color: var(--wb-text-muted); font: 10px/1.5 var(--wb-mono); }
 
-.wb-session-list :focus-visible,
-.wb-collapsed-list :focus-visible {
+.wb-session-list :focus-visible:not(:where(input[type='search'])),
+.wb-collapsed-list :focus-visible:not(:where(input[type='search'])) {
   outline: none;
   box-shadow: none;
   background: var(--wb-surface-hover);
@@ -2562,8 +2563,14 @@
   color: var(--wb-text-muted);
 }
 
-.wb-overlay :focus-visible,
-.scope-panel.wb-overlay :focus-visible,
+.wb-overlay :focus-visible:not(:where(
+  .nx-field,
+  .el-input__inner,
+  .el-select__input,
+  .el-textarea__inner,
+  .nx-field-shell > input
+)),
+.scope-panel.wb-overlay :focus-visible:not(:where(.nx-field, .nx-field-shell > input)),
 .scope-panel.wb-overlay.wb-scope-panel .scope-part summary:focus-visible,
 .scope-panel.wb-overlay.wb-scope-panel .scope-item input:focus-visible,
 .agent-chat-view.workbench-theme button:focus-visible {

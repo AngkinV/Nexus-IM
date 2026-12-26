@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolvePublicBackendUrls } from './publicBackendUrls.mjs'
 
-const HOST = 'https://lvmacbook-air.tail007e54.ts.net'
+const HOST = 'https://api.example.com'
 
 test('Funnel API, SockJS and resource host resolve to the same HTTPS origin', () => {
   assert.deepEqual(resolvePublicBackendUrls(`${HOST}/api/`, `${HOST}/ws/`), {

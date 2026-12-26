@@ -43,7 +43,7 @@ test('URL protocol allowlist preserves uploads and local preview without /api', 
     for (const url of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/a', '//evil/a']) assert.equal(resolve(url), '')
 })
 test('legacy backend upload avatars use the current backend while external avatars remain external', () => {
-    const base = 'https://lvmacbook-air.tail007e54.ts.net'
+    const base = 'https://api.example.com'
     for (const host of ['http://localhost:8080', 'http://127.0.0.1:8080', 'https://47.118.29.122']) {
         assert.equal(resolveAvatarUrl(`${host}/uploads/avatars/avatar.png?token=synthetic-old-token`, base), `${base}/uploads/avatars/avatar.png`)
     }

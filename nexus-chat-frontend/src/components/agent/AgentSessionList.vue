@@ -1884,7 +1884,7 @@ async function onDelete(s) {
 .icon-button > span { font-size: 16px; }
 .section-label { @apply mb-1 px-2 font-code text-[11px] uppercase tracking-wider text-on-surface-variant; }
 .stamp { @apply shrink-0 font-code text-[10px] text-on-surface-variant; }
-.agent-history :is(button, input):focus-visible { outline: none; box-shadow: none; background: var(--wb-surface-hover); }
+.agent-history :is(button, input):focus-visible:not(:where(input[type='search'])) { outline: none; box-shadow: none; background: var(--wb-surface-hover); }
 .agent-history button:disabled { cursor: default; opacity: .55; }
 .agent-history input[type='search']::-webkit-search-cancel-button { display: none; }
 .session-scroll { scrollbar-width: thin; }
