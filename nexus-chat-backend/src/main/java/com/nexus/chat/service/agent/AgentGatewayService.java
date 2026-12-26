@@ -548,6 +548,8 @@ public class AgentGatewayService {
             session.put("linkedKbId", request.getLinkedKbId());
         }
         body.put("session", session);
+        if (scopeService == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+        scopeService.validate(actorUserId, sessionId, String.valueOf(body.get("runId")), request.getAuthorizedScope());
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("text", request.getInput());
         if (request.getLinkedKbId() != null && !request.getLinkedKbId().isBlank()) {

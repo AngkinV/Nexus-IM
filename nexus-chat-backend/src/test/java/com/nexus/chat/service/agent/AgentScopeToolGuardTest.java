@@ -42,9 +42,11 @@ class AgentScopeToolGuardTest {
     final Map<String, AgentScopeBinding> bs = new HashMap<>();
     final Map<String, AgentScopeGrant> gs = new HashMap<>();
     final AgentScopeService scopes = new AgentScopeService(bindings, grants, members, chats, contacts, json);
+    final AgentScopeHierarchyFixture hierarchy = new AgentScopeHierarchyFixture(scopes, members, contacts);
     final AgentScopeToolGuard guard = new AgentScopeToolGuard(scopes, messages);
 
     AgentScopeToolGuardTest() {
+        hierarchy.root(ACTOR, SESSION).member(ACTOR, 101L).member(ACTOR, 202L);
         when(bindings.lockBySessionId(anyString())).thenAnswer(i -> Optional.ofNullable(bs.get(i.getArgument(0))));
         when(bindings.saveAndFlush(any())).thenAnswer(i -> {
             AgentScopeBinding b = i.getArgument(0); bs.put(b.sessionId, b); return b;
