@@ -204,7 +204,15 @@ body {
 
 /* Global keyboard focus indicator. :focus-visible only triggers for keyboard /
    assistive-tech navigation, so mouse users never see the ring. */
-:focus-visible {
+:focus-visible:not(:where(
+    .nx-field,
+    .el-input__inner,
+    .el-select__input,
+    .nx-field-shell > input,
+    .palette-input,
+    .wb-session-search input,
+    .role-input-area
+)) {
     outline: 2px solid var(--tg-primary);
     outline-offset: 2px;
 }
