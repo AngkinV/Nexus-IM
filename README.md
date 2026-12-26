@@ -1,5 +1,9 @@
 <div align="center">
-  <img src="docs/public/qoderone.png" width="168" height="168" alt="Nexus 黑白手绘头像" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/public/qoderone-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/public/qoderone-light.png" />
+    <img src="docs/public/qoderone-light.png" width="168" height="168" alt="Nexus 黑白手绘头像" />
+  </picture>
   <h1>Nexus IM</h1>
   <p><strong>把群聊里的决定，带到能继续跟进的 AI 工作台。</strong></p>
   <p>可自托管的即时通讯应用，支持 Web 与 Electron 桌面端。</p>
@@ -32,7 +36,7 @@
 | 你想解决的问题 | 在 Nexus 中怎么做 |
 | --- | --- |
 | **刚才定了什么？** | 在群聊里打开「AI 纪要」，梳理最近的讨论。用「提炼待办」找出任务，核对聊天里提到的负责人和时间。 |
-| **接下来谁来做？** | 点「同步到工作台」，把讨论上下文保存为附件。同步后的待办可以确认排期、勾选完成状态，后续再回到同一会话跟进。 |
+| **接下来谁来做？** | 点「同步工作台」，把讨论上下文保存为附件。同步后的待办可以确认排期、勾选完成状态，后续再回到同一会话跟进。 |
 | **私聊里有没有遗漏的修改？** | 在「聊天读取范围」中选中对应联系人和时间段，确认后追问。要核对群里的原话，也能从面板直接进入选中的群聊。 |
 | **发布前还缺什么？** | 关联存放发布流程的知识库，让模型对照文档和已有待办列出遗漏项。检查结果后，再决定把哪些内容发回群里。 |
 

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN" id="top">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Nexus IM 是一款可自托管的开源即时通讯应用。从私聊和群聊提炼待办，在 AI 工作台按需读取聊天、检索个人知识库、跟进任务。支持 Web 和 Electron 桌面端。">
+  <title>Nexus IM — 让每一次对话，都能继续。</title>
+  <link rel="icon" href="qoderone-light.png" media="(prefers-color-scheme: light)">
+  <link rel="icon" href="qoderone-dark.png" media="(prefers-color-scheme: dark)">
+  <link rel="preload" href="geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="mark" viewBox="5 5 22 22">
+      <g stroke="none" fill="currentColor">
+        <path d="M6 26V8Q6 6 8 6H11Q13 6 13 8V26Z"/>
+        <path opacity=".68" d="M19 6H24Q26 6 26 8V24Q26 26 24 26H19Z"/>
+        <path d="M7 7H13L25 25H19Z"/><circle cx="16" cy="16" r="3.2"/>
+      </g>
+    </symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></symbol>
+    <symbol id="system" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></symbol>
+    <symbol id="light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="dark" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M21.5 11.5c0 5-4.3 9-9.5 9-1.7 0-3.1-.3-4.5-1L3 21l1.2-4.5A8.7 8.7 0 0 1 2.5 11.5c0-5 4.2-9 9.5-9s9.5 4 9.5 9Z"/><path stroke-width="2.5" d="M8 11.5h.01m4 0h.01m4 0h.01"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 2v6m-3-3h6"/></symbol>
+    <symbol id="scope" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11Q4 18.5 12 22Q20 18.5 20.5 11V5.5ZM8.5 11.8l2.5 2.5L16 9"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 4.5v14Q7 17 12 20q5-3 10-1.5v-14Q17 3 12 6v14"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="role" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.5"/><path d="M3 21a9 8 0 0 1 18 0"/></symbol>
+    <symbol id="tasks" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 7h8m-8 4h5m-5 5 2 2 5-5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+  </svg>
+  <a class="skip" href="#features">跳到产品功能</a>
+  <header>
+    <div class="wrap bar">
+      <a class="wordmark" href="#top"><svg><use href="#mark"/></svg>Nexus IM</a>
+      <button class="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><span></span><span></span></button>
+      <nav id="nav" aria-label="主导航">
+        <a href="#features">产品功能</a>
+        <a href="#architecture">系统架构</a>
+        <a href="#hosting">自托管</a>
+        <a href="https://github.com/AngkinV/Nexus-IM#deploy">部署指南 <svg><use href="#external"/></svg></a>
+      </nav>
+      <div class="actions">
+        <label class="appearance" title="外观主题">
+          <svg><use href="#system"/></svg>
+          <select aria-label="外观主题">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+        <a class="repo" href="https://github.com/AngkinV/Nexus-IM">GitHub <svg><use href="#external"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap opening">
+        <div class="intro">
+          <h1 id="headline">让每一次对话，<br>都能<em>继续<svg viewBox="0 0 170 18" preserveAspectRatio="none" aria-hidden="true"><path d="M2 15Q74 -2 166 6M31 16Q100 6 145 10"/></svg></em>。</h1>
+          <p>Nexus IM 将即时通讯、AI 工作台与个人知识库连接在一起。<br>从群聊里的一个想法，到下一步要做的事。</p>
+          <div class="buttons">
+            <a class="button primary" href="#features">探索 Nexus <svg class="down"><use href="#arrow"/></svg></a>
+            <a class="button" href="https://github.com/AngkinV/Nexus-IM#deploy">部署指南 <svg><use href="#external"/></svg></a>
+          </div>
+        </div>
+        <div class="portrait" aria-hidden="true">
+          <img src="qoderone-light.png" width="1024" height="1024" alt="" fetchpriority="high">
+          <svg viewBox="0 0 600 600" class="flight">
+            <path class="trail" d="M18 321C-12 221 102 217 100 159S29 168 97 173Q139 174 174 125"/>
+            <g class="plane">
+              <path fill="currentColor" stroke="none" d="M126 98 202 67 173 134 158 111 147 122 148 104Z"/>
+              <path d="m130 97 69-28-51 35Zm28 13 41-41-26 62Z"/>
+            </g>
+            <path class="star" d="M467 76q1 22 17 23-16 1-17 23-1-22-17-23 16-1 17-23ZM501 126q.5 12 10 13-9 1-10 13-1-12-10-13 9.5-1 10-13ZM80 381q1 17 13 18-12 1-13 18-1-17-13-18 12-1 13-18Z"/>
+          </svg>
+        </div>
+      </div>
+      <svg class="tide" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </section>
+
+    <section class="wrap chapter" id="features" aria-labelledby="features-title">
+      <p class="eyebrow">产品功能</p>
+      <h2 id="features-title">从一句话开始。</h2>
+      <div class="choices" aria-label="浏览产品功能" role="group">
+        <button aria-controls="messages" aria-pressed="true"><svg><use href="#chat"/></svg>即时通讯</button>
+        <button aria-controls="workbench" aria-pressed="false"><svg><use href="#spark"/></svg>AI 工作台</button>
+        <button aria-controls="permission" aria-pressed="false"><svg><use href="#scope"/></svg>读取范围</button>
+        <button aria-controls="library" aria-pressed="false"><svg><use href="#book"/></svg>模型与知识库</button>
+        <button aria-controls="agents" aria-pressed="false"><svg><use href="#terminal"/></svg>外部 Agent</button>
+        <button aria-controls="tavern" aria-pressed="false"><svg><use href="#role"/></svg>酒馆</button>
+      </div>
+      <div class="gallery" aria-live="polite">
+        <article id="messages">
+          <div class="art conversation" aria-hidden="true">
+            <div class="bubble"><i></i><i></i><i></i></div>
+            <div class="bubble reply"><i></i><i></i><i></i></div>
+            <div class="sheet"><svg><use href="#tasks"/></svg>AI 纪要</div>
+          </div>
+          <div class="story">
+            <h3>群里定下的事，<br>顺手记成待办。</h3>
+            <p>在私聊和群聊里引用消息、分享文件。讨论结束，打开「AI 纪要」回顾结论，点「提炼待办」核对负责人和时间。</p>
+            <p>同步到工作台后，讨论内容成为会话附件。你可以确认排期、勾选进度，再决定何时追问。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM#product">查看协作流程 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+        <article id="workbench" hidden>
+          <div class="art" aria-hidden="true">
+            <div class="diagram"><span>准备上下文</span><div><span>知识库检索</span><span>工具调用</span></div><span class="accent"><svg><use href="#spark"/></svg>模型回答</span></div>
+          </div>
+          <div class="story">
+            <h3>回答是怎样<br>一步步生成的？</h3>
+            <p>在执行图里，点开检索、模型或工具节点，查看这一步的状态、耗时和上游依赖。回答和执行事件会逐步回到会话里。</p>
+            <p>如果连接中断，有可用检查点的任务可以继续执行。已经完成的结果可在保留期内取回。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM#workbench">了解 AI 工作台 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+        <article id="permission" hidden>
+          <div class="art" aria-hidden="true">
+            <div class="diagram"><div><span>联系人或群组</span><span>时间范围</span></div><span class="accent"><svg><use href="#scope"/></svg>确认一次</span><span>本次请求</span></div>
+          </div>
+          <div class="story">
+            <h3>这一次，<br>AI 可以读哪些聊天？</h3>
+            <p>想补上同事昨天发来的修改意见？选中对应联系人，将时间限定在最近 24 小时。需要核对群里的原话，可以从面板直接进入群聊。</p>
+            <p>每次确认只用于一次请求。下次需要读取聊天记录时，再由你确认。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM#workbench">了解上下文来源 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+        <article id="library" hidden>
+          <div class="art" aria-hidden="true">
+            <div class="papers"><span>PDF</span><span>Word</span><span>Markdown</span></div>
+            <div class="sheet accent"><svg><use href="#book"/></svg>个人知识库</div>
+          </div>
+          <div class="story">
+            <h3>让回答有据可查。</h3>
+            <p>把规范、手册和项目文档放进个人知识库。关联到工作台会话后，提问时就能检索相关片段，对照群聊里的待办查漏补缺。</p>
+            <p>对话和向量检索可分别选用模型。对话支持 OpenAI 兼容、Anthropic 和 Gemini 接口格式。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM#deploy">配置模型服务 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+        <article id="agents" hidden>
+          <div class="art" aria-hidden="true">
+            <div class="diagram"><span class="accent"><svg><use href="#terminal"/></svg>外部终端</span><span>终端连接器</span><div><span>活动记录</span><span>操作回执</span></div></div>
+          </div>
+          <div class="story">
+            <h3>回到工作台，<br>跟进终端里的任务。</h3>
+            <p>登记主机并运行终端连接器，就能在工作台查看已接入的外部 Agent 会话，按时间查看活动、连接状态和操作回执。</p>
+            <p>具体能执行哪些操作，取决于目标会话提供的能力和本次授权。还可通过 MCP 接入工具。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM/tree/feature-branch/connectors/terminal-agent">查看连接器源码 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+        <article id="tavern" hidden>
+          <div class="art" aria-hidden="true"><img class="character" src="qoderone-light.png" alt="" loading="lazy"></div>
+          <div class="story">
+            <h3>在酒馆，<br>写下角色的第一句话。</h3>
+            <p>为角色写下背景、说话的语气和开场白，绑定模型与技能。每个角色都有自己的会话和记忆。</p>
+            <p>选择立绘或 3D 形象。展开对话区阅读长消息，或切换到沉浸视野看角色动作。</p>
+            <a href="https://github.com/AngkinV/Nexus-IM#product">了解角色对话 <svg><use href="#external"/></svg></a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="architecture" id="architecture" aria-labelledby="architecture-title">
+      <div class="wrap chapter">
+        <div>
+          <p class="eyebrow">系统架构</p>
+          <h2 id="architecture-title">一条消息，<br>会经过哪里？</h2>
+          <a class="more" href="https://github.com/AngkinV/Nexus-IM#architecture">阅读架构说明 <svg><use href="#external"/></svg></a>
+        </div>
+        <div class="layers">
+          <details open>
+            <summary>Web 与桌面端 <small>Vue 3 · Electron</small></summary>
+            <p>打开会话时，客户端先从 IndexedDB 读取当前账号的本地记录。实时连接恢复后，从上次保存的版本继续同步新消息、编辑与撤回。</p>
+          </details>
+          <details>
+            <summary>消息与权限 <small>Spring Boot · MySQL</small></summary>
+            <p>Java 服务核对身份与群组权限，将消息写入 MySQL，通过 WebSocket 投递事件。工作台发起 AI 请求时，服务会检查会话归属与本次允许读取的范围。</p>
+          </details>
+          <details>
+            <summary>AI 与检索 <small>FastAPI · LangGraph</small></summary>
+            <p>Python 服务按需从 ChromaDB 检索相关片段，调用选定的模型与工具，通过 SSE 逐步返回结果。运行检查点保存在服务端的 SQLite 数据库中。</p>
+          </details>
+          <details>
+            <summary>数据与隐私 <small>自托管 · 模型渠道</small></summary>
+            <p>账号、消息、附件和知识库由自己的服务保存。使用第三方模型时，请求所需的上下文会发送到所选服务商。对话与向量检索的服务地址可以独立配置。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+    <section class="wrap chapter install" id="hosting" aria-labelledby="hosting-title">
+      <p class="eyebrow">开源与自托管</p>
+      <h2 id="hosting-title">部署自己的 Nexus IM。</h2>
+      <p>从源码开始，在 macOS 或 Linux 上初始化数据库、配置服务并接入自己的模型。</p>
+      <div class="command">
+        <code>git clone https://github.com/AngkinV/Nexus-IM.git</code>
+        <button aria-label="复制克隆命令" title="复制克隆命令"><svg><use href="#copy"/></svg></button>
+        <span role="status"></span>
+      </div>
+      <div class="buttons">
+        <a class="button primary" href="https://github.com/AngkinV/Nexus-IM#deploy">源码部署指南 <svg><use href="#external"/></svg></a>
+        <a class="button" href="https://github.com/AngkinV/Nexus-IM#publish">发布 Web 端 <svg><use href="#external"/></svg></a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="wordmark" href="#top"><svg><use href="#mark"/></svg>Nexus IM</a>
+    <a href="https://github.com/AngkinV/Nexus-IM">GitHub</a>
+    <a href="https://github.com/AngkinV/Nexus-IM/blob/feature-branch/LICENSE">MIT License</a>
+    <a href="#top">返回顶部 <svg class="up"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>
