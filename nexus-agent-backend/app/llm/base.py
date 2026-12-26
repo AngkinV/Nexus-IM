@@ -8,6 +8,8 @@ import ipaddress
 import math
 import socket
 from contextvars import ContextVar
+import time
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -15,7 +17,7 @@ import httpx
 import httpx2
 
 from ..config import get_settings
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 
 
 @dataclasses.dataclass
@@ -179,9 +181,9 @@ def controlled_reasoning_error(error: LLMError) -> LLMError:
 
 @dataclasses.dataclass
 class LLMUsage:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    total_tokens: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 @dataclasses.dataclass
@@ -362,11 +364,167 @@ class AnthropicTransport(_PinnedDestination, httpx2.AsyncHTTPTransport):
     pass
 
 
+@dataclasses.dataclass(frozen=True)
+class ProviderModelAck:
+    provider: str
+    outcome: Literal["accepted", "rejected"]
+    observed_at_ms: int
+    request_id: str | None
+    http_status: int | None
+    response_observation: Literal["http_response", "sdk_protocol"] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class ProviderModelClosure:
+    stream_closed: bool | None
+    connection_closed: bool | None
+    cleanup_failed: bool
+
+
+def _model_response_metadata(response: object | None) -> tuple[str | None, int | None]:
+    http_status = getattr(response, "status_code", None)
+    if type(http_status) is not int or not 100 <= http_status <= 599:
+        http_status = None
+    request_id = None
+    headers = getattr(response, "headers", None)
+    if isinstance(headers, Mapping):
+        for name, value in headers.items():
+            if (isinstance(name, str) and name.lower() in {"x-request-id", "request-id", "x-goog-request-id"}
+                    and isinstance(value, str) and 0 < len(value) <= 256):
+                request_id = value
+                break
+    return request_id, http_status
+
+
+def model_ack(provider: str, response: object | None, *, accepted: bool) -> ProviderModelAck | None:
+    if not isinstance(response, (httpx.Response, httpx2.Response)):
+        return None
+    request_id, http_status = _model_response_metadata(response)
+    if http_status is None or http_status < 200 or (not accepted and http_status < 300):
+        return None
+    return ProviderModelAck(provider, "accepted" if http_status < 300 else "rejected",
+                            int(time.time() * 1000), request_id, http_status, "http_response")
+
+
+def model_protocol_ack(provider: str, event: object, *, protocol: Literal["openai", "anthropic", "gemini"]) -> ProviderModelAck | None:
+    if event is None or isinstance(event, Mapping):
+        return None
+    observed = False
+    response = getattr(event, "response", None)
+    if protocol == "openai":
+        usage = getattr(event, "usage", None)
+        observed = any(type(value) is int and value >= 0 for value in
+            (getattr(usage, name, None) for name in ("prompt_tokens", "completion_tokens", "total_tokens")))
+        choices = getattr(event, "choices", None)
+        if isinstance(choices, list):
+            for choice in choices:
+                if type(getattr(choice, "index", None)) is not int or choice.index < 0:
+                    continue
+                delta = getattr(choice, "delta", None)
+                if ((getattr(event, "object", None) == "chat.completion.chunk"
+                        and getattr(delta, "role", None) == "assistant") or any(isinstance(value, str) and value for value in
+                        (getattr(delta, name, None) for name in ("content", "reasoning_content")))):
+                    observed = True
+                calls = getattr(delta, "tool_calls", None)
+                if isinstance(calls, list):
+                    for call in calls:
+                        function = getattr(call, "function", None)
+                        if (type(getattr(call, "index", None)) is int and call.index >= 0
+                                and any(isinstance(value, str) and value for value in
+                                    (getattr(function, name, None) for name in ("name", "arguments")))):
+                            observed = True
+    if protocol == "anthropic":
+        kind = getattr(event, "type", None)
+        if kind == "message_start":
+            message = getattr(event, "message", None)
+            usage = getattr(message, "usage", None)
+            observed = (getattr(message, "type", None) == "message" and getattr(message, "role", None) == "assistant") or any(type(value) is int and value >= 0 for value in
+                (getattr(usage, name, None) for name in ("input_tokens", "output_tokens")))
+        if kind == "content_block_start":
+            block = getattr(event, "content_block", None)
+            observed = any(getattr(block, "type", None) == block_type and isinstance(value, str) and value
+                for block_type, value in (("text", getattr(block, "text", None)),
+                    ("thinking", getattr(block, "thinking", None)), ("tool_use", getattr(block, "name", None))))
+        if kind == "content_block_delta":
+            delta = getattr(event, "delta", None)
+            observed = any(getattr(delta, "type", None) == delta_type and isinstance(value, str) and value
+                for delta_type, value in (("text_delta", getattr(delta, "text", None)),
+                    ("thinking_delta", getattr(delta, "thinking", None)), ("input_json_delta", getattr(delta, "partial_json", None))))
+        if kind == "message_delta":
+            usage = getattr(event, "usage", None)
+            observed = type(getattr(usage, "output_tokens", None)) is int and usage.output_tokens >= 0
+    if protocol == "gemini":
+        response = getattr(event, "sdk_http_response", None)
+        usage = getattr(event, "usage_metadata", None)
+        observed = any(type(value) is int and value >= 0 for value in
+            (getattr(usage, name, None) for name in ("prompt_token_count", "candidates_token_count", "total_token_count")))
+        candidates = getattr(event, "candidates", None)
+        if isinstance(candidates, list):
+            for candidate in candidates:
+                parts = getattr(getattr(candidate, "content", None), "parts", None)
+                if isinstance(parts, list):
+                    for part in parts:
+                        text = getattr(part, "text", None)
+                        name = getattr(getattr(part, "function_call", None), "name", None)
+                        if (isinstance(text, str) and text) or (isinstance(name, str) and name):
+                            observed = True
+        feedback = getattr(event, "prompt_feedback", None)
+        reason = getattr(feedback, "block_reason", None)
+        reason = getattr(reason, "name", reason)
+        if isinstance(reason, str) and reason and reason not in {"BLOCKED_REASON_UNSPECIFIED", "BLOCK_REASON_UNSPECIFIED", "UNSPECIFIED"}:
+            observed = True
+    if not observed:
+        return None
+    request_id, http_status = _model_response_metadata(response)
+    if http_status is not None and not 200 <= http_status < 300:
+        return None
+    return ProviderModelAck(provider, "accepted", int(time.time() * 1000), request_id, http_status, "sdk_protocol")
+
+
+async def close_model_transport(
+    stream_close: Callable[[], Awaitable[None]] | None,
+    connection_close: Callable[[], Awaitable[None]],
+    on_close: Callable[[ProviderModelClosure], Awaitable[None]] | None,
+    *, preserve_error: bool, final_close: Callable[[], None] | None = None,
+) -> None:
+    stream_closed = None
+    connection_closed = None
+    failure = None
+    if stream_close is not None:
+        try:
+            await stream_close()
+            stream_closed = True
+        except BaseException as exc:
+            failure = exc
+    try:
+        await connection_close()
+        connection_closed = True
+    except BaseException as exc:
+        if failure is None or isinstance(exc, asyncio.CancelledError):
+            failure = exc
+    if final_close is not None:
+        try:
+            final_close()
+        except BaseException as exc:
+            connection_closed = None
+            if failure is None or isinstance(exc, asyncio.CancelledError):
+                failure = exc
+    if on_close is not None:
+        try:
+            await on_close(ProviderModelClosure(stream_closed, connection_closed, failure is not None))
+        except BaseException as exc:
+            if not preserve_error and (failure is None or isinstance(exc, asyncio.CancelledError)):
+                raise
+    if failure is not None and not preserve_error:
+        raise failure
+
+
 class LLMClient(abc.ABC):
     """Abstract base for all LLM adapters."""
 
     # True for an adapter that awaits `on_dispatch` immediately before its request leaves.
     signals_dispatch = False
+    signals_model_lifecycle = False
 
     def __init__(self, cfg: ProviderConfig) -> None:
         self.cfg = cfg
@@ -384,6 +542,8 @@ class LLMClient(abc.ABC):
         reasoning_capability: ReasoningCapability | None = None,
         timeout_sec: int = 30,
         on_dispatch: Callable[[], Awaitable[None]] | None = None,
+        on_provider_ack: Callable[[ProviderModelAck], Awaitable[None]] | None = None,
+        on_transport_close: Callable[[ProviderModelClosure], Awaitable[None]] | None = None,
     ) -> AsyncIterator[LLMChunk]:
         """Stream one model turn.
 

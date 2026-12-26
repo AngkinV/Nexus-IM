@@ -10,12 +10,17 @@ export const PROVIDER_PURPOSE = Object.freeze({ CHAT: 'chat', EMBEDDING: 'embedd
 // Errors the user fixes in the channel settings; everything else is retried as is.
 const SETTINGS_ERRORS = [
     'AUTH', 'PERMISSION', 'MODEL_NOT_FOUND', 'NOT_FOUND', 'CONFIG', 'CONFIG_CHANGED',
-    'no_credential', 'no_provider', 'endpoint_mismatch', 'unreadable_api_key', 'no_model'
+    'no_credential', 'no_provider', 'endpoint_mismatch', 'unreadable_api_key', 'no_model',
+    'workbench_provider_not_configured'
 ]
 const RETRY_ERRORS = [
     'PYTHON_UNAVAILABLE', 'INTERNAL_AUTH', 'TIMEOUT', 'RATE_LIMIT', 'CONTEXT_LENGTH', 'BAD_REQUEST', 'NETWORK',
     'UPSTREAM', 'CONTENT_FILTER', 'OUTPUT_LIMIT', 'EMPTY_RESPONSE', 'INCOMPLETE', 'INVALID_RESPONSE',
-    'AGENT_RUN_40901', 'AGENT_RUN_40401', 'AGENT_TOOL_50301', 'AGENT_STREAM_50003', 'AGENT_SYS_50001', 'AGENT_MODEL_50202'
+    'AGENT_RUN_40901', 'AGENT_RUN_40401', 'AGENT_TOOL_50301', 'AGENT_STREAM_50003', 'AGENT_SYS_50001', 'AGENT_MODEL_50202',
+    'AGENT_WORKBENCH_50301', 'workbench_required_source_material_not_provided',
+    'scope_denied', 'input_scope_denied', 'projection_scope_denied',
+    'source_changed', 'snapshot_not_usable', 'snapshot_expired', 'manifest_expired', 'source_rechecks_exhausted',
+    'empty_selection', 'bad_targets', 'bad_history_mode', 'bad_time_range'
 ]
 
 /**

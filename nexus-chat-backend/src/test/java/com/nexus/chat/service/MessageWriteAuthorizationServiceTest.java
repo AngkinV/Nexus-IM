@@ -193,7 +193,7 @@ class MessageWriteAuthorizationServiceTest {
         assertEquals(100L, publish(issued.id(), draft(), CLIENT, 100L));
         MessageWriteAuthorization original = read(issued.id());
         clock.advance(Duration.ofMinutes(6));
-        assertEquals(100L, tx.execute(status -> {
+        assertEquals(100L, tx.<Long>execute(status -> {
             var locked = service.lockAndValidate(issued.id(), draft(), CLIENT);
             assertEquals(100L, locked.existingMessageId().orElseThrow());
             return service.consume(locked, 100L);
@@ -214,7 +214,7 @@ class MessageWriteAuthorizationServiceTest {
         MessageWriteAuthorization first = issue(draft());
         publish(first.id(), draft(), CLIENT, 100L);
         MessageWriteAuthorization another = issue(draft());
-        assertEquals(100L, tx.execute(status -> {
+        assertEquals(100L, tx.<Long>execute(status -> {
             var locked = service.lockAndValidate(another.id(), draft(), CLIENT);
             assertEquals(100L, locked.existingMessageId().orElseThrow());
             return service.consume(locked, 100L);

@@ -317,7 +317,7 @@ class AgentMessageSubmitPipelineTest {
             when(members.existsByChatIdAndUserId(anyLong(),anyLong())).thenAnswer(call->jdbc.queryForObject("SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND user_id=?",Integer.class,call.getArgument(0),call.getArgument(1))==1);
             when(members.findByChatId(10L)).thenAnswer(call->jdbc.query("SELECT user_id,unread_count FROM chat_members WHERE chat_id=10 ORDER BY user_id",(rs,row)->{
                 ChatMember member=new ChatMember();member.setChatId(10L);member.setUserId(rs.getLong(1));member.setUnreadCount(rs.getInt(2));return member;}));
-            doAnswer(call->{jdbc.update("UPDATE chat_members SET unread_count=unread_count+1 WHERE chat_id=?",call.getArgument(0));return null;}).when(members).incrementUnreadForAll(anyLong());
+            doAnswer(call->{jdbc.update("UPDATE chat_members SET unread_count=unread_count+1 WHERE chat_id=?",call.<Long>getArgument(0));return null;}).when(members).incrementUnreadForAll(anyLong());
             doAnswer(call->{jdbc.update("UPDATE chat_members SET unread_count=unread_count+1 WHERE chat_id=? AND user_id<>?",call.getArgument(0),call.getArgument(1));return null;}).when(members).incrementUnreadForOthers(anyLong(),anyLong());
             when(reads.save(any(MessageReadStatus.class))).thenAnswer(call->{MessageReadStatus r=call.getArgument(0);jdbc.update("INSERT INTO message_read_status VALUES(?,?,?)",r.getMessageId(),r.getUserId(),r.getIsRead());return r;});
             when(reads.findByMessageId(anyLong())).thenAnswer(call->jdbc.query("SELECT * FROM message_read_status WHERE message_id=?",(rs,row)->{

@@ -69,6 +69,9 @@ function messageDraftConfig(config) {
 }
 
 export const agentAPI = {
+    scopeCandidates: ({ query = '', type = 'all', limit = 20, cursor = null } = {}) => apiClient.get('/agent/scope/candidates', {
+        ...accountAuth(), params: { query, type, limit, ...(cursor ? { cursor } : {}) }
+    }),
     scopeResources: () => apiClient.get('/agent/scope/resources'),
     getMessageAuthor: (sid, config) => apiClient.get(`${sessionPath(sid)}/message-author`, messageDraftConfig(config)),
     bindMessageAuthor: (sid, { agentId, providerId, expectedBindingVersion }, config) =>

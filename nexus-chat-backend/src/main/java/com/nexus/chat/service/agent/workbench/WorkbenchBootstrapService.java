@@ -56,6 +56,7 @@ public final class WorkbenchBootstrapService {
         options.put("collaborationEnabled",given!=null&&Boolean.TRUE.equals(given.getCollaborationEnabled()));
         options.put("webSearchEnabled",given!=null&&Boolean.TRUE.equals(given.getWebSearchEnabled()));
         ObjectNode task=json.createObjectNode();task.put("requestSchemaVersion","wb-task-request-v1");task.put("operationType",request.getOperationType().name());
+        if (given != null && given.getReasoningEffort() != null) options.put("reasoningEffort", given.getReasoningEffort());
         task.set("goals",json.valueToTree(request.getWorkbench().goals()));task.put("historyMode",request.getWorkbench().historyMode());task.put("mediaPolicy","metadata_only");task.set("options",options);
         ObjectNode semantic=semantic(p);String scopeHash=CanonicalJsonV3.hash(semantic);
         ObjectNode record=json.valueToTree(request.getWorkbench());if (ownedEnvironment == null) record.putNull("environmentId"); else record.put("environmentId",ownedEnvironment);record.put("storageZone",reader.availability().storageZone().getId());

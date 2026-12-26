@@ -4,6 +4,9 @@ import asyncio
 import math
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from ..checkpoint import WorkbenchCacheHit, WorkbenchOwnedSummary
+from ..efficiency.jcs import jcs_sha256
+from ..efficiency.results import BudgetLimited
 from .contracts import Ports, NotReady
 from .state import State, Node, ensure_unsealed
 
@@ -271,10 +274,41 @@ async def prepare(state: State, n: Node, p: Ports, scope: dict) -> None:
 
 
 async def model_step(state: State, n: Node, p: Ports, scope: dict) -> None:
+    snapshot = p.budget.snapshot()
+    if snapshot.model_calls_started >= snapshot.model_call_limit:
+        n.update(status='limited', finishReason='max_iterations', errorCode='MODEL_CALL_LIMIT')
+        return
     schemas = await p.t4.schemas(state['identity'], n['role'], scope)
     if not isinstance(schemas, list) or any(not isinstance(schema, dict) for schema in schemas):
         raise NotReady('Invalid authorized tool catalogue')
     prepared = await p.t3.model_context(state, n, scope, schemas)
+    if isinstance(prepared, WorkbenchCacheHit):
+        consume = getattr(p.t3, 'consume_cache_hit', None)
+        if consume is None:
+            raise NotReady('Typed cache-hit consumer unavailable')
+        summary = await consume(state, n, prepared)
+        if not isinstance(summary, WorkbenchOwnedSummary):
+            raise NotReady('Typed cache-hit summary unavailable')
+        receipt = summary.receipt
+        n['text'] = summary.payload_json.decode('utf-8')
+        n['finishReason'] = 'stop'
+        n['version'] += 1
+        n['modelOrdinal'] += 1
+        n['status'] = 'partial' if n['missingNodeIds'] or n.get('factsPartial') else 'succeeded'
+        n.update(phase='done', errorCode=None, retryContext=None, cacheHitResultRef=receipt['resultRef'],
+                 cacheHitReceiptId=receipt['cacheHitReceiptId'], cacheHitReceiptDigest=jcs_sha256(prepared.receipt))
+        refs = list(n.get('summaryResultRefs', []))
+        if receipt['resultRef'] not in refs:
+            refs.append(receipt['resultRef'])
+        n['summaryResultRefs'] = refs
+        n['summaryResultRef'] = receipt['resultRef']
+        completed = getattr(p.t3, 'completed_summaries', {})
+        completed.setdefault(n['nodeId'], {})[receipt['summaryNodeId']] = summary
+        p.t3.completed_summaries = completed
+        await p.t1.persist(state)
+        if n['status'] in ('succeeded', 'partial', 'failed', 'limited', 'cancelled', 'interrupted', 'skipped', 'stop_requested'):
+            await terminal_event(p, n)
+        return
     messages, options = checked_context(prepared)
     cid = stable_call_id(p, state, n, n['modelOrdinal'], 'model')
     n['modelPending'] = dict(callId=cid, binding=n['binding'], ordinal=n['modelOrdinal'],
@@ -365,11 +399,16 @@ async def model_step(state: State, n: Node, p: Ports, scope: dict) -> None:
                         raise
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as failure:
+        if isinstance(failure, NotReady) and str(failure) == 'workbench_summary_finish_rpc_unknown':
+            n.update(status='interrupted', errorCode='MODEL_RECONCILIATION_REQUIRED', finishReason='interrupted')
+            return
         cleanup = p.budget.snapshot()
         if any(getattr(cleanup, field, None) != 0 for field in
                ('cleanup_pending', 'quarantined_slots', 'cleanup_failed')):
             n.update(status='limited', errorCode='CLEANUP_UNCONFIRMED', finishReason='interrupted')
+        elif isinstance(failure, BudgetLimited) and failure.reason in ('model-call-limit', 'model-call-limit-or-duplicate-start') and not claimed:
+            n.update(status='limited', finishReason='max_iterations', errorCode='MODEL_CALL_LIMIT')
         else:
             n.update(status='failed', errorCode='MODEL_FAILED', finishReason='error')
         return
@@ -426,7 +465,8 @@ async def apply_response(state: State, n: Node, p: Ports, text: str,
         n['status'] = 'partial' if n['missingNodeIds'] or n.get('factsPartial') else 'succeeded'
         n.update(retryContext=None, errorCode=None)
         await p.t1.persist(state)
-        await terminal_event(p, n)
+        if n['status'] in ('succeeded', 'partial', 'failed', 'limited', 'cancelled', 'interrupted', 'skipped', 'stop_requested'):
+            await terminal_event(p, n)
 
 
 async def tool_step(state: State, n: Node, p: Ports, scope: dict) -> None:
@@ -558,8 +598,11 @@ async def step(state: State, p: Ports, phase: str) -> State:
     except asyncio.CancelledError:
         await cancel(state, p)
         raise
-    except NotReady:
-        n.update(status='limited', errorCode='CAPABILITY_NOT_READY')
+    except NotReady as failure:
+        if str(failure) == 'workbench_summary_finish_rpc_unknown':
+            n.update(status='interrupted', errorCode='MODEL_RECONCILIATION_REQUIRED', finishReason='interrupted')
+        else:
+            n.update(status='limited', errorCode='CAPABILITY_NOT_READY')
     except PermissionError:
         n.update(status='limited', errorCode='SCOPE_DENIED')
     except Exception:

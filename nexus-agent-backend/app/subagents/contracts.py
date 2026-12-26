@@ -1,6 +1,9 @@
 """Required owner adapters. No defaults, executors, savers or policy fallbacks."""
 from __future__ import annotations
-from typing import Any, AsyncContextManager, AsyncIterator, Protocol
+from typing import Any, AsyncContextManager, AsyncIterator, Protocol, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .owner_adapters import WorkbenchGraphExecution, WorkbenchGraphModel
 from ..llm.base import LLMChunk
 from .state import State, Node
 
@@ -21,6 +24,7 @@ class T1(Protocol):
                         finish: str, response: dict[str, Any]) -> None: ...
     async def commit_tool(self, call_id: str, provider_call_id: str,
                           request: dict[str, Any], invoke: Any) -> dict[str, Any]: ...
+    async def finish(self, state: State) -> None: ...
 
 
 class T2(Protocol):
@@ -62,11 +66,18 @@ class Model(Protocol):
     # Only the real SDK/HTTP send entry awaits gate(messages, tools, limit).
 
 
+class WorkbenchPorts:
+    def __init__(self, execution: WorkbenchGraphExecution, model: WorkbenchGraphModel):
+        self.execution, self.model = execution, model
+        self.t1 = execution
+        self.budget = execution.budget
+
+
 class Ports:
     """T5-local requirements, not owner APIs. Production bridges are explicit."""
     def __init__(self, t1: T1, t2: T2, t3: T3, t4: T4, model: Model):
         for adapter, methods in ((t1, ('persist', 'emit', 'cancelled', 'call_id', 'query',
-                                       'claim_model', 'model_end', 'commit_tool')),
+                                       'claim_model', 'model_end', 'commit_tool', 'finish')),
                                  (t2, ('narrow', 'verify', 'binding')),
                                  (t3, ('prepare', 'select', 'model_context')),
                                  (t4, ('schemas', 'authorize', 'execute', 'close')),

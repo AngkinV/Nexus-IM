@@ -63,6 +63,12 @@ public class AgentController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.nexus.chat.service.AgentMessageDraftService messageDrafts;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchRequestParser workbenchParser;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchCandidateService workbenchCandidates;
+
     private static final int SYNC_LOCK_STRIPES = 64;
     private static final int MAX_SYNC_RESERVATIONS = 2048;
     private final Object[] syncSessionLocks = createSyncLocks();
@@ -81,6 +87,16 @@ public class AgentController {
     @GetMapping("/scope/resources")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> scopeResources(HttpServletRequest http) {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeResources.list(requireUserId(http))));
+    }
+
+    @GetMapping("/scope/candidates")
+    public ResponseEntity<AgentCommonResponse<Map<String,Object>>> scopeCandidates(
+            @RequestParam(defaultValue="") String query,@RequestParam(defaultValue="all") String type,
+            @RequestParam(defaultValue="20") String limit,@RequestParam(required=false) String cursor,HttpServletRequest http) {
+        if (workbenchCandidates == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        try{int size=Integer.parseInt(limit);return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),workbenchCandidates.page(requireUserId(http),query,type,size,cursor)));}
+        catch(NumberFormatException invalid){throw new com.nexus.chat.service.agent.workbench.WorkbenchException(AgentErrorCode.AGENT_PARAM_40001,"bad_targets",false);}
+        catch(org.springframework.dao.DataAccessException unavailable){throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("reader_config_invalid");}
     }
 
     /** A context without scope authority must refuse, never quietly allow chat access. */
@@ -113,7 +129,7 @@ public class AgentController {
         }
         var binding = scopeService.get(actor,session); // Owned snapshot before authorization, never a post-grant read.
         if(request.getExpectedBindingVersion()==null || request.getExpectedBindingVersion().longValue()!=binding.bindingVersion())
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"Binding version conflict");
+            throw new AgentException(AgentErrorCode.AGENT_SCOPE_40902,"Binding version conflict");
         request.setScopeSelection(scopeService.checkedSelection(actor,request.getScopeSelection()==null?binding.selection():request.getScopeSelection()));
         request.setAuthorizedScope(scopeService.authorize(actor, session, request.getRunId(), request.getScopeSelection(),
                 Boolean.TRUE.equals(request.getScopeConfirmed()), request.getExpectedBindingVersion(), request.getRetryOfRunId(), false));
@@ -543,6 +559,29 @@ public class AgentController {
     }
 
     @PostMapping(value = "/sessions/{sessionId}/chat/stream", produces = "text/event-stream")
+    public void chatStreamRaw(@PathVariable String sessionId,
+            @RequestBody com.fasterxml.jackson.databind.JsonNode root,
+            @RequestHeader(value="X-Trace-Id",required=false) String clientTraceId,
+            HttpServletRequest httpRequest,HttpServletResponse httpResponse)
+            throws IOException,org.springframework.web.bind.MethodArgumentNotValidException {
+        Long actor=requireUserId(httpRequest);
+        if (workbenchParser == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        com.nexus.chat.dto.agent.WorkbenchDtos.ParsedChatRequest parsed;
+        try { parsed=workbenchParser.parse(root,actor); }
+        catch(com.nexus.chat.service.agent.workbench.WorkbenchValidationException invalid){
+            try {
+                var parameter=new org.springframework.core.MethodParameter(AgentController.class.getMethod("chatStreamRaw",String.class,
+                    com.fasterxml.jackson.databind.JsonNode.class,String.class,HttpServletRequest.class,HttpServletResponse.class),1);
+                throw new org.springframework.web.bind.MethodArgumentNotValidException(parameter,invalid.errors());
+            } catch(NoSuchMethodException impossible){throw new IllegalStateException(impossible);}
+        }
+        if(parsed.workbench()!=null&&clientTraceId!=null&&!clientTraceId.matches("[A-Za-z0-9_-]{1,128}"))
+            throw com.nexus.chat.service.agent.workbench.WorkbenchException.invalid("bad_trace_id");
+        chatStream(sessionId,parsed.request(),clientTraceId,httpRequest,httpResponse);
+    }
+
+    /** Unmapped Java compatibility entry; MVC requests go through the complete
+     * root parser above before the original typed retry/authorization pipeline. */
     public void chatStream(
             @PathVariable String sessionId,
             @Valid @RequestBody AgentSessionAndChatDtos.SessionChatRequest request,
@@ -551,6 +590,11 @@ public class AgentController {
             HttpServletResponse httpResponse
     ) throws IOException {
         Long userId = requireUserId(httpRequest);
+        if (request.getWorkbench() != null && (request.getAnchorMessageId() != null
+                || request.getSourceMessageId() != null || request.getReplyToMessageId() != null)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                    "Workbench tasks cannot carry M3 message anchor or reply references");
+        }
         prepareAnchoredSummary(userId, request);
         String username = getUsername(httpRequest);
         String traceId = (clientTraceId == null || clientTraceId.isBlank())
@@ -569,11 +613,15 @@ public class AgentController {
         }
         String generation;
         try {
-            generation = request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY
-                    && (request.getSourceMessageId() != null || request.getReplyToMessageId() != null)
-                    ? agentRunService.beginReplyWriter(userId, sessionId, request.getRunId(), request,
-                        request.getSourceMessageId(), request.getReplyToMessageId())
-                    : agentRunService.beginWriter(userId, sessionId, request.getRunId(), request);
+            if (request.getWorkbench() != null) {
+                generation = agentRunService.beginWorkbenchWriter(userId, sessionId, request.getRunId(), request, traceId);
+            } else if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY
+                    && (request.getSourceMessageId() != null || request.getReplyToMessageId() != null)) {
+                generation = agentRunService.beginReplyWriter(userId, sessionId, request.getRunId(), request,
+                        request.getSourceMessageId(), request.getReplyToMessageId());
+            } else {
+                generation = agentRunService.beginWriter(userId, sessionId, request.getRunId(), request);
+            }
         } catch (com.nexus.chat.service.agent.tool.AgentToolException badReference) {
             if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY) throw badReference;
             throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, badReference.getMessage());
@@ -670,7 +718,18 @@ public class AgentController {
         if (!owned) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Untrusted legacy checkpoint");
         requireScopeAuthority();
         Long providerId = agentRunService.messageProviderForResume(userId, sessionId, runId, request.getProviderId());
+        if (agentRunService.isWorkbenchRun(userId, sessionId, runId)) {
+            if (!Boolean.TRUE.equals(request.getScopeConfirmed())) {
+                throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Explicit scope confirmation required");
+            }
+            var binding = scopeService.get(userId, sessionId);
+            if (request.getExpectedBindingVersion() == null
+                    || request.getExpectedBindingVersion().longValue() != binding.bindingVersion()) {
+                throw new AgentException(AgentErrorCode.AGENT_SCOPE_40902, "Binding version conflict");
+            }
+        }
         // The run accepts the resume before its grant is rotated; a duplicate request is refused there.
+        // Workbench runs validate their immutable persisted scope without grant rotation inside resumeWriter.
         var lease = agentRunService.resumeWriter(userId, sessionId, runId, traceId,
                 () -> scopeService.authorize(userId, sessionId, runId, null,
                         Boolean.TRUE.equals(request.getScopeConfirmed()), request.getExpectedBindingVersion(), null, true));
@@ -891,9 +950,9 @@ public class AgentController {
         }
         String requestId = request.getClientMsgId();
         if (requestId == null || requestId.isBlank()) requestId = UUID.randomUUID().toString();
-        // Keep the authenticated actor and the same transactional pipeline as ordinary sends.
-        com.nexus.chat.dto.MessageDTO saved = messageService.sendMessage(chatId, userId, request.getDraft(),
-                Message.MessageType.text, null, requestId, request.getReplyToMessageId());
+        // Explicit human adoption remains USER; legacy source labels never select an AGENT author or grant.
+        com.nexus.chat.dto.MessageDTO saved = messageService.submit(com.nexus.chat.service.MessageSubmission.user(
+                chatId, userId, request.getDraft(), Message.MessageType.text, null, requestId, request.getReplyToMessageId()));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("messageId", saved.getId());

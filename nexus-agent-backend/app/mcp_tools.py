@@ -37,6 +37,7 @@ from mcp.shared.exceptions import MCPError
 from opentelemetry import propagate
 
 from .config import get_settings
+from .efficiency.workbench_transport import WorkbenchMcpContext, WorkbenchTransport
 from .scope import AuthorizedScope, ScopeClient, ScopeDenied, guard_args
 
 with warnings.catch_warnings():
@@ -190,7 +191,12 @@ class ToolExecutor:
 
     def __init__(self, actor_user_id: int, trace_id: str, *, context: Any = None,
                  scope: AuthorizedScope | None = None, mcp_context: Any = None,
-                 deadline: float | None = None) -> None:
+                 deadline: float | None = None, workbench_transport: WorkbenchTransport | None = None,
+                 workbench_context: WorkbenchMcpContext | None = None) -> None:
+        if (workbench_transport is None) != (workbench_context is None):
+            raise ToolError("MCP_INVALID_CONTEXT", "Workbench transport context mismatch")
+        self._workbench_transport = workbench_transport
+        self._workbench_context = workbench_context
         self._deadline = deadline
         self._actor_user_id = actor_user_id
         self._trace_id = trace_id
@@ -228,6 +234,10 @@ class ToolExecutor:
 
     async def _validate_scope(self, expected: tuple | None = None) -> tuple:
         identity = self._check_identity(expected)
+        if self._workbench_context is not None:
+            await self._workbench_transport.revalidate_caller(
+                self._workbench_context, actor_user_id=self._actor_user_id, trace_id=self._trace_id)
+            return self._check_identity(identity)
         current = await self._scope_client.validate(self._scope)
         self._check_identity(identity)  # scope may change while validation awaits
         if current != self._scope:
@@ -294,12 +304,23 @@ class ToolExecutor:
             "X-Agent-Scope": self._scope.header() if self._scope else "",
         }
         propagate.inject(headers, context=self._context)
+        if self._workbench_context is not None:
+            headers.update(self._workbench_context.headers)
         return headers
 
     async def _tools_of(self, server: str | None) -> dict[str, BaseTool]:
         if server is not None:
             raise ToolError("MCP_DENIED", "Legacy external MCP registration is disabled")
         async with self._connecting:
+            if self._workbench_context is not None:
+                await self._stack.aclose()
+                self._stack = contextlib.AsyncExitStack()
+                self._bound.clear()
+                self._connection_identity = None
+                self._workbench_context = await self._workbench_transport.confirm_caller(
+                    self._workbench_context.caller_request, actor_user_id=self._actor_user_id,
+                    trace_id=self._trace_id,
+                    expected_binding_hash=self._workbench_context.caller_binding_hash)
             identity = self._check_identity()
             if self._connection_identity is None:
                 self._connection_identity = identity

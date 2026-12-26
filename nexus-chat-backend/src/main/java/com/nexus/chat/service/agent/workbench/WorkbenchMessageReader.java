@@ -147,8 +147,7 @@ public final class WorkbenchMessageReader {
             if(WorkbenchJson.integer(item.get("snapshotSeq"),1,Long.MAX_VALUE,"source_changed")!=boundary.snapshotSeq()
                     ||WorkbenchJson.integer(item.get("watermark"),0,Long.MAX_VALUE,"source_changed")!=boundary.watermark()
                     ||WorkbenchJson.integer(item.get("appendVersion"),0,Long.MAX_VALUE,"source_changed")!=boundary.appendVersion()
-                    ||WorkbenchJson.integer(item.get("mutationVersion"),0,Long.MAX_VALUE,"source_changed"))throw WorkbenchException.fail("source_changed");
-            if(item.path("mutationVersion").asLong()!=boundary.mutationVersion())throw WorkbenchException.fail("source_changed");
+                    ||WorkbenchJson.integer(item.get("mutationVersion"),0,Long.MAX_VALUE,"source_changed")!=boundary.mutationVersion())throw WorkbenchException.fail("source_changed");
             ArrayNode pages=WorkbenchJson.array(item.get("pages"),32768,"source_changed");
             if(pages.isEmpty()||!item.path("terminal").isBoolean()||!item.path("terminal").asBoolean()||!item.path("terminalCursor").isNull())throw WorkbenchException.fail("source_changed");
             String cursor=null,previousPage=null,previousProof=null;Set<String> pageIds=new HashSet<>(),cursorIds=new HashSet<>();ArrayNode stablePages=array();

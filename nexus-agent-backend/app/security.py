@@ -25,6 +25,8 @@ import hmac
 import json
 import re
 import time
+import uuid
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Header, HTTPException, Request, status
@@ -34,6 +36,154 @@ from .llm.base import (
     ReasoningCapability, _REASONING_AUTH_SEAL, _AuthenticatedModelContext,
     _CURRENT_AUTHENTICATED_MODEL_CONTEXT,
 )
+
+WORKBENCH_STORE_ROUTE = "/v1/agent/workbench/run-store/register"
+WORKBENCH_STEP_ROUTE = "/v1/agent/workbench/steps/query"
+WORKBENCH_SUMMARY_ROUTE = "/v1/agent/workbench/summary-results/metadata"
+WORKBENCH_SUMMARY_RENEW_ROUTE = "/v1/agent/workbench/summary-results/holds/renew"
+WORKBENCH_SUMMARY_RELEASE_ROUTE = "/v1/agent/workbench/summary-results/holds/release"
+
+
+@dataclass(frozen=True)
+class WorkbenchLedgerAuthentication:
+    actor_user_id: int
+    trace_id: str
+    nonce: str
+    raw_body: bytes
+    raw_sha256: str
+    request_valid_until_ms: int
+    nonce_expires_at_ms: int
+    header_bytes: int = 0
+
+
+async def verify_workbench_ledger_signature(request: Request) -> WorkbenchLedgerAuthentication:
+    return await _verify_workbench_ledger_request(request, WORKBENCH_STORE_ROUTE)
+
+
+async def verify_workbench_step_signature(request: Request) -> WorkbenchLedgerAuthentication:
+    return await _verify_workbench_ledger_request(request, WORKBENCH_STEP_ROUTE)
+
+
+async def verify_workbench_summary_signature(request: Request) -> WorkbenchLedgerAuthentication:
+    if request.url.path not in (WORKBENCH_SUMMARY_ROUTE, WORKBENCH_SUMMARY_RENEW_ROUTE, WORKBENCH_SUMMARY_RELEASE_ROUTE):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_identity_mismatch"})
+    return await _verify_workbench_ledger_request(request, request.url.path)
+
+
+async def _verify_workbench_ledger_request(request: Request, path: str) -> WorkbenchLedgerAuthentication:
+    names = [name.lower() for name, value in request.scope["headers"]]
+    if len(names) != len(set(names)):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_signature_invalid"})
+    settings = get_settings()
+    if (not settings.java_internal_token or not settings.internal_signing_secret
+            or settings.java_internal_token == "dev-internal-token-change-me"
+            or settings.internal_signing_secret == "dev-signing-secret-change-me"):
+        raise HTTPException(503, detail={"code": "AGENT_WORKBENCH_50301", "reason": "internal_trust_unavailable"})
+    if (request.method != "POST" or request.url.path != path
+            or request.scope["query_string"]
+            or request.scope.get("raw_path") != path.encode("ascii")):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_identity_mismatch"})
+    if sum(len(header[0]) + len(header[1]) + 4 for header in request.scope["headers"]) > 32768:
+        raise HTTPException(413, detail={"code": "AGENT_WORKBENCH_41307", "reason": "body_too_large"})
+    if any(header[0].lower().startswith(b"x-model-") for header in request.scope["headers"]):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_identity_mismatch"})
+    headers: dict[str, str] = {}
+    for name in ("Authorization", "X-Internal-Service", "X-Internal-Audience", "X-Internal-Timestamp",
+                 "X-Internal-Nonce", "X-Internal-Signature", "X-Actor-User-Id", "X-Trace-Id"):
+        values = request.headers.getlist(name)
+        if len(values) != 1:
+            raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_signature_invalid"})
+        headers[name] = values[0]
+    if (headers["X-Internal-Service"] != "nexus-chat-backend"
+            or headers["X-Internal-Audience"] != "workbench-ledger"
+            or not hmac.compare_digest(headers["Authorization"].encode(),
+                                       ("Bearer " + settings.java_internal_token).encode())):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_identity_mismatch"})
+    if (re.fullmatch(r"[1-9][0-9]{0,18}", headers["X-Internal-Timestamp"]) is None
+            or re.fullmatch(r"[1-9][0-9]{0,18}", headers["X-Actor-User-Id"]) is None
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", headers["X-Trace-Id"]) is None
+            or re.fullmatch(r"[A-Za-z0-9_-]{16,128}", headers["X-Internal-Nonce"]) is None
+            or re.fullmatch(r"[a-f0-9]{64}", headers["X-Internal-Signature"]) is None):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_identity_mismatch"})
+    timestamp = int(headers["X-Internal-Timestamp"])
+    actor = int(headers["X-Actor-User-Id"])
+    now = int(time.time() * 1000)
+    if actor > 9223372036854775807 or abs(now - timestamp) > settings.nonce_skew_ms:
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_signature_invalid"})
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 32768:
+            raise HTTPException(413, detail={"code": "AGENT_WORKBENCH_41307", "reason": "body_too_large"})
+        body.extend(chunk)
+    raw = bytes(body)
+    raw_sha256 = _sha256_hex(raw)
+    signed = "\n".join(("WB2", "POST", path, headers["X-Internal-Timestamp"],
+                            headers["X-Internal-Nonce"], _sha256_hex(b"workbench-ledger"),
+                            headers["X-Actor-User-Id"], headers["X-Trace-Id"], raw_sha256)) + "\n"
+    if not hmac.compare_digest(_hmac_sha256_hex(settings.internal_signing_secret, signed),
+                               headers["X-Internal-Signature"]):
+        raise HTTPException(403, detail={"code": "AGENT_AUTHZ_40301", "reason": "internal_signature_invalid"})
+    return WorkbenchLedgerAuthentication(actor, headers["X-Trace-Id"], headers["X-Internal-Nonce"], raw,
+                                         raw_sha256, timestamp + settings.nonce_skew_ms,
+                                         now + 2 * settings.nonce_skew_ms,
+                                         sum(len(name) + len(value) + 4 for name, value in request.scope["headers"]))
+
+
+def workbench_store_response_headers(
+    auth: WorkbenchLedgerAuthentication, raw: bytes, status_code: int = 200,
+) -> dict[str, str]:
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    audience = "workbench-run-store-route"
+    signed = "\n".join(("WBSR1", str(status_code), WORKBENCH_STORE_ROUTE, auth.nonce, auth.raw_sha256, timestamp, nonce,
+                            _sha256_hex(audience.encode()), str(auth.actor_user_id), auth.trace_id, _sha256_hex(raw))) + "\n"
+    return {"X-Workbench-Metadata-Timestamp": timestamp, "X-Workbench-Metadata-Nonce": nonce,
+            "X-Workbench-Metadata-Audience": audience,
+            "X-Workbench-Metadata-Signature": _hmac_sha256_hex(get_settings().internal_signing_secret, signed)}
+
+
+def workbench_step_response_headers(
+    auth: WorkbenchLedgerAuthentication, raw: bytes, status_code: int,
+) -> dict[str, str]:
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    audience = "workbench-step-evidence"
+    signed = "\n".join(("WBSR1", str(status_code), WORKBENCH_STEP_ROUTE, auth.nonce, auth.raw_sha256,
+        timestamp, nonce, _sha256_hex(audience.encode()), str(auth.actor_user_id), auth.trace_id, _sha256_hex(raw))) + "\n"
+    return {"X-Workbench-Metadata-Timestamp": timestamp, "X-Workbench-Metadata-Nonce": nonce,
+        "X-Workbench-Metadata-Audience": audience,
+        "X-Workbench-Metadata-Signature": _hmac_sha256_hex(get_settings().internal_signing_secret, signed)}
+
+
+def workbench_summary_response_headers(
+    auth: WorkbenchLedgerAuthentication, raw: bytes, status_code: int, path: str,
+) -> dict[str, str]:
+    if path not in (WORKBENCH_SUMMARY_ROUTE, WORKBENCH_SUMMARY_RENEW_ROUTE, WORKBENCH_SUMMARY_RELEASE_ROUTE):
+        raise ValueError("workbench_summary_fixed_path_required")
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    audience = "workbench-summary-results"
+    signed = "\n".join(("WBSR1", str(status_code), path, auth.nonce, auth.raw_sha256,
+        timestamp, nonce, _sha256_hex(audience.encode()), str(auth.actor_user_id), auth.trace_id, _sha256_hex(raw))) + "\n"
+    return {"X-Workbench-Metadata-Timestamp": timestamp, "X-Workbench-Metadata-Nonce": nonce,
+        "X-Workbench-Metadata-Audience": audience,
+        "X-Workbench-Metadata-Signature": _hmac_sha256_hex(get_settings().internal_signing_secret, signed)}
+
+
+def verify_workbench_summary_authority(domain: str, authority: dict[str, object]) -> None:
+    from .efficiency.jcs import jcs_bytes
+
+    if domain not in {"WBSQ1", "WBSH1"}:
+        raise HTTPException(403, detail={"reason": "workbench_summary_authority_invalid"})
+    unsigned = {key: value for key, value in authority.items() if key != "permitSignature"}
+    signed = domain + "\n" + jcs_bytes(unsigned).decode("utf-8") + "\n"
+    if not hmac.compare_digest(authority["permitSignature"],
+            _hmac_sha256_hex(get_settings().internal_signing_secret, signed)):
+        raise HTTPException(403, detail={"reason": "workbench_summary_authority_invalid"})
+    now = int(time.time() * 1000)
+    if not authority["issuedAt"] <= now < authority["expiresAt"] <= min(
+            authority["issuedAt"] + 120000, authority["parentLeaseExpiresAt"]):
+        raise HTTPException(403, detail={"reason": "workbench_summary_authority_expired"})
 
 
 def _sha256_hex(data: bytes) -> str:

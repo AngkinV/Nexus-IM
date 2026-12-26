@@ -6,7 +6,7 @@ import { retryAtOf } from '@/stores/agentProviders'
 import i18n from '@/locales/i18n'
 import { ElMessageBox } from 'element-plus'
 import { useAgentWorkspaceStore } from './agentWorkspace'
-import { normalizeScope, sameScopeSelection, authorizedScope, observeScope, scopeFailure } from '@/components/agent/scopeSelection.mjs'
+import { normalizeScope, sameScopeSelection, authorizedScope, observeScope, scopeFailure, workbenchSummaryRequest } from '@/components/agent/scopeSelection.mjs'
 import { sameAccountSession } from '@/router/navigation'
 
 export const AI_ASSISTANT_CHAT_ID = 'ai-assistant'
@@ -39,7 +39,14 @@ function turnSettings(input) {
     if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !id.trim())) {
         throw new RangeError('Select up to four distinct attachment IDs')
     }
-    return { options, attachmentIds: [...ids], linkedKbId: input.linkedKbId ?? null, chatId: input.chatId ?? null }
+    return {
+        options,
+        attachmentIds: [...ids],
+        linkedKbId: input.linkedKbId ?? null,
+        chatId: input.chatId ?? null,
+        operationType: input.operationType || AGENT_OP.ASSISTANT_CHAT,
+        workbench: input.workbench ?? null
+    }
 }
 
 function assistant(fields) {
@@ -153,7 +160,7 @@ function eventReducer(msg, binding = {}) {
             upsertById(msg.artifacts, [data.artifact]); step(name)
         } else if (name === 'usage') {
             msg.usage = { ...data }
-            for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageComplete']) {
+            for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageReportedCalls', 'usageComplete', 'cacheHits', 'cacheMisses', 'cacheLookups', 'cacheHitRate']) {
                 if (Object.hasOwn(data, key)) msg[key] = data[key]
             }
             step(name)
@@ -236,6 +243,7 @@ function restoredRun(run, cached, binding) {
             reasoning: '', resumable: false })
     }
     const msg = assistant({ ...cached, runId: run.runId, input: run.input ?? cached?.input,
+        operationType: run.operationType ?? cached?.operationType, workbench: run.workbench ?? cached?.workbench,
         providerId: run.providerRef?.providerId ?? run.providerId ?? cached?.providerId ?? null,
         scopeSelection: selection, expectedBindingVersion: run.expectedBindingVersion ?? cached?.expectedBindingVersion ?? null,
         options: run.options ?? cached?.options ?? null, linkedKbId: run.linkedKbId ?? cached?.linkedKbId ?? null,
@@ -279,7 +287,7 @@ function restoredRun(run, cached, binding) {
     if (msg.error && msg.status === 'done') msg.status = msg.error.code === 'STREAM_INCOMPLETE' ? 'interrupted' : 'error'
     if (msg.status === 'done' || msg.finishReason || msg.error) msg.transportError = null
     msg.usage = run.usage ?? msg.usage
-    for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageComplete', 'producerAttemptId']) {
+    for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageReportedCalls', 'usageComplete', 'cacheHits', 'cacheMisses', 'cacheLookups', 'cacheHitRate', 'producerAttemptId']) {
         if (Object.hasOwn(run, key)) msg[key] = run[key]
     }
     msg.elapsedMs = run.elapsedMs ?? msg.elapsedMs
@@ -371,10 +379,10 @@ export const useAgentStore = defineStore('agent', () => {
         const name = composerKey(sid), previous = composerStateBySessionId.value[name]
         if (expectedVersion != null && previous?.version !== expectedVersion) return false
         const next = { draft: state.draft || '', selection: [...(state.selection || [])], web: Boolean(state.web),
-            collaboration: Boolean(state.collaboration), options: { ...(state.options || {}) },
+            collaboration: Boolean(state.collaboration), workbenchSummary: state.workbenchSummary ?? true, options: { ...(state.options || {}) },
             errorText: state.errorText || '', retryFile: state.retryFile || null,
             pendingSend: state.pendingSend ? { ...state.pendingSend, attachmentIds: [...(state.pendingSend.attachmentIds || [])] } : null }
-        if (previous && previous.draft === next.draft && previous.web === next.web && previous.collaboration === next.collaboration &&
+        if (previous && previous.draft === next.draft && previous.web === next.web && previous.collaboration === next.collaboration && previous.workbenchSummary === next.workbenchSummary &&
             previous.errorText === next.errorText && previous.retryFile === next.retryFile && JSON.stringify(previous.pendingSend) === JSON.stringify(next.pendingSend) &&
             JSON.stringify(previous.selection) === JSON.stringify(next.selection) && JSON.stringify(previous.options) === JSON.stringify(next.options)) return previous.version
         composerStateBySessionId.value[name] = { ...next, version: (previous?.version || 0) + 1 }
@@ -640,9 +648,10 @@ export const useAgentStore = defineStore('agent', () => {
         if (prior) messages.value.splice(messages.value.indexOf(prior) + 1, 0, msg)
         else { user.runId = runId; messages.value.push(user, msg) }
         const live = messages.value.find(m => m.id === msg.id)
-        const payload = { operationType: AGENT_OP.ASSISTANT_CHAT, input: user.content, runId, providerId: providerId ?? undefined,
+        const payload = { operationType: settings.operationType || AGENT_OP.ASSISTANT_CHAT, input: user.content, runId, providerId: providerId ?? undefined,
             options: settings.options, attachmentIds: settings.attachmentIds, linkedKbId: settings.linkedKbId ?? undefined,
-            scopeSelection: settings.scopeSelection, scopeConfirmed: settings.scopeConfirmed, expectedBindingVersion: settings.expectedBindingVersion, retryOfRunId: retryOfRunId ?? undefined }
+            scopeSelection: settings.scopeSelection, scopeConfirmed: settings.scopeConfirmed, expectedBindingVersion: settings.expectedBindingVersion, retryOfRunId: retryOfRunId ?? undefined,
+            ...(settings.workbench ? { workbench: settings.workbench } : {}) }
         return executeStream(sid, live, handlers => streamAgentChat(sid, payload, handlers), prior ? null : user)
     }
     async function sendMessage(text, options = {}) {
@@ -695,6 +704,10 @@ export const useAgentStore = defineStore('agent', () => {
             if (!isSendCurrent(sid)) throw changed()
             if (firstIntent) workspace.restoreFirstScope(firstIntent, sid)
             Object.assign(settings, workspace.takeScope())
+            if (options.workbenchSummary === true && settings.scopeSelection?.targets?.length) {
+                settings.operationType = AGENT_OP.CHAT_SUMMARY
+                settings.workbench = workbenchSummaryRequest(settings.scopeSelection, options.historyMode || workspace.scopeHistoryMode || 'all')
+            }
             return await startTurn(sid, question(input, null, now()), settings, providerId)
         } catch (err) {
             if (owned() && version === streamVersion) { lastError.value = { code: 'SESSION', message: err.message }; streaming.value = false }
@@ -719,8 +732,9 @@ export const useAgentStore = defineStore('agent', () => {
         if (sameScopeSelection(workspace.scopeSelection, original) && (workspace.scopeConfirmed || original.targets.length === 0)) return workspace.takeScope()
         // A different/revoked scope needs an explicit decision; retry never widens it.
         const summary = original.targets.map(target => {
-            const resource = [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups].find(item => item.type === target.type && String(item.id) === String(target.id))
-            return `${i18n.global.t('agentScope.' + target.type)} · ${resource?.label || '#' + target.id} (ID: ${target.id})`
+            const cached = workspace.scopeCandidateCache?.[`${target.type}:${target.id}`]
+            const resource = cached || [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups].find(item => item.type === target.type && String(item.id) === String(target.id))
+            return `${i18n.global.t('agentScope.' + target.type)} · ${resource?.displayName || resource?.label || '#' + target.id} (ID: ${target.id})`
         }).join('\n') || i18n.global.t('agentScope.none')
         const range = original.timeRange
         const ticket = workspace.scopeTicket()
@@ -742,7 +756,7 @@ export const useAgentStore = defineStore('agent', () => {
         const user = messages.value.find(m => m.role === 'user' && (m.id === prior.userMessageId || (prior.runId && m.runId === prior.runId)))
             || (adjacent?.role === 'user' && !adjacent.runId ? adjacent : null)
         if (!user) throw new Error('The original question is unavailable')
-        const settings = turnSettings({ ...prior.options, attachmentIds: prior.attachmentIds, linkedKbId: prior.linkedKbId, chatId: prior.chatId })
+        const settings = turnSettings({ ...prior.options, attachmentIds: prior.attachmentIds, linkedKbId: prior.linkedKbId, chatId: prior.chatId, operationType: prior.operationType, workbench: prior.workbench ?? null })
         const current = runContext(sid, context)
         Object.assign(settings, await confirmRunScope(prior, sid, context))
         if (!current() || streaming.value || switching.value) throw changed()

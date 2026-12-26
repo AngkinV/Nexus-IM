@@ -2,6 +2,12 @@ package com.nexus.chat.service.agent;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.nexus.chat.service.agent.scope.ScopeDtos;
+import com.nexus.chat.service.agent.workbench.CanonicalJsonV3;
+import com.nexus.chat.service.agent.workbench.WorkbenchBootstrapService;
+import com.nexus.chat.service.agent.workbench.WorkbenchException;
+import com.nexus.chat.service.agent.workbench.WorkbenchJson;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
@@ -66,6 +72,12 @@ public class AgentRunService {
     private com.nexus.chat.service.MessageRevisionService readRevisions;
     @org.springframework.beans.factory.annotation.Value("${agent.data-time-zone:Asia/Shanghai}")
     private String dataTimeZone = "Asia/Shanghai";
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchBootstrapService workbenchBootstrap;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchRegisteredRunStoreRouteResolver workbenchRegisteredRoutes;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.nexus.chat.service.agent.workbench.WorkbenchMetaAcceptanceService> workbenchMetaAcceptance;
 
     private void validateScope(Long actor, String session, String run, Map<String,Object> payload) {
         if (scopes == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
@@ -126,9 +138,25 @@ public class AgentRunService {
                 throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
                         "Anchored summaries are read artifacts: reload the durable run, or explicitly generate a fresh run from the anchor");
             }
+            if (payload.get("workbenchRun") instanceof Map<?, ?>) {
+                // Workbench manual resume: same run, new attempt, validate-only on the immutable persisted scope.
+                // Never rotates/revokes the Workbench run's parentScope grant or replaces payload scope.
+                if (scopes == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+                var persisted = mapper.convertValue(payload.get("scope"),
+                        com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope.class);
+                var validated = scopes.validate(userId, sessionId, runId, persisted);
+                return new ResumeLease(resumeWriter(userId, sessionId, runId, traceId), validated);
+            }
             var scope = authorize.get();
             replaceScope(userId, sessionId, runId, scope);
             return new ResumeLease(resumeWriter(userId, sessionId, runId, traceId), scope);
+        }
+    }
+
+    public boolean isWorkbenchRun(Long userId, String sessionId, String runId) {
+        synchronized (lock(runId)) {
+            Map<String, Object> payload = workingCopy(runId, owned(userId, sessionId, runId));
+            return payload.get("workbenchRun") instanceof Map<?, ?>;
         }
     }
     /** Production handlers must use this overload; legacy unleased callers remain compatible. */
@@ -136,7 +164,22 @@ public class AgentRunService {
                        String event, Map<String, Object> data) {
         synchronized (lock(runId)) {
             owned(userId, sessionId, runId);
-            if (generation != null && generation.equals(writers.get(runId))) record(userId, sessionId, runId, event, data);
+            if (generation == null || !generation.equals(writers.get(runId))) return;
+            if (!recordEvent(userId, sessionId, runId, event, data)) return;
+            Map<String, Object> payload = workingCopy(runId, owned(userId, sessionId, runId));
+            if (!(payload.get("workbenchRun") instanceof Map<?, ?>)) return;
+            if (!(payload.get("workbenchAuthority") instanceof Map<?, ?> authority)
+                    || !(authority.get("authorityVersion") instanceof Number version))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.conflict("caller_not_ready");
+            var metaAcceptance = workbenchMetaAcceptance.getIfAvailable();
+            if (metaAcceptance == null || workbenchBootstrap == null)
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.conflict("caller_not_ready");
+            var context = new com.nexus.chat.service.agent.workbench.WorkbenchMetaAcceptanceService.MetaAcceptanceContext(
+                    userId, sessionId, runId, generation, mapper.valueToTree(data), version.longValue());
+            workbenchBootstrap.atomic(() -> {
+                metaAcceptance.acceptMetaAndProject(context);
+                return null;
+            });
         }
     }
     public Map<String, Object> finish(Long userId, String sessionId, String runId, String generation) {
@@ -144,6 +187,170 @@ public class AgentRunService {
             if (generation == null || !generation.equals(writers.get(runId))) return view(owned(userId, sessionId, runId));
             return finish(userId, sessionId, runId);
         }
+    }
+
+    /** WB accepted-run definition and the original begin share one real
+     * REQUIRED database transaction under the original handler stripe. */
+    public String beginWorkbenchWriter(Long actor,String session,String run,
+            AgentSessionAndChatDtos.SessionChatRequest request,String trace) {
+        if(workbenchBootstrap==null)throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        if(workbenchRegisteredRoutes==null)throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_not_ready");
+        var registration=workbenchRegisteredRoutes.register(actor,session,run,trace,request.getAuthorizedScope());
+        synchronized(lock(run)) {
+            record CreatedWriter(String generation,Map<String,Object> buffer) {}
+            var createdWriter=new java.util.concurrent.atomic.AtomicReference<CreatedWriter>();
+            try {
+                String acceptedWriter=workbenchBootstrap.atomic(()->{
+                    String previousGeneration=writers.get(run);
+                    String generation;
+                    try{generation=beginWriter(actor,session,run,request);}
+                    finally{
+                        String currentGeneration=writers.get(run);
+                        if(currentGeneration!=null&&!java.util.Objects.equals(previousGeneration,currentGeneration))
+                            createdWriter.set(new CreatedWriter(currentGeneration,pending.get(run)));
+                    }
+                    var accepted=workbenchBootstrap.captureAcceptedRun(actor,session,run,trace,request);
+                    var context=accepted.context();if(context.actorUserId()!=actor||!session.equals(context.sessionId())||!run.equals(context.runId())||!trace.equals(context.invokeTraceId())||context.validatedRequest().request()!=request||context.validatedRequest().workbench()!=request.getWorkbench())throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("internal_identity_mismatch");
+                    AgentRunRecord record=owned(actor,session,run);
+                    Map<String,Object> payload=workingCopy(run,record);
+                    payload.put("workbenchRun",mapper.convertValue(accepted.run(),Map.class));
+                    if(request.getProviderId()!=null)payload.put("providerRef",Map.of("providerId",request.getProviderId()));
+                    payload.put("workbenchControl",mapper.convertValue(accepted.control(),Map.class));
+                    payload.put("workbenchTaskRequest",mapper.convertValue(accepted.task(),Map.class));
+                    payload.put("workbenchAuthority",Map.of("authorityVersion",0));
+                    if(request.getRetryOfRunId()!=null) {
+                        String previousRunId=WorkbenchJson.id(mapper.valueToTree(request.getRetryOfRunId()));
+                        if(run.equals(previousRunId))throw WorkbenchException.fail("previous_result_incomplete");
+                        ObjectNode previousPayload=mapper.valueToTree(read(owned(actor,session,previousRunId).getPayloadJson()));
+                        ObjectNode previousRun=WorkbenchJson.object(previousPayload.get("workbenchRun"),"previous_result_incomplete");
+                        WorkbenchJson.object(WorkbenchJson.object(previousPayload.get("workbenchAuthority"),"previous_result_incomplete").get("acceptedMetaReceipt"),"previous_result_incomplete");
+                        WorkbenchJson.object(previousPayload.get("workbenchPlan"),"previous_result_incomplete");
+                        ObjectNode previousRoute=WorkbenchJson.object(previousRun.get("acceptedLedgerRoute"),"unknown_previous_attempt");
+                        var previousScope=mapper.convertValue(previousPayload.get("scope"),ScopeDtos.AuthorizedScope.class);
+                        ObjectNode semanticScope=WorkbenchBootstrapService.semantic(request.getAuthorizedScope());
+                        WorkbenchJson.same(semanticScope,WorkbenchBootstrapService.semantic(previousScope),"scope_denied");
+                        WorkbenchJson.same(accepted.task(),previousPayload.get("workbenchTaskRequest"),"task_params_mismatch");
+                        WorkbenchJson.same(accepted.run().get("userTaskSha256"),previousRun.get("userTaskSha256"),"task_params_mismatch");
+                        var confirmation=new WorkbenchRetryConfirmation(1,actor,session,run,previousRunId,trace,
+                                CanonicalJsonV3.hash(semanticScope),CanonicalJsonV3.hash(accepted.task()),
+                                accepted.run().path("userTaskSha256").asText(),previousRun.path("manifestId").asText(),
+                                previousRoute.path("ledgerOwnerId").asText(),
+                                WorkbenchJson.object(previousRoute.get("storeIdentity"),"unknown_previous_attempt").deepCopy(),
+                                record.getStartedAt().toEpochMilli());
+                        payload.put("workbenchRetryConfirmation",mapper.convertValue(confirmation,Map.class));
+                    }
+                    record.setPayloadJson(write(payload));runs.saveAndFlush(record);
+                    return generation;
+                });
+                workbenchRegisteredRoutes.complete(registration);
+                return acceptedWriter;
+            } catch(RuntimeException failed){
+                workbenchRegisteredRoutes.discard(registration);
+                var created=createdWriter.get();
+                if(created!=null&&writers.remove(run,created.generation()))
+                    pending.computeIfPresent(run,(pendingRun,buffer)->buffer==created.buffer()?null:buffer);
+                throw failed;
+            }
+        }
+    }
+
+    private record WorkbenchRetryConfirmation(int confirmationVersion,long actorUserId,String sessionId,
+            String currentRunId,String previousRunId,String invokeTraceId,String parentScopeHash,
+            String taskRequestHash,String userTaskSha256,String previousManifestId,String previousLedgerOwnerId,
+            ObjectNode previousStoreIdentity,long confirmedAt) {}
+
+    public static final class WorkbenchRetryAuthority {
+        private final WorkbenchRetryConfirmation confirmation;
+        private final ObjectNode safeConfirmation;
+        private final String writerGeneration;
+        private final String attemptId;
+        private final String manifestId;
+        private final String ledgerOwnerId;
+        private final ObjectNode storeIdentity;
+        private final long authorityVersion;
+        private final String metaReceiptId;
+        private final String planHash;
+
+        private WorkbenchRetryAuthority(WorkbenchRetryConfirmation confirmation,ObjectNode safeConfirmation,
+                String writerGeneration,String attemptId,String manifestId,String ledgerOwnerId,
+                ObjectNode storeIdentity,long authorityVersion,String metaReceiptId,String planHash) {
+            this.confirmation=confirmation;this.safeConfirmation=safeConfirmation.deepCopy();
+            this.writerGeneration=writerGeneration;this.attemptId=attemptId;this.manifestId=manifestId;
+            this.ledgerOwnerId=ledgerOwnerId;this.storeIdentity=storeIdentity.deepCopy();
+            this.authorityVersion=authorityVersion;this.metaReceiptId=metaReceiptId;this.planHash=planHash;
+        }
+        public long actorUserId(){return confirmation.actorUserId();}
+        public String sessionId(){return confirmation.sessionId();}
+        public String currentRunId(){return confirmation.currentRunId();}
+        public String previousRunId(){return confirmation.previousRunId();}
+        public String invokeTraceId(){return confirmation.invokeTraceId();}
+        public String previousManifestId(){return confirmation.previousManifestId();}
+        public String previousLedgerOwnerId(){return confirmation.previousLedgerOwnerId();}
+        public ObjectNode previousStoreIdentity(){return confirmation.previousStoreIdentity().deepCopy();}
+        public String attemptId(){return attemptId;}
+        public String manifestId(){return manifestId;}
+        public String ledgerOwnerId(){return ledgerOwnerId;}
+        public ObjectNode storeIdentity(){return storeIdentity.deepCopy();}
+        public long authorityVersion(){return authorityVersion;}
+        public String metaReceiptId(){return metaReceiptId;}
+        public String planHash(){return planHash;}
+        public ObjectNode safeConfirmation(){return safeConfirmation.deepCopy();}
+    }
+
+    public Optional<WorkbenchRetryAuthority> workbenchRetryAuthority(Long actor,String session,String run) {
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("WB retry confirmation must precede the cache transaction");
+        synchronized(lock(run)) {
+            AgentRunRecord record=owned(actor,session,run);
+            Map<String,Object> ownedPayload=read(write(workingCopy(run,record)));
+            ObjectNode payload=mapper.valueToTree(ownedPayload);
+            if(!payload.hasNonNull("workbenchRetryConfirmation"))return Optional.empty();
+            var confirmation=mapper.convertValue(payload.get("workbenchRetryConfirmation"),WorkbenchRetryConfirmation.class);
+            String generation=writers.get(run);
+            if(generation==null||isSealed(ownedPayload)||payload.path("resuming").asBoolean()
+                    ||!payload.path("retiredAttempts").isEmpty()||confirmation.confirmationVersion()!=1
+                    ||confirmation.actorUserId()!=actor||!session.equals(confirmation.sessionId())
+                    ||!run.equals(confirmation.currentRunId())||run.equals(confirmation.previousRunId())
+                    ||!confirmation.invokeTraceId().equals(payload.path("traceId").asText()))
+                throw WorkbenchException.fail("caller_retired");
+            ObjectNode currentRun=WorkbenchJson.object(payload.get("workbenchRun"),"caller_not_ready");
+            ObjectNode currentRoute=WorkbenchJson.object(currentRun.get("acceptedLedgerRoute"),"caller_not_ready");
+            ObjectNode authority=WorkbenchJson.object(payload.get("workbenchAuthority"),"caller_not_ready");
+            ObjectNode meta=WorkbenchJson.object(authority.get("acceptedMetaReceipt"),"caller_not_ready");
+            ObjectNode plan=WorkbenchJson.object(payload.get("workbenchPlan"),"caller_not_ready");
+            String attempt=WorkbenchJson.id(payload.get("eventAttempt"));
+            if(!confirmation.invokeTraceId().equals(currentRun.path("invokeTraceId").asText())
+                    ||!attempt.equals(meta.path("attemptId").asText())
+                    ||!confirmation.invokeTraceId().equals(meta.path("traceId").asText())
+                    ||confirmation.confirmedAt()!=record.getStartedAt().toEpochMilli()
+                    ||meta.path("acceptedAt").asLong()<confirmation.confirmedAt()
+                    ||authority.path("authorityVersion").asLong()!=meta.path("authorityVersion").asLong())
+                throw WorkbenchException.fail("caller_context_invalid");
+            ObjectNode previousPayload=mapper.valueToTree(read(owned(actor,session,confirmation.previousRunId()).getPayloadJson()));
+            ObjectNode previousRun=WorkbenchJson.object(previousPayload.get("workbenchRun"),"previous_result_incomplete");
+            ObjectNode previousRoute=WorkbenchJson.object(previousRun.get("acceptedLedgerRoute"),"unknown_previous_attempt");
+            var currentScope=mapper.convertValue(payload.get("scope"),ScopeDtos.AuthorizedScope.class);
+            var previousScope=mapper.convertValue(previousPayload.get("scope"),ScopeDtos.AuthorizedScope.class);
+            ObjectNode semanticScope=WorkbenchBootstrapService.semantic(currentScope);
+            WorkbenchJson.same(semanticScope,WorkbenchBootstrapService.semantic(previousScope),"scope_denied");
+            WorkbenchJson.same(payload.get("workbenchTaskRequest"),previousPayload.get("workbenchTaskRequest"),"task_params_mismatch");
+            WorkbenchJson.same(currentRun.get("userTaskSha256"),previousRun.get("userTaskSha256"),"task_params_mismatch");
+            if(!confirmation.previousManifestId().equals(previousRun.path("manifestId").asText())
+                    ||!confirmation.previousLedgerOwnerId().equals(previousRoute.path("ledgerOwnerId").asText())
+                    ||!confirmation.parentScopeHash().equals(CanonicalJsonV3.hash(semanticScope))
+                    ||!confirmation.taskRequestHash().equals(CanonicalJsonV3.hash(payload.get("workbenchTaskRequest")))
+                    ||!confirmation.userTaskSha256().equals(currentRun.path("userTaskSha256").asText()))
+                throw WorkbenchException.fail("task_params_mismatch");
+            WorkbenchJson.same(confirmation.previousStoreIdentity(),previousRoute.get("storeIdentity"),"unknown_previous_attempt");
+            return Optional.of(new WorkbenchRetryAuthority(confirmation,mapper.valueToTree(confirmation),generation,attempt,
+                    currentRun.path("manifestId").asText(),currentRoute.path("ledgerOwnerId").asText(),
+                    WorkbenchJson.object(currentRoute.get("storeIdentity"),"caller_not_ready"),
+                    authority.path("authorityVersion").asLong(),WorkbenchJson.id(meta.get("metaReceiptId")),CanonicalJsonV3.hash(plan)));
+        }
+    }
+
+    public boolean workbenchRetryWriterCurrent(WorkbenchRetryAuthority authority) {
+        return authority.writerGeneration.equals(writers.get(authority.currentRunId()));
     }
 
     // ----- lifecycle -----
@@ -554,9 +761,10 @@ public class AgentRunService {
     private Map<String, Object> captureReplyContext(Long owner, String session, String run,
             AgentSessionAndChatDtos.SessionChatRequest request, ReplyReferences references) {
         if (participantSchema == null || !participantSchema.enabled() || request == null
-                || request.getOperationType() != com.nexus.chat.dto.agent.AgentEnums.OperationType.REPLY_SUGGEST) {
+                || request.getOperationType() != com.nexus.chat.dto.agent.AgentEnums.OperationType.REPLY_SUGGEST
+                || request.getWorkbench() != null) {
             if (references != null) throw replyDenied();
-            return null; // Unchanged feature-off/ordinary USER producer; cannot later obtain an AGENT grant.
+            return null; // Unchanged feature-off/ordinary USER/workbench producer; cannot later obtain an AGENT grant.
         }
         if (messageActors == null) throw replyDenied();
         var binding = messageActors.findSessionActorBinding(session, owner).orElse(null);
@@ -614,9 +822,13 @@ public class AgentRunService {
      * rather than written, so a stream can never extend someone else's run.
      */
     public void record(Long userId, String sessionId, String runId, String eventName, Map<String, Object> data) {
+        recordEvent(userId, sessionId, runId, eventName, data);
+    }
+
+    private boolean recordEvent(Long userId, String sessionId, String runId, String eventName, Map<String, Object> data) {
         synchronized (lock(runId)) {
             if (!PUBLIC_EVENTS.contains(eventName)) {
-                return;
+                return false;
             }
             AgentRunRecord record = owned(userId, sessionId, runId);
             Map<String, Object> payload = workingCopy(runId, record);
@@ -629,11 +841,23 @@ public class AgentRunService {
             // Sequence numbers are local to one attempt, never to the whole run or an event name.
             String attemptKey = eventAttempt(payload, eventName, clean);
             Object sequence = clean.get("sequence");
-            if (sequence != null && trace.stream().anyMatch(frame -> {
+            Map<String, Object> repeated = sequence == null ? null : trace.stream().filter(frame -> {
                 Object inner = frame.get("data");
-                return inner instanceof Map<?, ?> fields && sequence.equals(fields.get("sequence"))
-                        && attemptKey.equals(frameAttempt(frame));
-            })) return;
+                return inner instanceof Map<?, ?> fields && attemptKey.equals(frameAttempt(frame))
+                        && ("meta".equals(eventName) && payload.get("workbenchRun") instanceof Map<?, ?>
+                            ? sameReplyContextValue(sequence, fields.get("sequence"))
+                            : sequence.equals(fields.get("sequence")));
+            }).findFirst().orElse(null);
+            if (repeated != null) {
+                if (!"meta".equals(eventName) || !"meta".equals(repeated.get("name"))
+                        || !attemptKey.equals(payload.get("eventAttempt"))
+                        || Boolean.TRUE.equals(payload.get("resuming"))
+                        || attemptKey.equals(payload.get("terminalAttempt")) || isSealed(payload)) return false;
+                if (!(payload.get("workbenchAuthority") instanceof Map<?, ?> authority)
+                        || !(authority.get("acceptedMetaReceipt") instanceof Map<?, ?> receipt)) return false;
+                return com.nexus.chat.service.agent.workbench.CanonicalJsonV3.hash(mapper.valueToTree(data))
+                        .equals(receipt.get("metaDataHash"));
+            }
             String previous = text(payload.get("eventAttempt"));
             boolean knownAttempt = attemptKey.equals(previous)
                     || list(payload, "retiredAttempts").stream().anyMatch(item -> attemptKey.equals(item.get("id")));
@@ -684,6 +908,7 @@ public class AgentRunService {
             if (shouldSaveNow(eventName, trace.size())) {
                 runs.saveAndFlush(record);
             }
+            return "meta".equals(eventName) && current && !ended && !isSealed(payload);
         }
     }
 
@@ -767,6 +992,9 @@ public class AgentRunService {
             var payload = workingCopy(runId, record);
             if ("READ_WATERMARK".equals(payload.get("summarySource")))
                 throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Unread summaries cannot reinterpret a captured read cursor under another Scope UUID");
+            if (payload.get("workbenchRun") instanceof Map<?, ?>) {
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_context_invalid");
+            }
             refreshReplyScope(userId, sessionId, runId, payload, scope);
             payload.put("scope", mapper.convertValue(scope, Map.class));
             payload.put("expectedBindingVersion", scope.bindingVersion());
@@ -777,16 +1005,26 @@ public class AgentRunService {
         }
     }
 
-    /** A bound message run cannot resume under a different client-selected model. Ordinary runs retain their old API. */
+    /** A bound message run or Workbench run cannot resume under a different client-selected model. Ordinary runs retain their old API. */
     public Long messageProviderForResume(Long owner, String session, String run, Long requestedProviderId) {
         synchronized (lock(run)) {
             Map<String, Object> payload = workingCopy(run, owned(owner, session, run));
-            Object stored = payload.get("m3ReplyContext");
-            if (!(stored instanceof Map<?, ?> context)) return requestedProviderId;
-            Object id = context.get("providerId");
-            if (!(id instanceof Number number) || number.longValue() < 1
-                    || (requestedProviderId != null && requestedProviderId.longValue() != number.longValue())) throw replyDenied();
-            return number.longValue();
+            if (payload.get("m3ReplyContext") instanceof Map<?, ?> context) {
+                Object id = context.get("providerId");
+                if (!(id instanceof Number number) || number.longValue() < 1
+                        || (requestedProviderId != null && requestedProviderId.longValue() != number.longValue())) throw replyDenied();
+                return number.longValue();
+            }
+            if (payload.get("workbenchRun") instanceof Map<?, ?>) {
+                Object ref = payload.get("providerRef");
+                Long captured = ref instanceof Map<?, ?> m && m.get("providerId") instanceof Number n && n.longValue() >= 1
+                        ? n.longValue() : null;
+                if (requestedProviderId != null && !requestedProviderId.equals(captured)) {
+                    throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("model_bundle_conflict");
+                }
+                return captured;
+            }
+            return requestedProviderId;
         }
     }
 
@@ -838,6 +1076,111 @@ public class AgentRunService {
         if (live == null) return stored;
         // The live payload is authoritative until its buffered events are flushed.
         return live;
+    }
+
+    /** The T3 leased-meta hook supplies the received meta, never the model.
+     * It must already have been selected by this handler's real record method. */
+    public void acceptWorkbenchMeta(Long actor,String session,String run,String generation,
+            com.fasterxml.jackson.databind.node.ObjectNode received,long expectedAuthorityVersion,
+            java.util.function.Consumer<Map<String,Object>> producer) {
+        synchronized(lock(run)) {
+            if(generation==null||!generation.equals(writers.get(run)))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.denied("caller_retired");
+            if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+                throw new IllegalStateException("WB meta producer requires a transaction");
+            AgentRunRecord record=owned(actor,session,run);
+            Map<String,Object> payload=read(write(workingCopy(run,record)));
+            if(!received.path("attemptId").asText().equals(payload.get("eventAttempt"))
+                    ||!received.path("traceId").asText().equals(payload.get("traceId"))
+                    ||!received.path("runId").asText().equals(run))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.denied("caller_context_invalid");
+            Map<String,Object> authority=mapper.convertValue(payload.get("workbenchAuthority"),new TypeReference<Map<String,Object>>(){});
+            if(authority==null||!(authority.get("authorityVersion") instanceof Number v))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.conflict("caller_not_ready");
+            if(v.longValue()!=expectedAuthorityVersion) {
+                Map<String,Object> accepted=mapper.convertValue(authority.get("acceptedMetaReceipt"),new TypeReference<Map<String,Object>>(){});
+                String dataHash=com.nexus.chat.service.agent.workbench.CanonicalJsonV3.hash(received);
+                if(accepted==null||!dataHash.equals(accepted.get("metaDataHash")))
+                    throw com.nexus.chat.service.agent.workbench.WorkbenchException.conflict("caller_not_ready");
+                // Exact accepted meta replay returns the existing immutable receipt.
+                return;
+            }
+            producer.accept(payload);record.setPayloadJson(write(payload));runs.saveAndFlush(record);
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() { synchronized(lock(run)) { pending.put(run,payload); } }
+                });
+        }
+    }
+
+    /** Internal complete authority snapshot for WB guards. Never uses the public
+     * sanitized view to guess missing attempt/trace/permit fields. */
+    public com.fasterxml.jackson.databind.node.ObjectNode snapshotWorkbenchAuthority(Long actor, String session, String run) {
+        synchronized (lock(run)) {
+            Map<String,Object> payload = read(write(workingCopy(run, owned(actor, session, run))));
+            if (!(payload.get("workbenchRun") instanceof Map<?,?>)
+                    || !(payload.get("workbenchAuthority") instanceof Map<?,?>))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.conflict("caller_not_ready");
+            Map<String,Object> wb = mapper.convertValue(payload.get("workbenchAuthority"), new TypeReference<Map<String,Object>>() {});
+            Map<String,Object> record = mapper.convertValue(payload.get("workbenchRun"), new TypeReference<Map<String,Object>>() {});
+            Map<String,Object> out = new LinkedHashMap<>();
+            out.put("parentScope", payload.get("scope")); out.put("manifestId", record.get("manifestId"));
+            out.put("workbenchRun", record); out.put("taskRequest", payload.get("workbenchTaskRequest"));
+            out.put("userInput", payload.get("input")); out.put("configRef", record.get("configRef"));
+            out.put("providerRef", payload.get("providerRef"));
+            out.put("eventAttempt", payload.get("eventAttempt")); out.put("traceId", payload.get("traceId"));
+            out.put("resuming", Boolean.TRUE.equals(payload.get("resuming")));
+            out.put("retiredAttempts", payload.getOrDefault("retiredAttempts", List.of()));
+            out.put("liveWriter", writers.containsKey(run)); out.put("sealed", isSealed(payload));
+            out.put("authorityVersion", wb.get("authorityVersion"));
+            out.put("controlDefinition", payload.get("workbenchControl"));
+            out.put("acceptedMetaReceipt", wb.get("acceptedMetaReceipt")); out.put("controlPermit", wb.get("controlPermit"));
+            out.put("validatedLogicalPlan", payload.get("workbenchPlan"));
+            out.put("retryConfirmation", payload.get("workbenchRetryConfirmation"));
+            out.put("registeredSystemNodes", wb.getOrDefault("registeredSystemNodes", List.of()));
+            out.put("nodeScopes", wb.getOrDefault("nodeScopes", Map.of()));
+            return mapper.valueToTree(out);
+        }
+    }
+
+    /** Safe accepted bootstrap only: no attempt, Key, prompt or future nodes.
+     * Used by the one WB buildInvokeBody extension, never from client selectors. */
+    public Map<String,Object> workbenchBootstrap(Long actor,String session,String run) {
+        synchronized(lock(run)) {
+            Map<String,Object> payload=workingCopy(run,owned(actor,session,run));
+            if(!(payload.get("workbenchRun") instanceof Map<?,?> wb)||!(wb.get("bootstrap") instanceof Map<?,?> safe))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("bootstrap_incomplete");
+            return mapper.convertValue(safe,new TypeReference<Map<String,Object>>(){});
+        }
+    }
+
+    /** T1 projection producer's transactional publication after T3's real
+     * resolver; it cannot create/update actual meta, writer identity or resume. */
+    public void publishWorkbenchPlan(com.nexus.chat.dto.agent.WorkbenchDtos.ActualCaller caller,
+            com.fasterxml.jackson.databind.node.ObjectNode plan,String nodeBindingsHash,
+            com.fasterxml.jackson.databind.node.ArrayNode bindings) {
+        synchronized(lock(caller.runId())) {
+            if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+                throw new IllegalStateException("WB plan publication requires a transaction");
+            AgentRunRecord record=owned(caller.actorUserId(),caller.sessionId(),caller.runId());
+            Map<String,Object> payload=read(write(workingCopy(caller.runId(),record)));
+            if(!caller.attemptId().equals(payload.get("eventAttempt"))||!caller.traceId().equals(payload.get("traceId"))
+                    ||!writers.containsKey(caller.runId())||isSealed(payload))
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_retired");
+            Map<String,Object> authority=mapper.convertValue(payload.get("workbenchAuthority"),new TypeReference<Map<String,Object>>(){});
+            if(authority==null||authority.get("acceptedMetaReceipt")==null)
+                throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_not_ready");
+            payload.put("workbenchPlan",mapper.convertValue(plan,Map.class));
+            authority.put("nodeBindingsHash",nodeBindingsHash);
+            Map<String,Object> nodeScopes=new LinkedHashMap<>();
+            bindings.forEach(b->nodeScopes.put(b.path("nodeId").asText(),mapper.convertValue(b.path("validatedChildScope"),Map.class)));
+            authority.put("nodeScopes",nodeScopes);payload.put("workbenchAuthority",authority);
+            record.setPayloadJson(write(payload));runs.saveAndFlush(record);
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit(){synchronized(lock(caller.runId())){pending.put(caller.runId(),payload);}}
+                });
+        }
     }
 
     // ----- reads -----
@@ -922,7 +1265,8 @@ public class AgentRunService {
     }
 
     private static void statistics(Map<String, Object> payload, Map<String, Object> data) {
-        for (String key : List.of("modelCalls", "toolCallCount", "reusedToolCallCount", "usageReported", "usageComplete", "usageScope")) {
+        for (String key : List.of("modelCalls", "toolCallCount", "reusedToolCallCount", "usageReported", "usageReportedCalls",
+                "usageComplete", "usageScope", "cacheHits", "cacheMisses", "cacheLookups", "cacheHitRate")) {
             if (data.containsKey(key)) payload.put(key, data.get(key));
         }
     }
@@ -1108,6 +1452,12 @@ public class AgentRunService {
             view.put("provider", payload.get("provider"));
             view.put("model", payload.get("model"));
             view.put("options", payload.get("options"));
+            if (payload.get("workbenchRun") instanceof Map<?, ?> workbench) {
+                Map<String, Object> request = new LinkedHashMap<>();
+                for (String field : List.of("version", "executionMode", "goals", "historyMode", "mediaPolicy", "roleProfileIds"))
+                    request.put(field, workbench.get(field));
+                view.put("workbench", request);
+            }
             view.put("attachmentRefs", payload.get("attachmentRefs"));
             view.put("traceId", payload.get("traceId") != null ? payload.get("traceId") : payload.get("resumeTraceId"));
             view.put("trace", payload.get("trace"));

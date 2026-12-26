@@ -130,6 +130,9 @@ public final class AgentSessionAndChatDtos {
         private Long expectedBindingVersion;
         @JsonIgnore
         private com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope authorizedScope;
+        /** Validated server value only; clients cannot bypass the complete root parser. */
+        @JsonIgnore
+        private WorkbenchDtos.WorkbenchRequest workbench;
         @Min(1)
         private Long sourceMessageId;
         @Min(1)

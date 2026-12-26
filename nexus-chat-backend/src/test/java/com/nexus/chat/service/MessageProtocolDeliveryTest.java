@@ -123,7 +123,7 @@ class MessageProtocolDeliveryTest {
         failed.local(7L, true);
         failed.queue(7L).add(AGENT);
         doThrow(new IllegalStateException("synthetic broker failure")).when(failed.template)
-                .convertAndSend(eq(MessageProtocol.typedDestination(7L)), any());
+                .convertAndSend(eq(MessageProtocol.typedDestination(7L)), any(Object.class));
         assertThrows(IllegalStateException.class, () -> failed.relay.flushTypedOfflineQueue(7L));
         assertEquals(1, failed.queue(7L).size());
         assertTrue(failed.deliveries.isEmpty());
@@ -140,7 +140,7 @@ class MessageProtocolDeliveryTest {
             fixture.deliveries.add(new Delivery(call.getArgument(0), call.getArgument(1)));
             fixture.local(7L, false);
             return null;
-        }).when(fixture.template).convertAndSend(anyString(), any());
+        }).when(fixture.template).convertAndSend(anyString(), any(Object.class));
         fixture.relay.flushTypedOfflineQueue(7L);
         assertEquals(1, fixture.deliveries.size());
         assertEquals(List.of(next, USER), new ArrayList<>(fixture.queue(7L)));
@@ -329,7 +329,7 @@ class MessageProtocolDeliveryTest {
             doAnswer(call -> { broadcasts.add(call.getArgument(1)); return 1L; })
                     .when(redis).convertAndSend(eq("ws:broadcast"), any());
             doAnswer(call -> { deliveries.add(new Delivery(call.getArgument(0), call.getArgument(1))); return null; })
-                    .when(template).convertAndSend(anyString(), any());
+                    .when(template).convertAndSend(anyString(), any(Object.class));
             when(registry.getUser(anyString())).thenAnswer(call -> users.get(call.getArgument(0)));
             cache = new RedisCacheService(objects, redis);
             relay = new RedisMessageRelay(mock(RedisMessageListenerContainer.class), cache, template, registry, sessions);

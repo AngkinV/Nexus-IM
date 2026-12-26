@@ -9,9 +9,10 @@ import asyncio
 import base64
 import json
 import logging
+import sys
 from typing import Any, AsyncIterator
 
-from .base import LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, ModelTransport, classify_error, error_chunks
+from .base import LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, ModelTransport, classify_error, close_model_transport, error_chunks, model_ack, model_protocol_ack
 from .base import ReasoningCapability, controlled_reasoning_error, reasoning_effort_error
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ class GeminiClient(LLMClient):
     signals_dispatch = True
     # Verified SDK protocol values only; this is NOT the selected account model's capability list.
     native_reasoning_efforts = ("minimal", "low", "medium", "high", "xhigh")
+    signals_model_lifecycle = True
 
     async def complete(
         self,
@@ -77,6 +79,8 @@ class GeminiClient(LLMClient):
         reasoning_capability: ReasoningCapability | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
+        on_provider_ack=None,
+        on_transport_close=None,
     ) -> AsyncIterator[LLMChunk]:
         problem = reasoning_effort_error(self.cfg, reasoning_effort, capability=reasoning_capability,
                                          native_efforts=self.native_reasoning_efforts)
@@ -133,6 +137,8 @@ class GeminiClient(LLMClient):
         usage: Any = None
         finish_name: str | None = None
         error: LLMError | None = None
+        ack_observed = False
+        notifying_ack = False
         try:
             if on_dispatch is not None:
                 # Outside the provider error handling: a refusal is the caller's, not the provider's.
@@ -149,6 +155,14 @@ class GeminiClient(LLMClient):
                         chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout_sec)
                     except StopAsyncIteration:
                         break
+                    if not ack_observed:
+                        ack = model_protocol_ack(self.cfg.name, chunk, protocol="gemini")
+                        if ack is not None:
+                            ack_observed = True
+                            if on_provider_ack is not None:
+                                notifying_ack = True
+                                await on_provider_ack(ack)
+                                notifying_ack = False
                     reported = chunk.usage_metadata
                     if reported and any(getattr(reported, name, None) is not None for name in (
                             "prompt_token_count", "candidates_token_count", "thoughts_token_count", "total_token_count")):
@@ -169,22 +183,22 @@ class GeminiClient(LLMClient):
                             elif part.text:
                                 yield LLMChunk(kind="reasoning" if part.thought else "text", text=part.text)
             except asyncio.TimeoutError:
+                if notifying_ack:
+                    raise
                 error = LLMError("TIMEOUT", f"model stream idle timeout after {timeout_sec}s")
             except Exception as exc:
+                if notifying_ack:
+                    raise
                 error = classify_error(exc, self.cfg)
+                if not ack_observed and on_provider_ack is not None:
+                    ack = model_ack(self.cfg.name, getattr(exc, "response", None), accepted=False)
+                    if ack is not None:
+                        await on_provider_ack(ack)
                 log.warning("Gemini stream failed: code=%s http=%s", error.code, error.http_status)
         finally:
-            try:
-                if stream is not None:
-                    await stream.aclose()
-                try:
-                    await client.aio.aclose()
-                finally:
-                    client.close()
-            except Exception as exc:
-                if reasoning_effort is None:
-                    raise
-                error = controlled_reasoning_error(classify_error(exc, self.cfg))
+            await close_model_transport(stream.aclose if stream is not None else None, client.aio.aclose,
+                on_transport_close, preserve_error=sys.exc_info()[0] is not None or error is not None,
+                final_close=client.close)
 
         if error is None and finish_name is None:
             error = LLMError("INCOMPLETE", "model stream ended without a finish reason")
@@ -192,13 +206,21 @@ class GeminiClient(LLMClient):
             error = LLMError("UPSTREAM", f"model stopped abnormally: {finish_name}", upstream_code=finish_name)
 
         if usage is not None:
-            yield LLMChunk(kind="usage", usage=LLMUsage(
-                input_tokens=usage.prompt_token_count or 0,
-                # Metadata snapshots are cumulative. Count only the final SDK
-                # snapshot once, including its reported thinking and body tokens.
-                output_tokens=(usage.candidates_token_count or 0) + (getattr(usage, "thoughts_token_count", None) or 0),
-                total_tokens=usage.total_token_count or 0,
-            ))
+            raw_in = getattr(usage, "prompt_token_count", None)
+            raw_out = getattr(usage, "candidates_token_count", None)
+            thoughts = getattr(usage, "thoughts_token_count", None)
+            if type(thoughts) is int and thoughts >= 0:
+                raw_out = (raw_out or 0) + thoughts
+            raw_total = getattr(usage, "total_token_count", None)
+            in_tok = raw_in if type(raw_in) is int and raw_in >= 0 else None
+            out_tok = raw_out if type(raw_out) is int and raw_out >= 0 else None
+            total_tok = raw_total if type(raw_total) is int and raw_total >= 0 else None
+            if in_tok is not None or out_tok is not None or total_tok is not None:
+                yield LLMChunk(kind="usage", usage=LLMUsage(
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    total_tokens=total_tok,
+                ))
         if error is not None:
             if reasoning_effort is not None:
                 error = controlled_reasoning_error(error)

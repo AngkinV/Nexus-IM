@@ -57,6 +57,9 @@ public class AgentGatewayService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private AgentSessionService sessionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentRunService workbenchRuns;
+
     @Value("${agent.python.base-url:http://localhost:8100}")
     private String pythonBaseUrl;
 
@@ -631,6 +634,12 @@ public class AgentGatewayService {
             }
         }
         body.put("options", options);
+        if (request.getWorkbench() != null) {
+            // Only the server @JsonIgnore value produced by the complete root parser.
+            body.put("workbench", objectMapper.convertValue(request.getWorkbench(), Map.class));
+            if (workbenchRuns == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("bootstrap_incomplete");
+            body.put("workbenchBootstrap", workbenchRuns.workbenchBootstrap(actorUserId, sessionId, request.getRunId()));
+        }
         return body;
     }
 
