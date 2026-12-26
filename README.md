@@ -1,39 +1,91 @@
 <div align="center">
-  <img src="nexus-chat-frontend/public/icons/icon-192.png" width="96" height="96" alt="Nexus" />
+  <img src="docs/public/qoderone.png" width="168" height="168" alt="Nexus 黑白手绘头像" />
   <h1>Nexus IM</h1>
-  <p><strong>在聊天里整理讨论，在 AI 工作台跟进每一项决定。</strong></p>
-  <p>可自托管的即时通讯应用 · Web 与 Electron 桌面端</p>
+  <p><strong>把群聊里的决定，带到能继续跟进的 AI 工作台。</strong></p>
+  <p>可自托管的即时通讯应用，支持 Web 与 Electron 桌面端。</p>
+
   <p>
-    <a href="#product">产品体验</a>　·　<a href="#architecture">系统组成</a>　·　<a href="#deploy">源码部署</a>　·　<a href="#publish">发布 Web 端</a>
+    <img src="https://img.shields.io/badge/Vue.js-3-24272B?style=flat-square&amp;logo=vuedotjs&amp;logoColor=42B883" alt="Vue.js 3" />
+    <img src="https://img.shields.io/badge/Electron-45-24272B?style=flat-square&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 45" />
+    <img src="https://img.shields.io/badge/Java-17-24272B?style=flat-square&amp;logo=openjdk&amp;logoColor=FFFFFF" alt="Java 17" />
+    <img src="https://img.shields.io/badge/Spring%20Boot-3.2-24272B?style=flat-square&amp;logo=springboot&amp;logoColor=79C957" alt="Spring Boot 3.2" />
+    <img src="https://img.shields.io/badge/Python-3.11-24272B?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.11" />
+    <br />
+    <img src="https://img.shields.io/badge/FastAPI-24272B?style=flat-square&amp;logo=fastapi&amp;logoColor=27D3B3" alt="FastAPI" />
+    <img src="https://img.shields.io/badge/LangGraph-24272B?style=flat-square&amp;logo=langgraph&amp;logoColor=FFFFFF" alt="LangGraph" />
+    <img src="https://img.shields.io/badge/MySQL-8-24272B?style=flat-square&amp;logo=mysql&amp;logoColor=89CFF0" alt="MySQL 8" />
+    <img src="https://img.shields.io/badge/Redis-7-24272B?style=flat-square&amp;logo=redis&amp;logoColor=FF6058" alt="Redis 7" />
+    <img src="https://img.shields.io/badge/ChromaDB-24272B?style=flat-square" alt="ChromaDB" />
+  </p>
+
+  <p>
+    <a href="#product">产品体验</a>　·　<a href="#workbench">AI 工作台</a>　·　<a href="#stack">技术栈</a>　·　<a href="#architecture">系统架构</a>　·　<a href="#deploy">源码部署</a>　·　<a href="#publish">Web 发布</a>
   </p>
 </div>
 
 <a id="product"></a>
 
-## 从一段群聊开始
+## 从一段群聊到一份发布清单
 
-假设团队刚在群里讨论完一次发版。你想知道哪些事情已经定了、谁在跟进、还有哪些问题需要确认。Nexus 把这几步放在同一条工作流程里。
+周五要发版，设计稿在私聊里，接口变更散落在群里，发布流程又写在一份 PDF 里。你可以从刚刚结束的群聊开始，把三处资料带到同一个工作台会话中。
 
-| 在哪里 | 可以做什么 |
+| 你想解决的问题 | 在 Nexus 中怎么做 |
 | --- | --- |
-| **聊天** | 打开群聊，用「AI 纪要」梳理最近的讨论，用「提炼待办」列出任务。需要回复时，先看仅自己可见的建议。 |
-| **同步到工作台** | 把纪要或待办连同上下文保存到工作台。打开对应会话，查看附件、确认排期、勾选进度。 |
-| **继续追问** | 需要参考另一段讨论时，在「聊天读取范围」里选中联系人或群组，限定时间并确认本次请求。也可以从这里直接回到群聊。 |
+| **刚才定了什么？** | 在群聊里打开「AI 纪要」，梳理最近的讨论。用「提炼待办」找出任务，核对聊天里提到的负责人和时间。 |
+| **接下来谁来做？** | 点「同步到工作台」，把讨论上下文保存为附件。同步后的待办可以确认排期、勾选完成状态，后续再回到同一会话跟进。 |
+| **私聊里有没有遗漏的修改？** | 在「聊天读取范围」中选中对应联系人和时间段，确认后追问。要核对群里的原话，也能从面板直接进入选中的群聊。 |
+| **发布前还缺什么？** | 关联存放发布流程的知识库，让模型对照文档和已有待办列出遗漏项。检查结果后，再决定把哪些内容发回群里。 |
 
-> **你决定 AI 能读什么，也决定哪些内容发出去。** 同步到工作台只保存资料和任务。要继续询问模型或把结论发回群里，都由你发起。
+> **可以这样问**　“对照发布流程，把这周讨论过的事项分成已确认、待确认和缺少负责人的三组。群里没提到的截止时间请留空。”
 
-### 聊天、知识与角色
+### 日常聊天与角色对话
 
-- **日常沟通**　私聊、群聊、联系人和文件分享共用消息记录。通过引用、搜索和已读状态找到上下文，断线后按增量同步消息。
-- **模型与知识库**　在工作台切换模型渠道，给会话关联知识库，结合上传的文档提问。对话与向量检索可以分别选择服务商。
-- **工具与终端**　工作台支持 MCP 工具。接入终端连接器后，可以查看外部会话的任务状态、输出和操作回执。本机终端发现需要桌面端和本机服务授权。
-- **酒馆**　为角色设置背景、语气和开场白，搭配立绘或 3D 形象，通过独立的角色会话、技能和记忆延续对话。
+**聊天、联系人与群组**　从联系人资料发起私聊，或进入群组继续讨论。消息支持引用回复、编辑、撤回、搜索和已读状态，图片与文件可以直接在会话中分享。重新连接后，客户端会补齐离线期间的变化。
 
-桌面布局采用黑白灰配色，支持浅色与深色主题。主导航和会话列表可以分别收起，方便在群聊、长文档和工作台之间切换。
+**酒馆**　为角色编写背景、语气和开场白，选择一张立绘或一个 3D 形象。角色可以绑定模型与技能，保留自己的会话和记忆。阅读长对话时可以展开对话区，想看角色动作时可以切换到沉浸视野。
+
+**桌面布局**　聊天、联系人、群组、工作台和酒馆共用一套黑白灰导航，支持浅色与深色主题。主导航和会话列表能独立收起，双栏工作区适合一边看资料、一边继续对话。
+
+<a id="workbench"></a>
+
+## AI 工作台
+
+### 由你选择每次请求的上下文
+
+工作台把已经存进会话的资料、临时读取的聊天和可重复检索的文档分开管理。
+
+| 来源 | 如何使用 | 适合的内容 |
+| --- | --- | --- |
+| **会话附件** | 将聊天纪要或待办同步到工作台，也可以直接添加文件。同步只保存资料与任务，后续提问由你发起。 | 已经整理好的讨论、需求草稿 |
+| **聊天读取范围** | 选择联系人或群组，再限定「最近 24 小时」「本周」等时间段。每次确认只用于一次请求。 | 最新反馈、跨群讨论 |
+| **知识库** | 上传 PDF、Markdown、Word 或 TXT，完成入库后关联到会话。提问时检索相关片段。 | 规范、手册、项目长期资料 |
+
+### 看得见的执行过程
+
+- **模型渠道**　为各个服务商分别保存接口地址、密钥和默认模型。对话模型负责回答，Embedding 模型负责向量检索，两者可独立选择。
+- **执行视图**　工作台按服务端事件展示上下文准备、知识库检索、模型调用和工具调用。点开执行图中的节点，可以查看状态、耗时与上游依赖。
+- **任务恢复**　连接中断后，有可用检查点的任务可以继续执行。若服务端已经完成任务，客户端可以取回保留期内的结果。
+- **工具与终端**　通过 MCP 接入工具。登记主机并运行终端连接器后，可查看已接入会话的活动记录、连接状态和操作回执。可用操作取决于目标能力与本次授权。
+
+<a id="stack"></a>
+
+## 技术栈
+
+| 层次 | 核心技术 | 在项目中的用途 |
+| --- | --- | --- |
+| 客户端 | Vue 3 · Vite 5 · Pinia · Electron 45 | Web 与桌面端共用会话界面和状态管理，桌面端通过本机桥接接入终端能力。 |
+| 界面与角色 | Tailwind CSS · Element Plus · Three.js · VRM | 主题、交互组件、角色模型与动作渲染。 |
+| 实时通信 | WebSocket · STOMP · SockJS · WebRTC | 消息与在线事件推送、通话信令及音视频连接。 |
+| 业务服务 | Java 17 · Spring Boot 3.2 · Spring Security · JPA | 账号认证、群组权限、消息持久化、会话授权与文件访问。 |
+| AI 服务 | Python 3.11 · FastAPI · LangGraph · MCP | 编排模型和工具调用，通过 SSE 流式返回文本与执行事件。 |
+| 消息与缓存 | MySQL 8 · Redis 7 · IndexedDB / Dexie | 保存业务数据和短期上下文，按账号缓存消息、会话与同步进度。 |
+| 检索与恢复 | LangChain · ChromaDB · SQLite | 文档分块、向量检索、单次运行的检查点与结果保存。 |
+
+依赖清单　[客户端 package.json](nexus-chat-frontend/package.json) · [Java pom.xml](nexus-chat-backend/pom.xml) · [Python requirements.txt](nexus-agent-backend/requirements.txt)
 
 <a id="architecture"></a>
 
-## 系统组成
+## 系统架构
 
 | 模块 | 职责 | 本机入口 |
 | --- | --- | --- |
@@ -42,7 +94,19 @@
 | [FastAPI / LangGraph 服务](nexus-agent-backend/) | 模型调用、流式回答、任务恢复与知识检索 | `8100` · 内部服务 |
 | [终端连接器](connectors/terminal-agent/) | 接入已有终端会话，回传会话事件与状态 | 按需接入 |
 
-客户端通过 Java 服务访问业务数据。Java 校验账号和读取权限，把模型请求交给 Python，工具需要读取业务数据时再由 Java 校验权限。MySQL 保存业务记录，Redis 用于实时通信和短期上下文。
+### 消息如何同步
+
+客户端先读取当前账号在 IndexedDB 中的聊天记录。建立实时连接后，客户端从上次保存的消息版本继续拉取变化，将新消息、编辑和撤回合并到本地。新加入的会话再单独补入历史消息。
+
+[本地缓存](nexus-chat-frontend/src/services/offlineStore.js) · [增量同步](nexus-chat-frontend/src/services/syncService.js) · [实时事件](nexus-chat-frontend/src/services/websocket.js)
+
+### 一次 AI 请求如何完成
+
+1. **确定范围**　Java 服务核对用户、会话归属和本次允许读取的聊天，向 Python 服务发起签名请求。
+2. **准备资料**　Python 根据会话选择加载上下文、检索知识库。模型调用业务工具时，Java 会按当前用户的权限处理请求。
+3. **返回结果**　模型输出与工具事件通过 SSE 逐步返回工作台。执行图按事件中的节点关系展示进度，未完成的运行可在保留期内从检查点继续。
+
+[会话授权](nexus-chat-backend/src/main/java/com/nexus/chat/service/agent/scope/AgentScopeService.java) · [任务编排](nexus-agent-backend/app/orchestrator.py) · [知识检索](nexus-agent-backend/app/knowledge/) · [执行图](nexus-chat-frontend/src/components/agent/AgentRunGraph.vue)
 
 <a id="deploy"></a>
 
@@ -177,8 +241,17 @@ VITE_WS_URL=https://api.example.com/ws
 
 如果以前直接编辑过 `.env.production`，先把自己的 API 和 SockJS 地址保存到同目录的 `.env.production.local`，再同步仓库。Java 的 `application-local.properties`、Python 的 `.env` 和前端的 `.env.production.local` 都已由 Git 忽略。
 
-升级前备份 MySQL、上传文件、角色素材和 Python 数据目录。保留原有的 `companion.api-key.secret`，已有模型凭据依赖它解密。
+### 数据存放位置
 
----
+| 需要保留的内容 | 默认位置 |
+| --- | --- |
+| 账号、消息、会话、任务和模型凭据 | MySQL 的 `nexus_chat` 数据库 |
+| 上传文件 | Java 服务工作目录下的 `uploads/`，可用 `nexus.uploads.dir` 调整 |
+| 知识库向量 | `nexus-agent-backend/data/chroma/` |
+| AI 运行检查点和已完成结果 | `nexus-agent-backend/data/checkpoints.sqlite`，当前按单个 Python 服务实例部署 |
 
-[前端许可](nexus-chat-frontend/LICENSE)　·　[Java 后端许可](nexus-chat-backend/LICENSE)
+升级前备份数据库、上传文件、角色素材和 Python 数据目录。保留原有的 `companion.api-key.secret`，已有模型凭据依赖它解密。
+
+## 许可证
+
+[MIT License](LICENSE) © 2026 AngkinV
