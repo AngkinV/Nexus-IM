@@ -3,6 +3,7 @@ package com.nexus.chat.service.agent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexus.chat.agent.AgentScopeTestDouble;
 import com.nexus.chat.controller.agent.AgentController;
+import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
 import com.nexus.chat.repository.ChatMemberRepository;
 import com.nexus.chat.repository.MessageRepository;
@@ -78,5 +79,40 @@ class AgentScopeAuditRegressionTest {
         service.clearShortTerm(7L, "as_audit");
 
         verify(redis).delete(List.of("agent:ctx:7:as_audit:messages", "agent:ctx:7:as_audit", "agent:tool:7:as_audit"));
+    }
+
+    @Test
+    void bindingVersionConflictThrowsAgentScope40902WithoutCreatingGrantOrRotatingBinding() {
+        var scopes = new AgentScopeTestDouble();
+        scopes.bindOnly(7L, "as_conflict");
+
+        AgentException updateNull = assertThrows(AgentException.class, () -> scopes.service()
+                .update(7L, "as_conflict", new ScopeDtos.Update(null, CONTACT)));
+        assertEquals(AgentErrorCode.AGENT_SCOPE_40902, updateNull.getCode());
+        assertEquals("Binding version conflict", updateNull.getMessage());
+
+        AgentException updateWrong = assertThrows(AgentException.class, () -> scopes.service()
+                .update(7L, "as_conflict", new ScopeDtos.Update(2L, CONTACT)));
+        assertEquals(AgentErrorCode.AGENT_SCOPE_40902, updateWrong.getCode());
+        assertEquals(1L, scopes.service().get(7L, "as_conflict").bindingVersion());
+
+        AgentException authNull = assertThrows(AgentException.class, () -> scopes.service()
+                .authorize(7L, "as_conflict", "run_bad_ver_01", CONTACT, true, null, null, false));
+        assertEquals(AgentErrorCode.AGENT_SCOPE_40902, authNull.getCode());
+
+        AgentException authWrong = assertThrows(AgentException.class, () -> scopes.service()
+                .authorize(7L, "as_conflict", "run_bad_ver_01", CONTACT, true, 99L, null, false));
+        assertEquals(AgentErrorCode.AGENT_SCOPE_40902, authWrong.getCode());
+
+        // Original 403 denied() remains independent of 40902 binding conflicts.
+        ResponseStatusException unconfirmed = assertThrows(ResponseStatusException.class, () -> scopes.service()
+                .authorize(7L, "as_conflict", "run_bad_ver_01", CONTACT, false, 1L, null, false));
+        assertEquals(403, unconfirmed.getStatusCode().value());
+
+        // No grant was persisted on conflict or denial, so the same runId still authorizes cleanly at v1.
+        var granted = scopes.service()
+                .authorize(7L, "as_conflict", "run_bad_ver_01", CONTACT, true, 1L, null, false);
+        assertEquals(1L, granted.authorizationVersion());
+        assertEquals(1L, granted.bindingVersion());
     }
 }

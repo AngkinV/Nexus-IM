@@ -62,6 +62,9 @@ public class MessageService {
     @org.springframework.beans.factory.annotation.Autowired
     private ContactInteractionPolicy interactionPolicy;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchFactVersionService factVersions;
+
     // M3 is an explicit JDBC extension. These optional fields keep legacy tests and
     // feature-off startup on the unchanged USER path without touching new tables.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -209,14 +212,18 @@ public class MessageService {
                     : java.util.UUID.nameUUIDFromBytes((senderId + ":" + clientMsgId)
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
         message.setRevision(revisions.advance());
+        message.setContentRevision(1L);
         message.setSequenceNumber(sequenceNumber);
         message.setReplyToMessageId(replyToMessageId);
 
         Message savedMessage = messageRepository.save(message);
-        if (agent) messageRepository.flush(); // JPA message is visible to the same JDBC resource before metadata/CAS.
+        if (m3Enabled() || factVersions != null) messageRepository.flush(); // JPA message is visible to the same JDBC resource before metadata/CAS/factVersions.
         persistAuthorMetadata(savedMessage, submission);
         if (agent && !savedMessage.getId().equals(writeAuthorizations.consume(lockedAuthorization, savedMessage.getId()))) {
             throw new BusinessException("error.message.agent.authorization.conflict");
+        }
+        if (factVersions != null) {
+            factVersions.appended(chatId, savedMessage.getId());
         }
 
         // Create read/delivery only for real humans; every human is a recipient of an AGENT message.
@@ -354,12 +361,15 @@ public class MessageService {
         if (messageEditHistoryRepository.countByMessageId(message.getId()) >= MAX_EDIT_COUNT) {
             throw new BusinessException("error.message.edit.too_many");
         }
-        if (content == null || content.equals(message.getContent())) {
+        if (content == null) {
             return mapToDTO(message, userId);
         }
 
         com.nexus.chat.config.MessageValidationInterceptor.validateTextContent(content);
         content = com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(content);
+        if (content.equals(message.getContent())) {
+            return mapToDTO(message, userId); // Canonical no-op: no history, body version, mutation or event.
+        }
         MessageEditHistory history = new MessageEditHistory();
         history.setMessageId(message.getId());
         history.setChatId(message.getChatId());
@@ -369,10 +379,16 @@ public class MessageService {
         messageEditHistoryRepository.save(history);
 
         message.setRevision(revisions.advance());
+        message.setContentRevision(Math.addExact(message.getContentRevision() == null ? 1L : message.getContentRevision(), 1L));
         message.setContent(content);
         message.setIsEdited(true);
         message.setEditedAt(LocalDateTime.now());
-        MessageDTO dto = mapToDTO(messageRepository.save(message), userId);
+        Message savedMessage = messageRepository.save(message);
+        if (factVersions != null) {
+            messageRepository.flush(); // Body and contentRevision precede JDBC invalidation in this same transaction.
+            factVersions.mutated(savedMessage.getChatId(), savedMessage.getId(), false);
+        }
+        MessageDTO dto = mapToDTO(savedMessage, userId);
         publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_EDITED, dto);
         return dto;
     }
@@ -391,12 +407,21 @@ public class MessageService {
         if (!isWithinWindow(message.getCreatedAt(), RECALL_WINDOW_MINUTES)) {
             throw new BusinessException("error.message.recall.expired");
         }
+        if (Boolean.TRUE.equals(message.getIsRecalled())) {
+            return mapToDTO(message, userId); // Already recalled: preserve the original body version and recall event.
+        }
         message.setRevision(revisions.advance());
+        message.setContentRevision(Math.addExact(message.getContentRevision() == null ? 1L : message.getContentRevision(), 1L));
         message.setContent("");
         message.setFileUrl(null);
         message.setIsRecalled(true);
         message.setRecalledAt(LocalDateTime.now());
-        MessageDTO dto = mapToDTO(messageRepository.save(message), userId);
+        Message savedMessage = messageRepository.save(message);
+        if (factVersions != null) {
+            messageRepository.flush();
+            factVersions.mutated(savedMessage.getChatId(), savedMessage.getId(), false);
+        }
+        MessageDTO dto = mapToDTO(savedMessage, userId);
         publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_RECALLED, dto);
         return dto;
     }

@@ -104,9 +104,11 @@ class AgentToolRegistryTest {
     }
 
     @Test
-    void theEightChatToolsHaveTheAgreedNamesAndArguments() {
+    void theElevenChatToolsHaveTheAgreedNamesAndArguments() {
         assertEquals(List.of("boom_sample", "echo_sample", "find_direct_chat_with_user", "find_user_by_username",
-                        "get_chat_profile", "get_message_by_id", "get_messages_from_anchor", "get_recent_messages", "get_user_profile", "list_my_chats"),
+                        "get_chat_coverage", "get_chat_history_page", "get_chat_message_part",
+                        "get_chat_profile", "get_message_by_id", "get_messages_from_anchor",
+                        "get_recent_messages", "get_user_profile", "list_my_chats"),
                 registry.specifications().stream().map(s -> s.tool().name()).toList());
 
         Map<String, String> chatAndLimit = new LinkedHashMap<>();

@@ -122,8 +122,16 @@ public class GroupService {
     /**
      * Delete/disband group
      */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchFactVersionService factVersions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MessageRevisionService messageRevisions;
+
     @Transactional
     public void deleteGroup(Long groupId, Long userId) {
+        if (messageRevisions != null) {
+            messageRevisions.lock();
+        }
         Chat chat = chatRepository.findById(groupId)
                 .orElseThrow(() -> new BusinessException("error.group.not.found"));
 
@@ -135,6 +143,10 @@ public class GroupService {
         // Broadcast deletion before deleting
         broadcastGroupEvent("group:deleted", Map.of("groupId", groupId), groupId);
 
+        // FK body deletion and source/owned-unit invalidation share this transaction.
+        if (factVersions != null) {
+            factVersions.mutated(groupId, 0L, true);
+        }
         // Delete all members first
         chatMemberRepository.deleteByChatId(groupId);
 

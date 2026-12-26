@@ -12,16 +12,11 @@ public class AgentScopeResources {
     private final ChatRepository chats;
     private final ChatMemberRepository members;
     private final UserRepository users;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchCandidateService candidates;
     public Map<String,Object> list(Long actor) {
-        var people=contacts.findByUserId(actor).stream().map(c->{
-            Map<String,Object> row=new LinkedHashMap<>(); row.put("type","contact");row.put("id",c.getContactUserId());
-            row.put("label",users.findById(c.getContactUserId()).map(u->u.getUsername()).orElse(""));
-            row.put("chatId",chats.findDirectChatBetweenUsers(actor,c.getContactUserId()).map(ch->ch.getId()).orElse(null));return row;
-        }).toList();
-        var groups=chats.findUserGroups(actor).stream().filter(c->members.existsByChatIdAndUserId(c.getId(),actor)).map(c->{
-            Map<String,Object> row=new LinkedHashMap<>();row.put("type","group");row.put("id",c.getId());row.put("chatId",c.getId());row.put("label",c.getName()==null?"":c.getName());return row;
-        }).toList();
-        return Map.of("contacts",people,"groups",groups);
+        if (candidates == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        return candidates.resources(actor);
     }
     public ScopeDtos.Selection selectionForChat(Long actor,Long chatId) {
         if(chatId == null) return new ScopeDtos.Selection(List.of(),ScopeDtos.TimeRange.unbounded());

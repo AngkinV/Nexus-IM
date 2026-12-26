@@ -51,6 +51,10 @@ public class Message {
 
     private Long revision;
 
+    /** Body identity only; read/reaction/delivery keep this unchanged. */
+    @Column(name = "content_revision", nullable = false)
+    private Long contentRevision = 1L;
+
     @Column(name = "reply_to_message_id")
     private Long replyToMessageId;
 

@@ -125,7 +125,7 @@ class AgentMcpServletTest {
     }
 
     @Test
-    void initializeAndListExposeExactlyTheEightReadOnlyTools() throws Exception {
+    void initializeAndListExposeExactlyTheElevenReadOnlyTools() throws Exception {
         JsonNode init = rpc("initialize", Map.of("protocolVersion", "2025-06-18", "capabilities", Map.of(),
                 "clientInfo", Map.of("name", "test", "version", "1")), Map.of());
         assertEquals("nexus-agent-tools", init.at("/result/serverInfo/name").asText());
@@ -133,8 +133,10 @@ class AgentMcpServletTest {
 
         List<String> names = new ArrayList<>();
         rpc("tools/list", null, Map.of()).at("/result/tools").forEach(tool -> names.add(tool.path("name").asText()));
-        assertEquals(List.of("find_direct_chat_with_user", "find_user_by_username", "get_chat_profile",
-                "get_message_by_id", "get_messages_from_anchor", "get_recent_messages", "get_user_profile", "list_my_chats"), names);
+        assertEquals(List.of("find_direct_chat_with_user", "find_user_by_username",
+                "get_chat_coverage", "get_chat_history_page", "get_chat_message_part",
+                "get_chat_profile", "get_message_by_id", "get_messages_from_anchor",
+                "get_recent_messages", "get_user_profile", "list_my_chats"), names);
         assertFalse(names.contains("publish"), "writes are not tools");
     }
 
