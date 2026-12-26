@@ -5,6 +5,8 @@ import com.nexus.chat.dto.MessageEditHistoryDTO;
 import com.nexus.chat.dto.MessageReactionDTO;
 import com.nexus.chat.exception.BusinessException;
 import com.nexus.chat.model.ChatMember;
+import com.nexus.chat.model.ActorRef;
+import com.nexus.chat.model.AgentActor;
 import com.nexus.chat.model.FileUpload;
 import com.nexus.chat.model.Message;
 import com.nexus.chat.model.MessageDeliveryStatus;
@@ -60,6 +62,23 @@ public class MessageService {
     @org.springframework.beans.factory.annotation.Autowired
     private ContactInteractionPolicy interactionPolicy;
 
+    // M3 is an explicit JDBC extension. These optional fields keep legacy tests and
+    // feature-off startup on the unchanged USER path without touching new tables.
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.config.ChatParticipantSchema participantSchema;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.JdbcMessageAuthorMetadataRepository authorMetadata;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.JdbcAgentParticipantRepository agentParticipants;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgentMessageDraftService messageDrafts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MessageWriteAuthorizationService writeAuthorizations;
+
     /**
      * Send a message with sequence number and client message ID for deduplication.
      * Phase 3: Full reliability support.
@@ -67,15 +86,57 @@ public class MessageService {
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO sendMessage(Long chatId, Long senderId, String content, Message.MessageType messageType,
             String fileUrl, String clientMsgId) {
-        return sendMessage(chatId, senderId, content, messageType, fileUrl, clientMsgId, null);
+        return submit(MessageSubmission.user(chatId, senderId, content, messageType, fileUrl, clientMsgId, null));
     }
 
+    /**
+     * Existing USER adapter. Both this entry point and submit(...) are transaction
+     * boundaries for external callers; this delegation keeps the original public
+     * signatures and all message behavior in the single submit body.
+     */
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public MessageDTO sendMessage(Long chatId, Long senderId, String content, Message.MessageType messageType,
             String fileUrl, String clientMsgId, Long replyToMessageId) {
+        return submit(MessageSubmission.user(chatId, senderId, content, messageType, fileUrl, clientMsgId, replyToMessageId));
+    }
+
+    /** Single persistence/revision/recipient/publication transaction for every author. */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public MessageDTO submit(MessageSubmission submission) {
+        boolean agent = submission.author().type() == ActorRef.Type.AGENT;
+        if (agent) {
+            if (submission.writeAuthorization() == null || !m3Enabled() || messageDrafts == null || writeAuthorizations == null
+                    || submission.source().trigger() != com.nexus.chat.model.MessageSource.Trigger.AGENT_CONFIRMED_REPLY) {
+                throw new BusinessException("error.message.agent.authorization.required");
+            }
+        } else {
+            if (!submission.author().isUser(submission.invokingUserId())) {
+                throw new BusinessException("error.message.author.invoker.mismatch");
+            }
+            if (submission.source().trigger() != com.nexus.chat.model.MessageSource.Trigger.USER_SEND
+                    || submission.writeAuthorization() != null) {
+                throw new BusinessException("error.message.agent.authorization.required");
+            }
+        }
+        Long chatId = submission.targetChatId();
+        Long invokingUserId = submission.invokingUserId();
+        Long senderId = agent ? null : submission.author().userId();
+        String content = submission.content();
+        Message.MessageType messageType = submission.messageType();
+        String fileUrl = submission.fileUrl();
+        String clientMsgId = submission.clientMsgId();
+        Long replyToMessageId = submission.replyToMessageId();
         revisions.lock();
-        // Verify sender is a member
-        if (!chatMemberRepository.existsByChatIdAndUserId(chatId, senderId)) {
+        // Same original clock/transaction: binding+model -> run -> Scope -> actor/participant/human -> sorted refs -> grant.
+        com.nexus.chat.model.MessageWriteAuthorization.Draft trustedAgentDraft = null;
+        MessageWriteAuthorizationService.LockedAuthorization lockedAuthorization = null;
+        if (agent) {
+            trustedAgentDraft = messageDrafts.revalidate(submission.writeAuthorization(), submission);
+            lockedAuthorization = writeAuthorizations.lockAndValidate(submission.writeAuthorization().authorizationId(),
+                    trustedAgentDraft, clientMsgId);
+        }
+        // The invoker is always a real member; an AGENT never becomes a human sender or recipient exclusion.
+        if (!chatMemberRepository.existsByChatIdAndUserId(chatId, invokingUserId)) {
             throw new BusinessException("error.chat.not.member");
         }
 
@@ -83,8 +144,15 @@ public class MessageService {
                 .orElseThrow(() -> new BusinessException("error.chat.not.found"));
         if (destination.getType() == com.nexus.chat.model.Chat.ChatType.direct) {
             for (ChatMember member : chatMemberRepository.findByChatId(chatId)) {
-                if (!senderId.equals(member.getUserId())) interactionPolicy.requireAllowed(senderId, member.getUserId());
+                if (!invokingUserId.equals(member.getUserId())) interactionPolicy.requireAllowed(invokingUserId, member.getUserId());
             }
+        }
+        if (agent && lockedAuthorization.existingMessageId().isPresent()) {
+            Message original = messageRepository.findById(lockedAuthorization.existingMessageId().orElseThrow())
+                    .orElseThrow(() -> new BusinessException("error.message.agent.authorization.message.binding.invalid"));
+            MessageDTO dto = mapToDTO(original, invokingUserId);
+            publication.sent(dto, true); // Original id/typed ACK only: no new message, clock advance, unread or event.
+            return dto;
         }
         if (messageType == null) messageType = Message.MessageType.text;
         if (content != null) {
@@ -95,8 +163,14 @@ public class MessageService {
             // Markup-only drafts cannot bypass the non-empty text contract.
             if (content == null || content.isBlank()) throw new BusinessException("error.message.content.required");
         }
-        String fingerprint = requestFingerprint(chatId, content, messageType, fileUrl, replyToMessageId);
-        if (clientMsgId != null && !clientMsgId.isBlank()) {
+        String fingerprint = agent ? trustedAgentDraft.payloadHash()
+                : requestFingerprint(chatId, content, messageType, fileUrl, replyToMessageId);
+        if (agent && (!java.util.Objects.equals(content, trustedAgentDraft.content())
+                || messageType != trustedAgentDraft.messageType()
+                || messageRepository.existsByClientMessageId(trustedAgentDraft.messageNamespace(clientMsgId)))) {
+            throw new BusinessException("error.message.agent.authorization.conflict");
+        }
+        if (!agent && clientMsgId != null && !clientMsgId.isBlank()) {
             if (clientMsgId.length() > 128) throw new BusinessException("error.message.duplicate");
             java.util.Optional<Message> existing = messageRepository.findRequest(senderId, clientMsgId);
             if (existing.isPresent()) {
@@ -107,7 +181,7 @@ public class MessageService {
             }
         }
         if (fileUrl != null) com.nexus.chat.config.MessageValidationInterceptor.validateUrl(fileUrl);
-        fileUrl = fileAccessService.authorizeAttachment(fileUrl, senderId);
+        fileUrl = fileAccessService.authorizeAttachment(fileUrl, invokingUserId);
 
         if (replyToMessageId != null) {
             Message replied = messageRepository.findById(replyToMessageId)
@@ -131,15 +205,21 @@ public class MessageService {
         message.setClientRequestFingerprint(message.getClientRequestId() == null ? null : fingerprint);
         // Fixed 36-byte namespace fits the historical global UNIQUE column unchanged.
         message.setClientMessageId(message.getClientRequestId() == null ? null
-                : java.util.UUID.nameUUIDFromBytes((senderId + ":" + clientMsgId)
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+                : agent ? trustedAgentDraft.messageNamespace(clientMsgId)
+                    : java.util.UUID.nameUUIDFromBytes((senderId + ":" + clientMsgId)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
         message.setRevision(revisions.advance());
         message.setSequenceNumber(sequenceNumber);
         message.setReplyToMessageId(replyToMessageId);
 
         Message savedMessage = messageRepository.save(message);
+        if (agent) messageRepository.flush(); // JPA message is visible to the same JDBC resource before metadata/CAS.
+        persistAuthorMetadata(savedMessage, submission);
+        if (agent && !savedMessage.getId().equals(writeAuthorizations.consume(lockedAuthorization, savedMessage.getId()))) {
+            throw new BusinessException("error.message.agent.authorization.conflict");
+        }
 
-        // Create read status for all chat members except sender
+        // Create read/delivery only for real humans; every human is a recipient of an AGENT message.
         List<ChatMember> members = chatMemberRepository.findByChatId(chatId);
         for (ChatMember member : members) {
             if (!member.getUserId().equals(senderId)) {
@@ -159,14 +239,15 @@ public class MessageService {
             }
         }
 
-        // Batch increment unread count for all members except sender (1 query)
-        chatMemberRepository.incrementUnreadForOthers(chatId, senderId);
+        // Batch increment: USER excludes its sender; AGENT includes every real human member (one query).
+        if (agent) chatMemberRepository.incrementUnreadForAll(chatId);
+        else chatMemberRepository.incrementUnreadForOthers(chatId, senderId);
 
         chatRepository.findById(chatId).ifPresent(chat -> {
             chat.setLastMessageAt(LocalDateTime.now());
             chatRepository.save(chat);
         });
-        MessageDTO dto = mapToDTO(savedMessage, senderId);
+        MessageDTO dto = mapToDTO(savedMessage, invokingUserId);
         publication.sent(dto, false);
         return dto;
     }
@@ -254,7 +335,7 @@ public class MessageService {
         revisions.lock();
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new BusinessException("error.message.not_found"));
-        if (!message.getSenderId().equals(userId)) {
+        if (userId == null || !userId.equals(message.getSenderId())) {
             throw new BusinessException("error.message.edit.forbidden");
         }
         // Editing is a current chat write, not a privilege retained after leaving.
@@ -301,7 +382,7 @@ public class MessageService {
         revisions.lock();
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new BusinessException("error.message.not_found"));
-        if (!message.getSenderId().equals(userId)) {
+        if (userId == null || !userId.equals(message.getSenderId())) {
             throw new BusinessException("error.message.recall.forbidden");
         }
         if (!chatMemberRepository.existsByChatIdAndUserId(message.getChatId(), userId)) {
@@ -328,7 +409,8 @@ public class MessageService {
         if (!chatMemberRepository.existsByChatIdAndUserId(message.getChatId(), userId)) {
             throw new BusinessException("error.chat.not.member");
         }
-        message.setRevision(revisions.advance());
+        long revision = revisions.advance();
+        message.setRevision(revision);
         String normalized = normalizeEmoji(emoji);
         messageReactionRepository.findByMessageIdAndUserIdAndEmoji(messageId, userId, normalized)
                 .ifPresentOrElse(
@@ -344,7 +426,8 @@ public class MessageService {
                 );
         List<MessageReactionDTO> summary = reactionSummary(messageId, userId);
         publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_REACTION_UPDATED,
-            java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "reactions", summary));
+            java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "reactions", summary,
+                    "revision", revision));
         return summary;
     }
 
@@ -354,9 +437,11 @@ public class MessageService {
         Message message = requireMemberMessage(messageId, userId);
         boolean changed = messageDeliveryStatusRepository.markDelivered(messageId, userId, LocalDateTime.now()) > 0;
         if (changed) {
-            message.setRevision(revisions.advance());
+            long revision = revisions.advance();
+            message.setRevision(revision);
             publication.event(message.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_DELIVERED,
-                java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "userId", userId));
+                java.util.Map.of("messageId", messageId, "chatId", message.getChatId(), "userId", userId,
+                        "revision", revision));
         }
         return changed;
     }
@@ -379,50 +464,199 @@ public class MessageService {
                 .collect(Collectors.toList());
     }
 
+    public enum ReadMode { SINGLE_MESSAGE, THROUGH_MESSAGE, ALL_MESSAGES }
+    public enum ReadProof { PROVEN, UNPROVABLE }
+    public enum ReadIssue { MISSING_SEQUENCE, MISSING_READ_STATUS, INVALID_READ_STATUS, AMBIGUOUS_MESSAGE, UNREAD_COUNT_MISMATCH }
+    public record ReadBoundary(Long messageId, long sequenceNumber) {}
+    /** Watermark is a proven fully-read sequence prefix, not MAX(read), a summary cursor or a client claim. */
+    public record ReadState(Long chatId, ActorRef reader, Long userId, ReadProof proof, Long readWatermark,
+                            ReadBoundary readThrough, ReadBoundary latest, Long unreadCount, long knownUnreadCount,
+                            long unknownMessageCount, Integer storedUnreadCount, long revision, List<ReadIssue> issues) {}
+    public static final class UnprovenReadState extends org.springframework.web.server.ResponseStatusException {
+        private final ReadState state;
+        public UnprovenReadState(ReadState state) {
+            super(org.springframework.http.HttpStatus.CONFLICT, "READ_STATE_UNPROVABLE: " + state.issues());
+            this.state = state;
+        }
+        public ReadState state() { return state; }
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public ReadState getReadState(Long chatId, Long userId) {
+        Long reader = com.nexus.chat.security.CurrentUser.require(userId);
+        requireReadId(reader); requireReadId(chatId);
+        revisions.lock();
+        ChatMember member = lockReadMember(chatId, reader);
+        return readState(chatId, reader, member, messageRepository.readFacts(chatId, reader));
+    }
+
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void markMessageAsRead(Long messageId, Long userId) {
-        revisions.lock();
-        Message authorized = requireMemberMessage(messageId, userId);
-        MessageReadStatus readStatus = messageReadStatusRepository
-                .findByMessageIdAndUserId(messageId, userId)
-                .orElseThrow(() -> new RuntimeException("Read status not found"));
-
-        if (!readStatus.getIsRead()) {
-            authorized.setRevision(revisions.advance());
-            publication.event(authorized.getChatId(), com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_READ,
-                java.util.Map.of("messageId", messageId, "chatId", authorized.getChatId(), "userId", userId));
-            readStatus.setIsRead(true);
-            readStatus.setReadAt(LocalDateTime.now());
-            messageReadStatusRepository.save(readStatus);
-
-            // Decrement unread count
-            Message message = messageRepository.findById(messageId).orElse(null);
-            if (message != null) {
-                ChatMember member = chatMemberRepository
-                        .findByChatIdAndUserId(message.getChatId(), userId)
-                        .orElse(null);
-                if (member != null && member.getUnreadCount() > 0) {
-                    member.setUnreadCount(member.getUnreadCount() - 1);
-                    chatMemberRepository.save(member);
-                }
-            }
-        }
+        readMessageAsUser(messageId, com.nexus.chat.security.CurrentUser.require(userId), null);
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void markChatMessagesAsRead(Long chatId, Long userId) {
-        revisions.lock();
-        if (!chatMemberRepository.existsByChatIdAndUserId(chatId, userId)) throw new BusinessException("error.chat.not.member");
-        int changed = messageReadStatusRepository.bulkMarkAsRead(chatId, userId, LocalDateTime.now());
-        chatMemberRepository.resetUnreadCount(chatId, userId);
-        if (changed > 0) {
-            long revision = revisions.advance();
-            for (Message message : messageRepository.findByChatIdOrderByCreatedAtAsc(chatId)) {
-                message.setRevision(revision);
-            }
-            publication.event(chatId, com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_READ,
-                java.util.Map.of("chatId", chatId, "userId", userId, "messageId", "all"));
+        markChatMessagesAsRead(chatId, userId, null); // Original HTTP explicit full-read signature.
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public ReadState markChatMessagesAsRead(Long chatId, Long userId, Long throughMessageId) {
+        return readChatAsUser(chatId, com.nexus.chat.security.CurrentUser.require(userId), throughMessageId);
+    }
+
+    /** Transport adapter only. CONNECT's server-owned identity is not an HTTP ThreadLocal or a payload UID. */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public void markMessagesAsReadFromStomp(Long chatId, Long messageId, java.security.Principal principal,
+            org.springframework.messaging.simp.SimpMessageHeaderAccessor headers, Long claimedUserId) {
+        Long reader = requireStompReadUser(principal, headers, claimedUserId);
+        requireReadId(chatId);
+        if (messageId == null) readChatAsUser(chatId, reader, null);
+        else readMessageAsUser(messageId, reader, chatId);
+    }
+
+    private Long requireStompReadUser(java.security.Principal principal,
+            org.springframework.messaging.simp.SimpMessageHeaderAccessor headers, Long claim) {
+        if (principal == null || headers == null || principal != headers.getUser()) {
+            throw new org.springframework.security.access.AccessDeniedException("Authenticated CONNECT principal required");
         }
+        Long reader;
+        try {
+            String name = principal.getName();
+            reader = Long.valueOf(name);
+            if (reader < 1 || !reader.toString().equals(name)) throw new IllegalArgumentException("Noncanonical USER principal");
+            java.util.Map<String, Object> attributes = headers.getSessionAttributes();
+            String session = headers.getSessionId();
+            if (attributes == null || session == null || session.isBlank()) throw new IllegalArgumentException("CONNECT binding required");
+            synchronized (attributes) {
+                // Every current authenticated CONNECT binds even LEGACY_USER. Missing binding is NOT a legacy authorization fallback.
+                if (!(attributes.get(com.nexus.chat.model.MessageProtocol.SESSION_PROTOCOL) instanceof com.nexus.chat.model.MessageProtocol)) {
+                    throw new IllegalArgumentException("CONNECT binding required");
+                }
+                com.nexus.chat.model.MessageProtocol.authenticated(attributes, principal, session);
+            }
+        } catch (RuntimeException invalid) {
+            throw new org.springframework.security.access.AccessDeniedException("Invalid authenticated CONNECT reader binding", invalid);
+        }
+        if (claim != null && !reader.equals(claim)) throw new org.springframework.security.access.AccessDeniedException("Reader claim differs from CONNECT user");
+        return reader;
+    }
+
+    private void readMessageAsUser(Long messageId, Long reader, Long expectedChat) {
+        requireReadId(reader); requireReadId(messageId);
+        revisions.lock();
+        Message target = requireMemberMessage(messageId, reader);
+        if (expectedChat != null && !expectedChat.equals(target.getChatId())) throw new IllegalArgumentException("Mismatched read chat");
+        ChatMember member = lockReadMember(target.getChatId(), reader);
+        if (reader.equals(target.getSenderId())) return; // Existing USER self-read is implicit; AGENT's NULL sender is never self.
+        applyRead(target.getChatId(), reader, member, ReadMode.SINGLE_MESSAGE, messageId);
+    }
+    private ReadState readChatAsUser(Long chatId, Long reader, Long throughMessageId) {
+        requireReadId(reader); requireReadId(chatId);
+        if (throughMessageId != null) requireReadId(throughMessageId);
+        revisions.lock();
+        ChatMember member = lockReadMember(chatId, reader);
+        return applyRead(chatId, reader, member, throughMessageId == null ? ReadMode.ALL_MESSAGES : ReadMode.THROUGH_MESSAGE, throughMessageId);
+    }
+
+    private void requireReadId(Long id) {
+        if (id == null || id < 1) throw new IllegalArgumentException("Invalid read boundary ID");
+    }
+    private ChatMember lockReadMember(Long chat, Long user) {
+        ChatMember member = chatMemberRepository.lockReadMember(chat, user)
+                .orElseThrow(() -> new BusinessException("error.chat.not.member"));
+        if (!chat.equals(member.getChatId()) || !user.equals(member.getUserId())) throw new BusinessException("error.chat.not.member");
+        return member;
+    }
+    private static ReadBoundary boundary(MessageRepository.ReadFact fact) {
+        return new ReadBoundary(fact.getMessageId(), fact.getSequenceNumber());
+    }
+    private static int readOrder(MessageRepository.ReadFact left, MessageRepository.ReadFact right) {
+        int order = Long.compare(left.getSequenceNumber(), right.getSequenceNumber());
+        return order != 0 ? order : Long.compare(left.getMessageId(), right.getMessageId());
+    }
+    private ReadState readState(Long chat, Long user, ChatMember member, List<MessageRepository.ReadFact> facts) {
+        return projectReadState(chat, user, member, facts, revisions.current());
+    }
+    /** The existing read algorithm, shared without injecting this write-capable service or touching any row. */
+    public static ReadState projectReadState(Long chat, Long user, ChatMember member,
+            List<MessageRepository.ReadFact> facts, long revision) {
+        java.util.EnumSet<ReadIssue> issues = java.util.EnumSet.noneOf(ReadIssue.class);
+        Set<Long> ids = new java.util.HashSet<>();
+        long unread = 0, unknown = 0;
+        for (MessageRepository.ReadFact fact : facts) {
+            if (fact.getMessageId() == null || fact.getMessageId() < 1 || !ids.add(fact.getMessageId())) issues.add(ReadIssue.AMBIGUOUS_MESSAGE);
+            if (fact.getSequenceNumber() == null || fact.getSequenceNumber() < 1) issues.add(ReadIssue.MISSING_SEQUENCE);
+            if (user.equals(fact.getSenderId())) continue; // Only the historical USER sender has implicit read evidence.
+            if (fact.getReadStatusId() == null) { ++unknown; issues.add(ReadIssue.MISSING_READ_STATUS); }
+            else if (fact.getReadStatusId() < 1 || fact.getIsRead() == null) { ++unknown; issues.add(ReadIssue.INVALID_READ_STATUS); }
+            else if (Boolean.FALSE.equals(fact.getIsRead())) ++unread;
+        }
+        Long exactUnread = unknown == 0 && !issues.contains(ReadIssue.AMBIGUOUS_MESSAGE) ? unread : null;
+        if (exactUnread != null && (member.getUnreadCount() == null || member.getUnreadCount().longValue() != exactUnread)) issues.add(ReadIssue.UNREAD_COUNT_MISMATCH);
+        List<MessageRepository.ReadFact> ordered = issues.contains(ReadIssue.MISSING_SEQUENCE) || issues.contains(ReadIssue.AMBIGUOUS_MESSAGE)
+                ? List.of() : facts.stream().sorted(MessageService::readOrder).toList();
+        ReadBoundary latest = ordered.isEmpty() ? null : boundary(ordered.get(ordered.size() - 1));
+        ReadBoundary through = null;
+        if (issues.isEmpty()) {
+            for (int first = 0; first < ordered.size();) {
+                int end = first + 1;
+                while (end < ordered.size() && ordered.get(end).getSequenceNumber().equals(ordered.get(first).getSequenceNumber())) ++end;
+                List<MessageRepository.ReadFact> group = ordered.subList(first, end);
+                if (group.stream().anyMatch(fact -> !user.equals(fact.getSenderId()) && !Boolean.TRUE.equals(fact.getIsRead()))) break;
+                through = boundary(group.get(group.size() - 1)); // A partially-read equal-sequence group cannot advance the watermark.
+                first = end;
+            }
+        }
+        return new ReadState(chat, ActorRef.user(user), user, issues.isEmpty() ? ReadProof.PROVEN : ReadProof.UNPROVABLE,
+                issues.isEmpty() ? through == null ? 0L : through.sequenceNumber() : null, through, latest,
+                exactUnread, unread, unknown, member.getUnreadCount(), revision, List.copyOf(issues));
+    }
+    private ReadState applyRead(Long chat, Long user, ChatMember member, ReadMode mode, Long targetId) {
+        List<MessageRepository.ReadFact> facts = messageRepository.readFacts(chat, user);
+        // Boundary must be an actual row of THIS member chat, never a client sequence, future ID or another chat's row.
+        MessageRepository.ReadFact target = targetId == null ? null : facts.stream().filter(fact -> targetId.equals(fact.getMessageId())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Read boundary is not in the current chat"));
+        ReadState before = readState(chat, user, member, facts);
+        if (before.issues().stream().anyMatch(issue -> issue != ReadIssue.UNREAD_COUNT_MISMATCH)) throw new UnprovenReadState(before);
+        List<MessageRepository.ReadFact> selected = facts.stream().filter(fact -> !user.equals(fact.getSenderId()) && Boolean.FALSE.equals(fact.getIsRead()))
+                .filter(fact -> mode == ReadMode.ALL_MESSAGES || mode == ReadMode.SINGLE_MESSAGE && targetId.equals(fact.getMessageId())
+                        || mode == ReadMode.THROUGH_MESSAGE && readOrder(fact, target) <= 0).toList();
+        if (selected.isEmpty()) {
+            if (before.proof() != ReadProof.PROVEN) throw new UnprovenReadState(before);
+            return before; // No status change: no revision, event, counter reset or decrement, including repeated full-read.
+        }
+        List<Long> changedIds = selected.stream().map(MessageRepository.ReadFact::getMessageId).toList();
+        List<Message> changedRows = messageRepository.findAllById(changedIds);
+        if (changedRows.size() != changedIds.size() || !changedRows.stream().map(Message::getId).collect(Collectors.toSet()).equals(Set.copyOf(changedIds))
+                || changedRows.stream().anyMatch(row -> !chat.equals(row.getChatId()) || selected.stream().noneMatch(fact -> fact.getMessageId().equals(row.getId())
+                    && fact.getSequenceNumber().equals(row.getSequenceNumber())))) throw new UnprovenReadState(before);
+        MessageReadStatus single = mode == ReadMode.SINGLE_MESSAGE ? messageReadStatusRepository.findByMessageIdAndUserId(targetId, user)
+                .orElseThrow(() -> new UnprovenReadState(before)) : null;
+        if (single != null && (!targetId.equals(single.getMessageId()) || !user.equals(single.getUserId()) || !Boolean.FALSE.equals(single.getIsRead()))) throw new UnprovenReadState(before);
+        long revision = revisions.advance();
+        LocalDateTime readAt = LocalDateTime.now();
+        if (single != null) {
+            single.setIsRead(true); single.setReadAt(readAt); messageReadStatusRepository.save(single);
+        } else if (messageReadStatusRepository.markSelectedAsRead(chat, user, changedIds, readAt) != changedIds.size()) throw new UnprovenReadState(before);
+        for (Message row : changedRows) row.setRevision(revision);
+        messageRepository.saveAll(changedRows); // Only actually changed read rows re-enter the existing revision/id delta.
+        messageReadStatusRepository.flush();
+        List<MessageRepository.ReadFact> persisted = messageRepository.readFacts(chat, user);
+        if (persisted.stream().filter(fact -> changedIds.contains(fact.getMessageId()) && Boolean.TRUE.equals(fact.getIsRead())).count() != changedIds.size()) throw new UnprovenReadState(before);
+        ReadState observed = readState(chat, user, member, persisted);
+        if (observed.issues().stream().anyMatch(issue -> issue != ReadIssue.UNREAD_COUNT_MISMATCH) || observed.unreadCount() == null) throw new UnprovenReadState(observed);
+        int remaining = Math.toIntExact(observed.unreadCount());
+        if (!Integer.valueOf(remaining).equals(member.getUnreadCount())) { member.setUnreadCount(remaining); chatMemberRepository.save(member); }
+        ReadState state = readState(chat, user, member, persisted);
+        ReadBoundary accepted = target == null ? state.latest() : boundary(target);
+        java.util.Map<String, Object> event = new java.util.LinkedHashMap<>();
+        event.put("messageId", mode == ReadMode.ALL_MESSAGES ? "all" : targetId);
+        event.put("chatId", chat); event.put("userId", user); event.put("reader", ActorRef.user(user));
+        event.put("readMode", mode); event.put("boundary", accepted); event.put("state", state);
+        event.put("unreadCount", state.unreadCount()); event.put("revision", revision);
+        publication.event(chat, com.nexus.chat.dto.WebSocketMessage.MessageType.MESSAGE_READ, java.util.Collections.unmodifiableMap(event));
+        return state;
     }
 
     public record BoundedDelta(long upperRevision, long nextRevision, long nextId,
@@ -448,9 +682,23 @@ public class MessageService {
 
     @Transactional(readOnly = true)
     public HistoryWindow getHistoryWindow(Long chat, Long user, Long before, int size) {
+        return getHistoryWindow(chat, user, before, size, null); // Original unbounded USER/history signature.
+    }
+
+    /** A current persisted revision/id cut, not point-in-time reconstruction; later edits/new rows use the original delta. */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public HistoryWindow getHistoryWindow(Long chat, Long user, Long before, int size, Long upperRevision) {
         if (!chatMemberRepository.existsByChatIdAndUserId(chat, user)) throw new BusinessException("error.chat.not.member");
         if (size < 1 || size > 200 || (before != null && before <= 0)) throw new IllegalArgumentException("Invalid history window");
-        List<Message> rows = messageRepository.olderWindow(chat, before, org.springframework.data.domain.PageRequest.of(0, size + 1));
+        if (upperRevision != null) {
+            if (upperRevision < 0 || upperRevision > revisions.current()) throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_HISTORY_UPPER_REVISION");
+            if (messageRepository.unprovableHistoryRevisions(chat) != 0) throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "HISTORY_REVISION_UNPROVABLE");
+        }
+        List<Message> rows = upperRevision == null
+                ? messageRepository.olderWindow(chat, before, org.springframework.data.domain.PageRequest.of(0, size + 1))
+                : messageRepository.olderWindowAtRevision(chat, before, upperRevision, org.springframework.data.domain.PageRequest.of(0, size + 1));
         boolean more = rows.size() > size;
         List<Message> page = new java.util.ArrayList<>(rows.subList(0, Math.min(size, rows.size())));
         Long next = page.isEmpty() ? null : page.get(page.size() - 1).getId();
@@ -519,17 +767,66 @@ public class MessageService {
         return content == null ? null : com.nexus.chat.config.MessageValidationInterceptor.sanitizeContent(content);
     }
 
+    private boolean m3Enabled() {
+        return participantSchema != null && participantSchema.enabled();
+    }
+
+    private void persistAuthorMetadata(Message message, MessageSubmission submission) {
+        if (!m3Enabled()) return;
+        if (authorMetadata == null) throw new IllegalStateException("M3 metadata repository unavailable while enabled");
+        // This is immediate JDBC on the SAME message transaction, never an after-commit/second writer.
+        authorMetadata.insert(new com.nexus.chat.model.MessageAuthorMetadata(message.getId(),
+                submission.author(), submission.invokingUserId(), submission.source()));
+    }
+
+    private com.nexus.chat.model.MessageAuthorMetadata readAuthorMetadata(Message message) {
+        if (!m3Enabled()) return null;
+        if (authorMetadata == null) throw new IllegalStateException("M3 metadata repository unavailable while enabled");
+        return authorMetadata.findByMessageId(message.getId()).orElse(null);
+    }
+
+    private ActorRef resolveAuthor(Message message, com.nexus.chat.model.MessageAuthorMetadata metadata) {
+        if (metadata == null) return message.getSenderId() == null ? null : ActorRef.user(message.getSenderId());
+        ActorRef author = metadata.author();
+        if (author.type() == ActorRef.Type.USER && !author.isUser(message.getSenderId())) {
+            throw new IllegalStateException("Stored USER author does not match messages.sender_id");
+        }
+        if (author.type() == ActorRef.Type.AGENT && message.getSenderId() != null) {
+            throw new IllegalStateException("Stored AGENT author cannot be backed by a USER sender_id");
+        }
+        return author;
+    }
+
+    private AgentActor requireAgentActor(Long chatId, String agentId) {
+        if (agentParticipants == null || participantSchema == null || !participantSchema.enabled()) {
+            throw new IllegalStateException("M3 agent directory unavailable while enabled");
+        }
+        if (!agentParticipants.isParticipant(chatId, agentId)) {
+            throw new IllegalStateException("Stored AGENT author is not a participant in its target chat");
+        }
+        return agentParticipants.findActor(agentId)
+                .orElseThrow(() -> new IllegalStateException("Stored AGENT author is absent from the directory"));
+    }
+
     private MessageDTO mapToDTO(Message message) {
         return mapToDTO(message, null);
     }
 
     public MessageDTO mapToDTO(Message message, Long viewerUserId) {
-        User sender = userRepository.findById(message.getSenderId()).orElse(null);
+        User sender = message.getSenderId() == null ? null : userRepository.findById(message.getSenderId()).orElse(null);
+
+        com.nexus.chat.model.MessageAuthorMetadata metadata = readAuthorMetadata(message);
+        ActorRef author = resolveAuthor(message, metadata);
+        AgentActor agent = author != null && author.type() == ActorRef.Type.AGENT
+                ? requireAgentActor(message.getChatId(), author.id()) : null;
 
         MessageDTO dto = new MessageDTO();
         dto.setId(message.getId());
         dto.setChatId(message.getChatId());
         dto.setSenderId(message.getSenderId());
+        dto.setAuthor(author);
+        dto.setInvokingUserId(metadata == null ? message.getSenderId() : metadata.invokingUserId());
+        dto.setSource(metadata == null ? null : metadata.source());
         dto.setContent(Boolean.TRUE.equals(message.getIsRecalled()) ? "" : safeContent(message.getContent()));
         dto.setMessageType(message.getMessageType());
         dto.setFileUrl(message.getFileUrl());
@@ -570,17 +867,30 @@ public class MessageService {
         if (message.getReplyToMessageId() != null) {
             messageRepository.findById(message.getReplyToMessageId()).filter(reply -> message.getChatId().equals(reply.getChatId())).ifPresent(reply -> {
                 MessageDTO replyDto = new MessageDTO();
+                com.nexus.chat.model.MessageAuthorMetadata replyMetadata = readAuthorMetadata(reply);
+                ActorRef replyAuthor = resolveAuthor(reply, replyMetadata);
+                AgentActor replyAgent = replyAuthor != null && replyAuthor.type() == ActorRef.Type.AGENT
+                        ? requireAgentActor(reply.getChatId(), replyAuthor.id()) : null;
                 replyDto.setId(reply.getId());
                 replyDto.setChatId(reply.getChatId());
                 replyDto.setSenderId(reply.getSenderId());
+                replyDto.setAuthor(replyAuthor);
+                replyDto.setInvokingUserId(replyMetadata == null ? reply.getSenderId() : replyMetadata.invokingUserId());
+                replyDto.setSource(replyMetadata == null ? null : replyMetadata.source());
                 replyDto.setContent(Boolean.TRUE.equals(reply.getIsRecalled()) ? "" : safeContent(reply.getContent()));
                 replyDto.setMessageType(reply.getMessageType());
                 replyDto.setIsRecalled(Boolean.TRUE.equals(reply.getIsRecalled()));
                 replyDto.setCreatedAt(reply.getCreatedAt());
-                userRepository.findById(reply.getSenderId()).ifPresent(replySender -> {
-                    replyDto.setSenderNickname(replySender.getNickname());
-                    replyDto.setSenderAvatar(replySender.getAvatarUrl());
-                });
+                if (reply.getSenderId() != null) {
+                    userRepository.findById(reply.getSenderId()).ifPresent(replySender -> {
+                        replyDto.setSenderNickname(replySender.getNickname());
+                        replyDto.setSenderAvatar(replySender.getAvatarUrl());
+                    });
+                }
+                if (replyAgent != null) {
+                    replyDto.setSenderNickname(replyAgent.displayName());
+                    replyDto.setSenderAvatar(replyAgent.avatarUrl());
+                }
                 dto.setReplyToMessage(replyDto);
             });
         }
@@ -588,6 +898,10 @@ public class MessageService {
         if (sender != null) {
             dto.setSenderNickname(sender.getNickname());
             dto.setSenderAvatar(sender.getAvatarUrl());
+        }
+        if (agent != null) {
+            dto.setSenderNickname(agent.displayName());
+            dto.setSenderAvatar(agent.avatarUrl());
         }
 
         // 如果是文件消息，填充文件详情

@@ -52,6 +52,20 @@ public class AgentRunService {
     private final AgentSessionRepository sessions;
     @org.springframework.beans.factory.annotation.Autowired
     private com.nexus.chat.service.agent.scope.AgentScopeService scopes;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.config.ChatParticipantSchema participantSchema;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.JdbcAgentParticipantRepository messageActors;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgentProviderService messageProviders;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.MessageRepository messageReferences;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.ChatMemberRepository readMembers;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.MessageRevisionService readRevisions;
+    @org.springframework.beans.factory.annotation.Value("${agent.data-time-zone:Asia/Shanghai}")
+    private String dataTimeZone = "Asia/Shanghai";
 
     private void validateScope(Long actor, String session, String run, Map<String,Object> payload) {
         if (scopes == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
@@ -66,6 +80,7 @@ public class AgentRunService {
     private void validateScopeOrLegacy(Long actor, String session, String run, Map<String,Object> payload) {
         // Artifacts are private output too: a run without a scope cannot hand them back.
         validateScope(actor, session, run, payload);
+        validateSummaryContext(actor, session, run, payload);
     }
 
     /**
@@ -107,6 +122,10 @@ public class AgentRunService {
             if (!isSealed(payload) && Boolean.TRUE.equals(payload.get("resuming"))) {
                 throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "This run is already being resumed");
             }
+            if (payload.get("summaryContext") != null) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                        "Anchored summaries are read artifacts: reload the durable run, or explicitly generate a fresh run from the anchor");
+            }
             var scope = authorize.get();
             replaceScope(userId, sessionId, runId, scope);
             return new ResumeLease(resumeWriter(userId, sessionId, runId, traceId), scope);
@@ -131,6 +150,25 @@ public class AgentRunService {
 
     public Map<String, Object> begin(Long userId, String sessionId, String runId,
                                      AgentSessionAndChatDtos.SessionChatRequest request) {
+        ReplyReferences references = request != null && (request.getSourceMessageId() != null || request.getReplyToMessageId() != null)
+                ? new ReplyReferences(request.getSourceMessageId(), request.getReplyToMessageId()) : null;
+        return begin(userId, sessionId, runId, request, references);
+    }
+
+    /** Internal draft producer entry: references are checked before any model invocation, not write authority. */
+    public String beginReplyWriter(Long userId, String sessionId, String runId,
+                                   AgentSessionAndChatDtos.SessionChatRequest request,
+                                   Long sourceMessageId, Long replyToMessageId) {
+        synchronized (lock(runId)) {
+            begin(userId, sessionId, runId, request, new ReplyReferences(sourceMessageId, replyToMessageId));
+            return writers.get(runId);
+        }
+    }
+
+    private record ReplyReferences(Long sourceMessageId, Long replyToMessageId) {}
+
+    private Map<String, Object> begin(Long userId, String sessionId, String runId,
+                                      AgentSessionAndChatDtos.SessionChatRequest request, ReplyReferences references) {
         synchronized (lock(runId)) {
             ownedSession(userId, sessionId);
             if (runId == null || !runId.matches("[A-Za-z0-9_-]{8,64}")) {
@@ -159,12 +197,37 @@ public class AgentRunService {
             payload.put("sources", new ArrayList<Map<String, Object>>());
             payload.put("artifacts", new ArrayList<Map<String, Object>>());
             payload.put("status", "running");
+            if (request != null) request.setSummaryContext(null);
+            Map<String, Object> anchoredSummary = captureSummaryContext(userId, sessionId, runId, request, references);
+            Map<String, Object> messageDraft = anchoredSummary == null
+                    ? captureReplyContext(userId, sessionId, runId, request, references) : null;
+            if (anchoredSummary != null) {
+                payload.put("summaryContext", anchoredSummary);
+                request.setSummaryContext(Map.copyOf(anchoredSummary));
+                request.setInput(request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK
+                        ? "总结本聊天服务端已证明读取水位之后、当前 Scope 内的真实有界消息区间；只生成私有产物，不发送、不标读、不清未读。"
+                        : "总结本聊天从明确选中的真实消息起（inclusive）至服务端确定的有界终点；只生成私有产物，不发送或更新读取水位。");
+                if (request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK)
+                    payload.put("summarySource", request.getSummarySource().name());
+                payload.put("input", request.getInput());
+                var anchor = (Map<?, ?>) anchoredSummary.get("anchor"); var through = (Map<?, ?>) anchoredSummary.get("through");
+                request.setAnchorMessageId(summaryNumber(anchor, "messageId"));
+                request.setRequiredMessageIds(java.util.stream.Stream.of(summaryNumber(anchor, "messageId"), summaryNumber(through, "messageId")).distinct().toList());
+            }
+            if (messageDraft != null) {
+                payload.put("m3ReplyContext", messageDraft);
+                request.setSourceMessageId(references == null ? null : references.sourceMessageId());
+                request.setReplyToMessageId(references == null ? null : references.replyToMessageId());
+                request.setRequiredMessageIds(java.util.stream.Stream.of(request.getSourceMessageId(), request.getReplyToMessageId())
+                        .filter(java.util.Objects::nonNull).distinct().toList());
+            }
 
             AgentRunRecord record = new AgentRunRecord();
             record.setUserId(userId);
             record.setSessionId(sessionId);
             record.setRunId(runId);
             record.setStatus("running");
+            if (anchoredSummary != null) record.setMemorySuppressed(true);
             record.setStartedAt(Instant.now());
             record.setUpdatedAt(record.getStartedAt());
             record.setPayloadJson(write(payload));
@@ -173,6 +236,377 @@ public class AgentRunService {
             writers.put(runId, java.util.UUID.randomUUID().toString());
             return view(record);
         }
+    }
+
+    /** Capture a server-owned read range BEFORE the original model/SSE invocation. No author/write grant is inferred. */
+    private Map<String, Object> captureSummaryContext(Long owner, String session, String run,
+            AgentSessionAndChatDtos.SessionChatRequest request, ReplyReferences references) {
+        if (request == null) return null;
+        if (request.getOperationType() != com.nexus.chat.dto.agent.AgentEnums.OperationType.CHAT_SUMMARY) {
+            if (request.getAnchorMessageId() != null || request.getSummarySource() != null)
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Summary sources are only supported for CHAT_SUMMARY");
+            return null;
+        }
+        var source = request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK
+                ? AgentSessionAndChatDtos.SummarySource.READ_WATERMARK : AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR;
+        Long anchorId = request.getAnchorMessageId() != null ? request.getAnchorMessageId()
+                : references == null ? null : references.sourceMessageId();
+        if (request.getSummarySource() == null && anchorId == null && references == null) return null; // Legacy producer unchanged.
+        com.nexus.chat.security.CurrentUser.require(owner);
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK
+                && (!request.getUnsupportedFields().isEmpty() || anchorId != null || references != null
+                    || request.getSourceMessageId() != null || request.getReplyToMessageId() != null
+                    || request.getScopeSelection() != null || request.getScopeConfirmed() != null || request.getRetryOfRunId() != null))
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "READ_WATERMARK accepts only a current-chat command, never an anchor/confirmation/override/retry");
+        if (source == AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR && (anchorId == null || references != null
+                && (references.replyToMessageId() != null || references.sourceMessageId() != null && !anchorId.equals(references.sourceMessageId())))
+                || messageReferences == null || scopes == null || request.getChatContext() == null || request.getLinkedKbId() != null
+                || (request.getAttachmentIds() != null && !request.getAttachmentIds().isEmpty())) throw summaryDenied();
+        var owned = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK
+                && (!owner.equals(owned.getUserId()) || !session.equals(owned.getSessionId()))) throw summaryDenied();
+        Long chat = request.getChatContext().getChatId();
+        var scope = scopes.validate(owner, session, run, request.getAuthorizedScope());
+        if (chat == null || (owned.getBoundChatId() != null && !chat.equals(owned.getBoundChatId()))
+                || !scope.chatIds().equals(List.of(chat)) || request.getOptions() != null
+                && (request.getOptions().getVisibility() != com.nexus.chat.dto.agent.AgentEnums.Visibility.PRIVATE_ONLY
+                    || Boolean.TRUE.equals(request.getOptions().getCollaborationEnabled())
+                    || Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()))) throw summaryDenied();
+        SummaryReadEvidence read = null;
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            read = currentSummaryRead(owner, chat);
+            if (read.state().unreadCount() == null || read.state().unreadCount() == 0) throw unreadSummaryUnavailable("NO_UNREAD");
+            anchorId = firstAfterWatermark(read);
+        }
+        var zone = java.time.ZoneId.of(dataTimeZone);
+        var anchor = AgentToolService.readSummaryReference(messageReferences, anchorId, chat, scope, zone);
+        if (Boolean.TRUE.equals(anchor.getIsRecalled())) throw summaryDenied();
+        var from = scope.timeRange().fromLocal(zone); var to = scope.timeRange().toLocal(zone);
+        if (messageReferences.unorderedSummaryRows(chat, anchor.getCreatedAt(), from, to) != 0) throw summaryDenied();
+        var ends = messageReferences.summaryEnd(chat, anchor.getSequenceNumber(), anchor.getId(), from, to,
+                org.springframework.data.domain.PageRequest.of(0, 1));
+        if (ends.size() != 1) throw summaryDenied();
+        var through = ends.get(0);
+        var anchorRef = AgentToolService.summaryReference(anchor, chat, scope, zone);
+        var throughRef = AgentToolService.summaryReference(through, chat, scope, zone);
+        if (through.getSequenceNumber() < anchor.getSequenceNumber()
+                || (through.getSequenceNumber().equals(anchor.getSequenceNumber()) && through.getId() < anchor.getId())) throw summaryDenied();
+        Map<String, Object> context = new LinkedHashMap<>();
+        context.put("schemaVersion", 1); context.put("actorUserId", owner); context.put("sessionId", session); context.put("runId", run);
+        context.put("chatId", chat); context.put("scopeKey", scope.scopeKey()); context.put("bindingVersion", scope.bindingVersion());
+        context.put("authorizationVersion", scope.authorizationVersion()); context.put("sessionGeneration", scope.sessionGeneration());
+        context.put("anchor", anchorRef); context.put("through", throughRef); context.put("capturedAt", Instant.now().toString());
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            context.put("origin", source.name());
+            Map<String, Object> cursor = new LinkedHashMap<>();
+            cursor.put("reader", Map.of("type", "USER", "id", owner.toString()));
+            cursor.put("readWatermark", read.state().readWatermark());
+            cursor.put("readThrough", read.state().readThrough() == null ? null : mapper.convertValue(read.state().readThrough(), Map.class));
+            cursor.put("revision", read.state().revision()); cursor.put("grantId", scope.grantId());
+            context.put("readCursor", java.util.Collections.unmodifiableMap(cursor));
+            var refs = summaryReferences(chat, anchor, through, scope, zone, source);
+            requireUnreadInRange(owner, read, refs);
+            context.put("references", refs);
+        }
+        // A current grant and unchanged actual rows are required after selecting the end too.
+        scopes.validate(owner, session, run, scope);
+        var currentSession = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (currentSession.getBoundChatId() != null && !chat.equals(currentSession.getBoundChatId())) throw summaryDenied();
+        if (!sameSummaryReference(anchorRef, AgentToolService.summaryReference(
+                AgentToolService.readSummaryReference(messageReferences, anchorId, chat, scope, zone), chat, scope, zone))
+                || !sameSummaryReference(throughRef, AgentToolService.summaryReference(
+                AgentToolService.readSummaryReference(messageReferences, through.getId(), chat, scope, zone), chat, scope, zone))) throw summaryDenied();
+        scopes.validate(owner, session, run, scope);
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK)
+            validateReadBoundSummary(owner, session, run, scope, context, anchor, through, zone);
+        return Map.copyOf(context);
+    }
+
+    private record SummaryReadEvidence(com.nexus.chat.service.MessageService.ReadState state,
+                                      List<com.nexus.chat.repository.MessageRepository.ReadFact> facts) {}
+
+    /** Read-only repository facts through THE existing pure read projection; no MessageService bean/cycle or second algorithm. */
+    private SummaryReadEvidence currentSummaryRead(Long owner, Long chat) {
+        com.nexus.chat.security.CurrentUser.require(owner);
+        if (readMembers == null || readRevisions == null || messageReferences == null) throw unreadSummaryUnavailable("READ_STATE_UNAVAILABLE");
+        var member = readMembers.findByChatIdAndUserId(chat, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (!chat.equals(member.getChatId()) || !owner.equals(member.getUserId())) throw summaryDenied();
+        var facts = messageReferences.readFacts(chat, owner);
+        if (facts == null) throw unreadSummaryUnavailable("READ_STATE_UNAVAILABLE");
+        var state = com.nexus.chat.service.MessageService.projectReadState(chat, owner, member, facts, readRevisions.current());
+        if (state.proof() != com.nexus.chat.service.MessageService.ReadProof.PROVEN || state.readWatermark() == null
+                || state.revision() < 0 || !state.reader().isUser(owner)) throw unreadSummaryUnavailable("READ_STATE_UNPROVABLE");
+        return new SummaryReadEvidence(state, facts);
+    }
+
+    private static Long firstAfterWatermark(SummaryReadEvidence read) {
+        return read.facts().stream().filter(f -> f.getSequenceNumber() > read.state().readWatermark())
+                .min(java.util.Comparator.comparing(com.nexus.chat.repository.MessageRepository.ReadFact::getSequenceNumber)
+                        .thenComparing(com.nexus.chat.repository.MessageRepository.ReadFact::getMessageId))
+                .map(com.nexus.chat.repository.MessageRepository.ReadFact::getMessageId)
+                .orElseThrow(() -> unreadSummaryUnavailable("NO_UNREAD"));
+    }
+
+    /** The original inclusive B2 query, fixed at captured through; +1 detects overflow rather than truncating. */
+    private List<Map<String, Object>> summaryReferences(Long chat, com.nexus.chat.model.Message anchor, com.nexus.chat.model.Message through,
+            com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope, java.time.ZoneId zone,
+            AgentSessionAndChatDtos.SummarySource source) {
+        var from = scope.timeRange().fromLocal(zone); var to = scope.timeRange().toLocal(zone);
+        if (messageReferences.unorderedSummaryRows(chat, anchor.getCreatedAt(), from, to) != 0) throw summaryDenied();
+        var rows = messageReferences.summaryRange(chat, anchor.getSequenceNumber(), anchor.getId(), through.getSequenceNumber(), through.getId(), from, to,
+                org.springframework.data.domain.PageRequest.of(0, AgentToolService.MAX_ANCHORED_SUMMARY_MESSAGES + 1));
+        if (rows.size() > AgentToolService.MAX_ANCHORED_SUMMARY_MESSAGES) throw unreadSummaryUnavailable("RANGE_EXCEEDS_200");
+        if (rows.isEmpty() || !anchor.getId().equals(rows.get(0).getId()) || !through.getId().equals(rows.get(rows.size() - 1).getId())) throw summaryDenied();
+        List<Map<String, Object>> refs = new ArrayList<>();
+        Set<Long> ids = new java.util.HashSet<>();
+        long sequence = 0, id = 0;
+        for (var row : rows) {
+            var ref = AgentToolService.summaryReference(row, chat, scope, zone);
+            if (!ids.add(row.getId()) || row.getSequenceNumber() < sequence || row.getSequenceNumber() == sequence && row.getId() <= id
+                    || row.getSequenceNumber() < anchor.getSequenceNumber()
+                    || row.getSequenceNumber().equals(anchor.getSequenceNumber()) && row.getId() < anchor.getId()
+                    || row.getSequenceNumber() > through.getSequenceNumber()
+                    || row.getSequenceNumber().equals(through.getSequenceNumber()) && row.getId() > through.getId()
+                    || source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK && Boolean.TRUE.equals(row.getIsRecalled())) throw summaryDenied();
+            sequence = row.getSequenceNumber(); id = row.getId(); refs.add(ref);
+        }
+        if (!sameSummaryReference(AgentToolService.summaryReference(anchor, chat, scope, zone), refs.get(0))
+                || !sameSummaryReference(AgentToolService.summaryReference(through, chat, scope, zone), refs.get(refs.size() - 1))) throw summaryDenied();
+        return List.copyOf(refs);
+    }
+
+    /** Eligibility only, over the same proven projection; neither a second watermark algorithm nor a persisted count. */
+    private static void requireUnreadInRange(Long owner, SummaryReadEvidence read, List<Map<String, Object>> refs) {
+        Set<Long> ids = refs.stream().map(ref -> summaryNumber(ref, "messageId")).collect(java.util.stream.Collectors.toSet());
+        if (read.facts().stream().noneMatch(fact -> ids.contains(fact.getMessageId())
+                && !owner.equals(fact.getSenderId()) && Boolean.FALSE.equals(fact.getIsRead())))
+            throw unreadSummaryUnavailable("NO_UNREAD_IN_SCOPE");
+    }
+
+    private SummaryReadEvidence validateReadCursor(Long owner, com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope,
+                                    Map<?, ?> context, Long anchorId) {
+        if (!(context.get("readCursor") instanceof Map<?, ?> cursor)
+                || !cursor.keySet().equals(Set.of("reader", "readWatermark", "readThrough", "revision", "grantId"))
+                || !(cursor.get("reader") instanceof Map<?, ?> reader) || !reader.keySet().equals(Set.of("type", "id"))
+                || !"USER".equals(reader.get("type")) || !owner.toString().equals(reader.get("id"))
+                || !scope.grantId().equals(cursor.get("grantId"))) throw summaryDenied();
+        try {
+            if (!java.util.UUID.fromString(scope.grantId()).toString().equals(scope.grantId())) throw summaryDenied();
+        } catch (IllegalArgumentException malformedUuid) { throw summaryDenied(); }
+        var read = currentSummaryRead(owner, summaryNumber(context, "chatId"));
+        if (summaryNumber(cursor, "readWatermark") != read.state().readWatermark()
+                || summaryNumber(cursor, "revision") > read.state().revision() || !anchorId.equals(firstAfterWatermark(read)))
+            throw unreadSummaryUnavailable("READ_CURSOR_CHANGED");
+        var through = read.state().readThrough();
+        if (through == null ? cursor.get("readThrough") != null
+                : !(cursor.get("readThrough") instanceof Map<?, ?> captured)
+                    || summaryNumber(captured, "messageId") != through.messageId()
+                    || summaryNumber(captured, "sequenceNumber") != through.sequenceNumber()) throw unreadSummaryUnavailable("READ_CURSOR_CHANGED");
+        return read;
+    }
+
+    private void validateReadBoundSummary(Long owner, String session, String run,
+            com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope, Map<?, ?> context,
+            com.nexus.chat.model.Message anchor, com.nexus.chat.model.Message through, java.time.ZoneId zone) {
+        var read = validateReadCursor(owner, scope, context, anchor.getId());
+        if (!(context.get("references") instanceof List<?> captured) || captured.isEmpty()
+                || captured.size() > AgentToolService.MAX_ANCHORED_SUMMARY_MESSAGES) throw summaryDenied();
+        var current = summaryReferences(summaryNumber(context, "chatId"), anchor, through, scope, zone, AgentSessionAndChatDtos.SummarySource.READ_WATERMARK);
+        if (captured.size() != current.size()) throw summaryDenied();
+        for (int i = 0; i < current.size(); i++) {
+            if (!(captured.get(i) instanceof Map<?, ?> ref) || !sameSummaryReference(ref, current.get(i))) throw summaryDenied();
+        }
+        requireUnreadInRange(owner, read, current);
+        scopes.validate(owner, session, run, scope);
+        var owned = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (!owner.equals(owned.getUserId()) || !session.equals(owned.getSessionId())
+                || owned.getBoundChatId() != null && !owned.getBoundChatId().equals(summaryNumber(context, "chatId"))) throw summaryDenied();
+        requireUnreadInRange(owner, validateReadCursor(owner, scope, context, anchor.getId()), current); // Recheck after range/ownership reads too.
+    }
+
+    private static org.springframework.web.server.ResponseStatusException unreadSummaryUnavailable(String reason) {
+        return new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                "UNREAD_SUMMARY_" + reason + ": no read watermark, unread count or message is changed");
+    }
+
+    /** Java metadata only; it does not enter Python's attempt sequence or grant any write/read watermark. */
+    public Map<String, Object> summaryContextForWriter(Long owner, String session, String run, String generation) {
+        com.nexus.chat.security.CurrentUser.require(owner);
+        synchronized (lock(run)) {
+            if (generation == null || !generation.equals(writers.get(run))) throw summaryDenied();
+            var payload = workingCopy(run, owned(owner, session, run));
+            if (!(payload.get("summaryContext") instanceof Map<?, ?> context)) throw summaryDenied();
+            validateSummaryContext(owner, session, run, payload);
+            return mapper.convertValue(context, Map.class);
+        }
+    }
+
+    private static long summaryNumber(Map<?, ?> value, String key) {
+        Object raw = value == null ? null : value.get(key);
+        if (!(raw instanceof Integer || raw instanceof Long) || ((Number) raw).longValue() < ("revision".equals(key) || "readWatermark".equals(key) ? 0 : 1)) throw summaryDenied();
+        return ((Number) raw).longValue();
+    }
+    private static boolean sameSummaryReference(Map<?, ?> expected, Map<?, ?> actual) {
+        return summaryNumber(expected, "messageId") == summaryNumber(actual, "messageId")
+                && summaryNumber(expected, "sequenceNumber") == summaryNumber(actual, "sequenceNumber")
+                && summaryNumber(expected, "revision") == summaryNumber(actual, "revision")
+                && java.util.Objects.equals(expected.get("createdAt"), actual.get("createdAt"));
+    }
+
+    /** Every owned durable summary/artifact read rechecks current scope, references and the actual tool receipt. */
+    private void validateSummaryContext(Long owner, String session, String run, Map<String, Object> payload) {
+        if (payload.get("summaryContext") == null) {
+            if ("READ_WATERMARK".equals(payload.get("summarySource"))) throw summaryDenied();
+            return;
+        }
+        com.nexus.chat.security.CurrentUser.require(owner);
+        if (!(payload.get("summaryContext") instanceof Map<?, ?> context) || messageReferences == null || scopes == null
+                || !"CHAT_SUMMARY".equals(payload.get("operationType")) || summaryNumber(context, "schemaVersion") != 1
+                || summaryNumber(context, "actorUserId") != owner || !session.equals(context.get("sessionId")) || !run.equals(context.get("runId"))
+                || !(context.get("anchor") instanceof Map<?, ?> anchorRef) || !(context.get("through") instanceof Map<?, ?> throughRef)) throw summaryDenied();
+        Long chat = summaryNumber(context, "chatId");
+        var owned = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        var scope = scopes.validate(owner, session, run,
+                mapper.convertValue(payload.get("scope"), com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope.class));
+        if ((owned.getBoundChatId() != null && !chat.equals(owned.getBoundChatId())) || !scope.chatIds().equals(List.of(chat))
+                || !scope.scopeKey().equals(context.get("scopeKey"))
+                || scope.bindingVersion() != summaryNumber(context, "bindingVersion")
+                || scope.authorizationVersion() != summaryNumber(context, "authorizationVersion")
+                || scope.sessionGeneration() != summaryNumber(context, "sessionGeneration")) throw summaryDenied();
+        var zone = java.time.ZoneId.of(dataTimeZone);
+        var anchor = AgentToolService.readSummaryReference(messageReferences, summaryNumber(anchorRef, "messageId"), chat, scope, zone);
+        var through = AgentToolService.readSummaryReference(messageReferences, summaryNumber(throughRef, "messageId"), chat, scope, zone);
+        if (Boolean.TRUE.equals(anchor.getIsRecalled()) || !sameSummaryReference(anchorRef, AgentToolService.summaryReference(anchor, chat, scope, zone))
+                || !sameSummaryReference(throughRef, AgentToolService.summaryReference(through, chat, scope, zone))) throw summaryDenied();
+        scopes.validate(owner, session, run, scope);
+        var checkedSession = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (checkedSession.getBoundChatId() != null && !chat.equals(checkedSession.getBoundChatId())) throw summaryDenied();
+        var source = context.get("origin") == null ? AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR
+                : "READ_WATERMARK".equals(context.get("origin")) ? AgentSessionAndChatDtos.SummarySource.READ_WATERMARK : null;
+        if (source == null || source == AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR
+                && ("READ_WATERMARK".equals(payload.get("summarySource")) || context.get("readCursor") != null || context.get("references") != null)) throw summaryDenied();
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            if (!source.name().equals(payload.get("summarySource"))) throw summaryDenied();
+            validateReadBoundSummary(owner, session, run, scope, context, anchor, through, zone);
+        }
+        if (!"done".equals(payload.get("status"))) {
+            if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK && !list(payload, "artifacts").isEmpty()) throw summaryDenied();
+            return; // Failure/partial output never becomes a successful summary artifact.
+        }
+        if (!"stop".equals(payload.get("finishReason")) || payload.get("error") != null || !list(payload, "diagnostics").isEmpty()
+                || text(payload.get("answer")).isBlank()) throw summaryDenied();
+        Map<?, ?> receipt = null;
+        String callId = null;
+        int receipts = 0;
+        for (var call : list(payload, "toolCalls")) {
+            if (!"get_messages_from_anchor".equals(call.get("toolName")) || !"SUCCESS".equals(call.get("status"))
+                    || call.get("error") != null || !(call.get("args") instanceof Map<?, ?> args)
+                    || !(call.get("result") instanceof Map<?, ?> result)) continue;
+            if (summaryNumber(args, "chat_id") == chat && summaryNumber(args, "anchor_message_id") == anchor.getId()
+                    && summaryNumber(args, "through_message_id") == through.getId()) { receipt = result; callId = text(call.get("callId")); ++receipts; }
+        }
+        if (receipts != 1 || receipt == null || callId == null || callId.isBlank() || summaryNumber(receipt, "schemaVersion") != 1
+                || summaryNumber(receipt, "chatId") != chat || !scope.scopeKey().equals(receipt.get("scopeKey"))
+                || !Boolean.TRUE.equals(receipt.get("complete")) || !(receipt.get("anchor") instanceof Map<?, ?> readAnchor)
+                || !(receipt.get("through") instanceof Map<?, ?> readThrough) || !sameSummaryReference(anchorRef, readAnchor)
+                || !sameSummaryReference(throughRef, readThrough) || !(receipt.get("references") instanceof List<?> refs)
+                || refs.isEmpty() || refs.size() > AgentToolService.MAX_ANCHORED_SUMMARY_MESSAGES
+                || summaryNumber(receipt, "messageCount") != refs.size()
+                || !(receipt.get("payloadHash") instanceof String hash) || !hash.matches("[0-9a-f]{64}")) throw summaryDenied();
+        var current = summaryReferences(chat, anchor, through, scope, zone, source);
+        if (current.size() != refs.size()) throw summaryDenied();
+        for (int i = 0; i < current.size(); i++) {
+            if (!(refs.get(i) instanceof Map<?, ?> ref) || !sameSummaryReference(ref, current.get(i))) throw summaryDenied();
+        }
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            var sources = list(payload, "sources");
+            if (sources.size() != current.size() || list(payload, "artifacts").size() != 1) throw summaryDenied();
+            for (int i = 0; i < current.size(); i++) {
+                var item = sources.get(i);
+                if (!"message".equals(item.get("kind")) || !("M" + summaryNumber(current.get(i), "messageId")).equals(item.get("id"))
+                        || summaryNumber(item, "chatId") != chat || !sameSummaryReference(item, current.get(i))) throw summaryDenied();
+            }
+        }
+        String readCall = callId;
+        String content = text(payload.get("answer"));
+        String digest;
+        try { digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.getBytes(java.nio.charset.StandardCharsets.UTF_8))); }
+        catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
+        String summaryHash = digest;
+        if (list(payload, "artifacts").stream().noneMatch(artifact -> ("summary-" + run).equals(artifact.get("id"))
+                && "file".equals(artifact.get("kind")) && "markdown".equals(artifact.get("language"))
+                && content.equals(artifact.get("content")) && summaryHash.equals(artifact.get("sha256"))
+                && artifact.get("callIds") instanceof List<?> calls && calls.contains(readCall)
+                && artifact.get("sourceIds") instanceof List<?> ids && ids.contains("M" + anchor.getId()) && ids.contains("M" + through.getId())
+                && (source != AgentSessionAndChatDtos.SummarySource.READ_WATERMARK || run.equals(artifact.get("runId"))
+                    && calls.equals(List.of(readCall)) && ids.equals(current.stream().map(ref -> "M" + summaryNumber(ref, "messageId")).toList())))) throw summaryDenied();
+        scopes.validate(owner, session, run, scope);
+        var currentSession = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::summaryDenied);
+        if (currentSession.getBoundChatId() != null && !chat.equals(currentSession.getBoundChatId())) throw summaryDenied();
+        if (source == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK)
+            validateReadBoundSummary(owner, session, run, scope, context, anchor, through, zone);
+    }
+    private static AgentException summaryDenied() {
+        return new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Summary context is unavailable or changed; no read watermark is advanced");
+    }
+
+    /** Snapshot only from owned Java rows + a live read grant; no client actor/content/confirmed credential. */
+    private Map<String, Object> captureReplyContext(Long owner, String session, String run,
+            AgentSessionAndChatDtos.SessionChatRequest request, ReplyReferences references) {
+        if (participantSchema == null || !participantSchema.enabled() || request == null
+                || request.getOperationType() != com.nexus.chat.dto.agent.AgentEnums.OperationType.REPLY_SUGGEST) {
+            if (references != null) throw replyDenied();
+            return null; // Unchanged feature-off/ordinary USER producer; cannot later obtain an AGENT grant.
+        }
+        if (messageActors == null) throw replyDenied();
+        var binding = messageActors.findSessionActorBinding(session, owner).orElse(null);
+        if (binding == null) {
+            if (references != null) throw replyDenied();
+            return null; // Legacy sessions never acquire an inferred actor or somebody else's model.
+        }
+        var owned = sessions.findBySessionIdAndUserId(session, owner).orElseThrow(AgentRunService::replyDenied);
+        if (!binding.targetChatId().equals(owned.getBoundChatId()) || request.getChatContext() == null
+                || !binding.targetChatId().equals(request.getChatContext().getChatId()) || scopes == null) throw replyDenied();
+        var scope = scopes.validate(owner, session, run, request.getAuthorizedScope());
+        if (scope == null || !scope.chatIds().contains(binding.targetChatId())) throw replyDenied();
+        var actor = messageActors.findActiveActor(binding.agentId()).orElseThrow(AgentRunService::replyDenied);
+        if (!actor.id().equals(binding.agentId()) || !messageActors.isParticipant(binding.targetChatId(), actor.id())
+                || messageProviders == null || !binding.providerId().equals(request.getProviderId())) throw replyDenied();
+        var provider = messageProviders.resolveForRequest(owner, binding.providerId()).orElseThrow(AgentRunService::replyDenied);
+        if (!binding.providerId().equals(provider.id()) || !binding.modelName().equals(provider.defaultModel())
+                || provider.provider() == null || provider.provider().isBlank()) throw replyDenied();
+        Long source = references == null ? null : references.sourceMessageId();
+        Long reply = references == null ? null : references.replyToMessageId();
+        Map<String, Object> context = new LinkedHashMap<>();
+        context.put("schemaVersion", 1); context.put("ownerUserId", owner);
+        context.put("sessionId", session); context.put("runId", run);
+        context.put("targetChatId", binding.targetChatId()); context.put("actorType", actor.author().type().name());
+        context.put("actorId", actor.id()); context.put("actorBindingVersion", binding.bindingVersion());
+        context.put("bindingCreatedAt", binding.createdAt().toString());
+        context.put("providerId", binding.providerId()); context.put("modelName", binding.modelName());
+        context.put("providerAdapter", provider.provider());
+        context.put("grantId", scope.grantId()); context.put("scopeKey", scope.scopeKey());
+        context.put("scopeBindingVersion", scope.bindingVersion());
+        context.put("authorizationVersion", scope.authorizationVersion()); context.put("sessionGeneration", scope.sessionGeneration());
+        context.put("sourceMessageId", source); context.put("replyToMessageId", reply);
+        context.put("sourceRevision", replyReferenceRevision(source, binding.targetChatId(), scope));
+        context.put("replyRevision", replyReferenceRevision(reply, binding.targetChatId(), scope));
+        return context;
+    }
+
+    private Long replyReferenceRevision(Long id, Long target, com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope) {
+        if (id == null) return null;
+        if (id < 1 || messageReferences == null) throw replyDenied();
+        var message = messageReferences.findById(id).orElseThrow(AgentRunService::replyDenied);
+        var at = message.getCreatedAt(); var range = scope.timeRange(); var storageZone = java.time.ZoneId.of(dataTimeZone);
+        if (!target.equals(message.getChatId()) || at == null || message.getRevision() == null || message.getRevision() < 0
+                || (range.fromLocal(storageZone) != null && at.isBefore(range.fromLocal(storageZone)))
+                || (range.toLocal(storageZone) != null && !at.isBefore(range.toLocal(storageZone)))) throw replyDenied();
+        return message.getRevision();
+    }
+
+    private static AgentException replyDenied() {
+        return new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Trusted message-draft provenance unavailable");
     }
 
     /**
@@ -220,6 +654,16 @@ public class AgentRunService {
                     payload.remove("error"); payload.remove("finishReason"); payload.remove("terminalAttempt");
                     payload.remove("deliveryMode");
                     payload.put("status", "running");
+                    if (payload.get("m3ReplyContext") instanceof Map<?, ?>) {
+                        // Prior failures stay in trace. A new, explicitly reauthorized attempt has fresh diagnostics;
+                        // only successful scoped result receipts can support its unchanged message references.
+                        payload.put("diagnostics", new ArrayList<Map<String, Object>>());
+                        payload.put("toolCalls", new ArrayList<>(list(payload, "toolCalls").stream().filter(call ->
+                                call.get("status") instanceof String status
+                                        && Set.of("success", "ok", "done", "completed").contains(status.toLowerCase(java.util.Locale.ROOT))
+                                        && call.get("result") instanceof Map<?, ?> result && !result.isEmpty()
+                                        && call.get("error") == null).toList()));
+                    }
                 }
             }
             Map<String, Object> frame = new LinkedHashMap<>();
@@ -276,6 +720,8 @@ public class AgentRunService {
             if (isSealed(payload)) {
                 return view(record);
             }
+            if ("READ_WATERMARK".equals(payload.get("summarySource")))
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Unread summaries require a fresh explicit command, not a resumed read snapshot");
             if (Boolean.TRUE.equals(payload.get("resuming"))) {
                 throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "This run is already being resumed");
             }
@@ -319,12 +765,69 @@ public class AgentRunService {
         synchronized (lock(runId)) {
             var record = owned(userId, sessionId, runId);
             var payload = workingCopy(runId, record);
+            if ("READ_WATERMARK".equals(payload.get("summarySource")))
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Unread summaries cannot reinterpret a captured read cursor under another Scope UUID");
+            refreshReplyScope(userId, sessionId, runId, payload, scope);
             payload.put("scope", mapper.convertValue(scope, Map.class));
             payload.put("expectedBindingVersion", scope.bindingVersion());
             record.setPayloadJson(write(payload));
             runs.saveAndFlush(record);
-            pending.put(runId, payload);
+            if (isSealed(payload)) pending.remove(runId);
+            else pending.put(runId, payload);
         }
+    }
+
+    /** A bound message run cannot resume under a different client-selected model. Ordinary runs retain their old API. */
+    public Long messageProviderForResume(Long owner, String session, String run, Long requestedProviderId) {
+        synchronized (lock(run)) {
+            Map<String, Object> payload = workingCopy(run, owned(owner, session, run));
+            Object stored = payload.get("m3ReplyContext");
+            if (!(stored instanceof Map<?, ?> context)) return requestedProviderId;
+            Object id = context.get("providerId");
+            if (!(id instanceof Number number) || number.longValue() < 1
+                    || (requestedProviderId != null && requestedProviderId.longValue() != number.longValue())) throw replyDenied();
+            return number.longValue();
+        }
+    }
+
+    /** Rotate only the read receipt of the same captured actor/model/references; never reinterpret a legacy run. */
+    private void refreshReplyScope(Long owner, String session, String run, Map<String, Object> payload,
+            com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope fresh) {
+        Object stored = payload.get("m3ReplyContext");
+        if (!(stored instanceof Map<?, ?> previous)) return;
+        var old = mapper.convertValue(payload.get("scope"), com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope.class);
+        if (old == null || fresh == null || !old.scopeKey().equals(fresh.scopeKey())
+                || !java.util.Objects.equals(previous.get("grantId"), old.grantId())
+                || !java.util.Objects.equals(previous.get("scopeKey"), old.scopeKey())
+                || !sameReplyContextValue(previous.get("scopeBindingVersion"), old.bindingVersion())
+                || !sameReplyContextValue(previous.get("authorizationVersion"), old.authorizationVersion())
+                || !sameReplyContextValue(previous.get("sessionGeneration"), old.sessionGeneration())
+                || old.sessionGeneration() != fresh.sessionGeneration() || !old.chatIds().equals(fresh.chatIds())
+                || !old.contactUserIds().equals(fresh.contactUserIds()) || !old.timeRange().equals(fresh.timeRange())) throw replyDenied();
+        var request = new AgentSessionAndChatDtos.SessionChatRequest();
+        request.setOperationType(com.nexus.chat.dto.agent.AgentEnums.OperationType.REPLY_SUGGEST);
+        request.setProviderId(mapper.convertValue(previous.get("providerId"), Long.class));
+        request.setAuthorizedScope(fresh); request.setRunId(run);
+        var chat = new AgentSessionAndChatDtos.ChatContext();
+        chat.setChatId(mapper.convertValue(previous.get("targetChatId"), Long.class)); request.setChatContext(chat);
+        var refs = new ReplyReferences(mapper.convertValue(previous.get("sourceMessageId"), Long.class),
+                mapper.convertValue(previous.get("replyToMessageId"), Long.class));
+        Map<String, Object> next = captureReplyContext(owner, session, run, request, refs);
+        if (next == null) throw replyDenied();
+        Set<String> receiptFields = Set.of("grantId", "scopeKey", "scopeBindingVersion", "authorizationVersion", "sessionGeneration");
+        for (var entry : next.entrySet()) {
+            if (!receiptFields.contains(entry.getKey())
+                    && !sameReplyContextValue(entry.getValue(), previous.get(entry.getKey()))) throw replyDenied();
+        }
+        payload.put("m3ReplyContext", next);
+    }
+
+    private boolean sameReplyContextValue(Object left, Object right) {
+        com.fasterxml.jackson.databind.JsonNode a = mapper.valueToTree(left), b = mapper.valueToTree(right);
+        if (a.isIntegralNumber() && b.isIntegralNumber() && a.canConvertToLong() && b.canConvertToLong()) {
+            return a.longValue() == b.longValue(); // JDBC Long and decoded JSON Integer represent the same canonical id/version.
+        }
+        return a.equals(b);
     }
 
     /** The payload as this process knows it: unsaved changes included. */
@@ -350,10 +853,14 @@ public class AgentRunService {
         ownedSession(userId, sessionId);
         for (AgentRunRecord record : runs.findByUserIdAndSessionIdOrderByStartedAtAscIdAsc(userId, sessionId)) {
             Map<String, Object> current = read(write(workingCopy(record.getRunId(), record)));
-            validateScopeOrLegacy(userId, sessionId, record.getRunId(), current);
+            validateScope(userId, sessionId, record.getRunId(), current);
             for (Map<String, Object> artifact : list(current, "artifacts")) {
                 if (artifactId.equals(artifact.get("id"))) {
-                    return new LinkedHashMap<>(artifact);
+                    validateSummaryContext(userId, sessionId, record.getRunId(), current);
+                    if (current.get("summaryContext") != null && !"done".equals(current.get("status"))) throw summaryDenied();
+                    Map<String, Object> result = new LinkedHashMap<>(artifact);
+                    if (current.get("summaryContext") != null) result.put("summaryContext", current.get("summaryContext"));
+                    return result;
                 }
             }
         }
@@ -551,11 +1058,15 @@ public class AgentRunService {
             record = runs.findByUserIdAndSessionIdAndRunId(record.getUserId(), record.getSessionId(), record.getRunId())
                     .orElse(record);
             Map<String, Object> payload = read(write(workingCopy(record.getRunId(), record)));
+            // Authentication failures must remain 401/403, not be swallowed by the revoked-scope projection below.
+            if (payload.get("summaryContext") != null || "READ_WATERMARK".equals(payload.get("summarySource")))
+                com.nexus.chat.security.CurrentUser.require(record.getUserId());
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("runId", record.getRunId());
             view.put("sessionId", record.getSessionId());
             view.put("input", payload.get("input"));
             view.put("operationType", payload.get("operationType"));
+            if ("READ_WATERMARK".equals(payload.get("summarySource"))) view.put("summarySource", payload.get("summarySource"));
             // Only a handler lease in this process proves liveness; historical running
             // rows from a previous process are interrupted in the projection.
             boolean abandoned = "running".equals(payload.get("status")) && !writers.containsKey(record.getRunId());
@@ -576,7 +1087,7 @@ public class AgentRunService {
                 view.put("scopeState", "unavailable");
                 return view;
             }
-            try { validateScope(record.getUserId(), record.getSessionId(), record.getRunId(), payload); }
+            try { validateScopeOrLegacy(record.getUserId(), record.getSessionId(), record.getRunId(), payload); }
             catch (RuntimeException revoked) {
                 view.put("scope", null);
                 view.put("scopeState", "unavailable");
@@ -584,6 +1095,7 @@ public class AgentRunService {
             }
             view.put("scope", payload.get("scope"));
             view.put("scopeState", "available");
+            if (payload.get("summaryContext") != null) view.put("summaryContext", payload.get("summaryContext"));
             Instant end = record.getFinishedAt() == null ? Instant.now() : record.getFinishedAt();
             Object activeElapsed = payload.get("activeElapsedMs");
             view.put("elapsedMs", activeElapsed instanceof Number number ? number.longValue()

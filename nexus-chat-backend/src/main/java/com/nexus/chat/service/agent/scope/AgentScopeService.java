@@ -308,6 +308,73 @@ public class AgentScopeService {
         var scope=new AuthorizedScope(1,UUID.randomUUID().toString(),actor,session,run,b.bindingVersion,version,b.sessionGeneration,ids,users,selection.timeRange(),key);
         var g=new AgentScopeGrant(); g.grantId=scope.grantId(); g.sessionId=session; g.runId=run; g.actorUserId=actor; g.active=true; g.scopeJson=encode(scope); grants.saveAndFlush(g); return scope;
     }
+    /** A binding GET/summary type is not consent. Only this separate explicit command creates the first read grant. */
+    @Transactional public SummaryScopeAuthorization confirmSummaryScope(Long actor, String session, SummaryScopeRequest request) {
+        com.nexus.chat.security.CurrentUser.require(actor);
+        if (request == null || request.consent() != SummaryScopeConsent.CONFIRM_CURRENT_READ_SCOPE)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "SUMMARY_SCOPE_CONSENT_REQUIRED");
+        String run = request.runId() == null ? "run_" + UUID.randomUUID().toString().replace("-", "") : request.runId();
+        requireSummaryRun(run);
+        var binding = currentSummaryBinding(actor, session, request.chatId(), request.expectedBindingVersion());
+        var history = grants.findBySessionIdAndRunId(session, run);
+        // Original authorize owns the single grant table/UUID/versioning. Never revive an inactive/stale row.
+        var scope = history.isEmpty()
+                ? authorize(actor, session, run, null, request.consent() == SummaryScopeConsent.CONFIRM_CURRENT_READ_SCOPE,
+                        binding.bindingVersion(), null, false)
+                : currentSummaryGrant(actor, session, run, request.chatId(), binding);
+        checkSummaryBinding(actor, session, binding);
+        scope = validate(actor, session, run, scope);
+        checkSummaryBinding(actor, session, binding);
+        return new SummaryScopeAuthorization(run, scope, binding);
+    }
+
+    /** READ stream inherits the SAME confirmed run UUID, without authorizing from its summary type or another run. */
+    @Transactional public AuthorizedScope authorizeCurrentSummary(Long actor, String session, String run, Long chat, Long expected) {
+        com.nexus.chat.security.CurrentUser.require(actor);
+        requireSummaryRun(run);
+        var binding = currentSummaryBinding(actor, session, chat, expected);
+        return currentSummaryGrant(actor, session, run, chat, binding);
+    }
+
+    private static void requireSummaryRun(String run) {
+        if (run == null || !run.matches("[A-Za-z0-9_-]{8,64}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "SUMMARY_SCOPE_INVALID_RUN");
+    }
+    private Binding currentSummaryBinding(Long actor, String session, Long chat, Long expected) {
+        if (chat == null || chat < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "SUMMARY_SCOPE_INVALID_CHAT");
+        var b = get(actor, session);
+        if (!Objects.equals(expected, b.bindingVersion())) throw new ResponseStatusException(HttpStatus.CONFLICT, "UNREAD_SUMMARY_SCOPE_CONTEXT_CHANGED");
+        var selection = checkedSelection(actor, b.selection());
+        if (!resolve(actor, selection).equals(List.of(chat)) || !members.existsByChatIdAndUserId(chat, actor) || chats.findById(chat).isEmpty())
+            throw denied();
+        return b;
+    }
+    private void checkSummaryBinding(Long actor, String session, Binding binding) {
+        com.nexus.chat.security.CurrentUser.require(actor);
+        if (!get(actor, session).equals(binding))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "UNREAD_SUMMARY_SCOPE_CONTEXT_CHANGED");
+    }
+    private AuthorizedScope currentSummaryGrant(Long actor, String session, String run, Long chat, Binding binding) {
+        var history = grants.findBySessionIdAndRunId(session, run);
+        if (history.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "UNREAD_SUMMARY_LIVE_SCOPE_UNAVAILABLE");
+        if (history.size() != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "UNREAD_SUMMARY_SCOPE_GRANT_AMBIGUOUS");
+        var grant = history.get(0); var scope = decode(grant.scopeJson, AuthorizedScope.class);
+        if (!grant.active || !Objects.equals(grant.actorUserId, actor) || !session.equals(grant.sessionId) || !run.equals(grant.runId)
+                || !grant.grantId.equals(scope.grantId()) || !Objects.equals(scope.actorUserId(), actor)
+                || !session.equals(scope.sessionId()) || !run.equals(scope.runId())) throw denied();
+        try { if (!UUID.fromString(scope.grantId()).toString().equals(scope.grantId())) throw denied(); }
+        catch (IllegalArgumentException malformedUuid) { throw denied(); }
+        if (scope.bindingVersion() != binding.bindingVersion() || scope.sessionGeneration() != binding.sessionGeneration())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "UNREAD_SUMMARY_SCOPE_CONTEXT_CHANGED");
+        var selection = binding.selection();
+        var users = selection.targets().stream().filter(t -> "contact".equals(t.type())).map(Target::id).distinct().sorted().toList();
+        if (!scope.chatIds().equals(List.of(chat)) || !scope.contactUserIds().equals(users) || !scope.timeRange().equals(selection.timeRange())
+                || !scope.scopeKey().equals(key(actor, session, binding.sessionGeneration(), List.of(chat), users, selection.timeRange()))) throw denied();
+        checkSummaryBinding(actor, session, binding);
+        scope = validate(actor, session, run, scope); // Current active UUID, member/contact and original read authority.
+        checkSummaryBinding(actor, session, binding);
+        return scope;
+    }
     private static boolean within(TimeRange child,TimeRange parent) {
         return (parent.fromInclusive()==null||(child.fromInclusive()!=null&&!child.fromInclusive().isBefore(parent.fromInclusive()))) && (parent.toExclusive()==null||(child.toExclusive()!=null&&!child.toExclusive().isAfter(parent.toExclusive())));
     }

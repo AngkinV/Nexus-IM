@@ -1,3 +1,7 @@
+import { resolveMessageAuthor } from '../../utils/messageAuthor.mjs'
+import { authorizedScope, normalizeScope } from '../agent/scopeSelection.mjs'
+import { canonicalUnsignedDecimal, normalizeMessageReadState } from '../../utils/messageReadState.mjs'
+
 export const SUMMARY_REQUEST = Object.freeze({
   summaryRangeType: 'LAST_N_MESSAGES',
   rangeValue: 80,
@@ -110,6 +114,31 @@ export function isValidServerMessageId(id) {
   return false
 }
 
+/** B2 only: canonical positive safe IDs, without changing legacy/C2 ID acceptance. */
+export function canonicalSummaryMessageId(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^[1-9]\d*$/.test(value))) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+const summaryRecord = value => value != null && typeof value === 'object' && !Array.isArray(value)
+const positiveSummaryInteger = value => Number.isSafeInteger(value) && value > 0
+const summaryRunId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value)
+
+/** A current-chat persisted row; local facts are invalidation keys, never source evidence or request fields. */
+export function summaryAnchorReference(messages, anchorMessageId, chatId) {
+  const id = canonicalSummaryMessageId(anchorMessageId), chat = canonicalSummaryMessageId(chatId)
+  if (id == null || chat == null || !Array.isArray(messages)) return null
+  const matches = messages.filter(row => canonicalSummaryMessageId(row?.id) === id)
+  const row = matches[0]
+  if (matches.length !== 1 || canonicalSummaryMessageId(row.chatId) !== chat || row.isRecalled || row.failed || row.error != null
+      || ['pending', 'sending', 'streaming', 'failed', 'error', 'cancelled'].includes(row.status)) return null
+  try {
+    return Object.freeze({ id, chatId: chat, key: JSON.stringify([id, chat, row.revision ?? null, row.sequenceNumber ?? null,
+      row.createdAt ?? row.timestamp ?? null, row.content ?? null, row.type ?? row.messageType ?? null, resolveMessageAuthor(row)]) })
+  } catch { return null }
+}
+
 export function buildReplySuggestRequest(targetMessageId, { tone = 'PROFESSIONAL', length = 'SHORT' } = {}) {
   if (!isValidServerMessageId(targetMessageId)) return null
   return {
@@ -156,6 +185,320 @@ export function parseReplySuggestResult(data) {
     return { ok: false, errorKey: 'chat.ai.errorInvalidOutput' }
   }
   return { ok: true, status: 'ready', draft, alternatives, suggestions }
+}
+
+export function sameReplyPublishPayload(left, right) {
+  return Boolean(left && right && left.clientMsgId && right.clientMsgId)
+    && String(left.chatId) === String(right.chatId)
+    && String(left.replyToMessageId) === String(right.replyToMessageId)
+    && left.draft === right.draft
+    && String(left.clientMsgId) === String(right.clientMsgId)
+}
+
+/** Guard one explicit USER publish click and keep its id/payload for retries. */
+export function beginReplyPublishAttempt(existing, next) {
+  if (sameReplyPublishPayload(existing, next)
+      && (existing.status === 'publishing' || existing.status === 'published')) {
+    return { accepted: false, state: existing }
+  }
+  return {
+    accepted: true,
+    state: { ...(sameReplyPublishPayload(existing, next) ? existing : next), status: 'publishing', errorKey: null }
+  }
+}
+
+export function buildReplyPublishPayload(attempt) {
+  if (!attempt?.draft || !attempt?.clientMsgId || attempt?.chatId == null || attempt?.replyToMessageId == null) return null
+  return {
+    draft: attempt.draft,
+    clientMsgId: attempt.clientMsgId,
+    replyToMessageId: attempt.replyToMessageId
+  }
+}
+
+/** Validate reply-publish's real envelope data and nested MessageDTO independently. */
+export function isValidUserReplyPublishResponse(data, attempt, ownerId) {
+  const message = data?.message
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+      || !message || typeof message !== 'object' || Array.isArray(message)
+      || !attempt?.clientMsgId || attempt.chatId == null || attempt.replyToMessageId == null
+      || ownerId == null) return false
+  const author = resolveMessageAuthor(message)
+  // The envelope has messageId/chatId/clientMsgId; replyTo lives in MessageDTO.
+  // Do not let a correct envelope hide a different nested chat or request id.
+  return isValidServerMessageId(message.id)
+    && String(data.messageId) === String(message.id)
+    && String(data.chatId) === String(attempt.chatId)
+    && String(message.chatId) === String(attempt.chatId)
+    && String(data.clientMsgId) === String(attempt.clientMsgId)
+    && String(message.clientMsgId) === String(attempt.clientMsgId)
+    && String(message.replyToMessageId) === String(attempt.replyToMessageId)
+    && author?.type === 'USER' && String(author.id) === String(ownerId)
+    && (message.senderId == null || String(message.senderId) === String(ownerId))
+}
+
+/** Exact server-owned actor/session relation. A displayed management binding is not write authority. */
+export function agentMessageBindingKey(binding) {
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)
+      || typeof binding.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(binding.sessionId)
+      || !isValidServerMessageId(binding.ownerUserId) || !isValidServerMessageId(binding.targetChatId)
+      || typeof binding.agentId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(binding.agentId)
+      || !isValidServerMessageId(binding.providerId) || !isValidServerMessageId(binding.bindingVersion)
+      || typeof binding.modelName !== 'string' || !binding.modelName.trim()
+      || typeof binding.createdAt !== 'string' || !binding.createdAt) return null
+  return JSON.stringify([binding.sessionId, String(binding.ownerUserId), String(binding.targetChatId), binding.agentId,
+    String(binding.providerId), binding.modelName, String(binding.bindingVersion), binding.createdAt])
+}
+
+export function agentMessageScopeKey(binding) {
+  if (!binding || !Number.isSafeInteger(binding.bindingVersion) || binding.bindingVersion < 1
+      || !Number.isSafeInteger(binding.sessionGeneration) || binding.sessionGeneration < 1) return null
+  try {
+    const selection = normalizeScope(binding.selection)
+    const targets = selection.targets.map(target => [target.type, String(target.id)])
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+    return JSON.stringify([binding.bindingVersion, binding.sessionGeneration, targets, selection.timeRange])
+  } catch { return null }
+}
+
+/** B2 captures only the explicitly selected owned session/chat/Scope; it never chooses a session, actor or model. */
+export function buildAnchoredSummaryContext(input) {
+  if (!summaryRecord(input)) return null
+  const { owner, accountRevision, sessionId, workspaceSessionId, chat, scope, anchor, providerId = null, runId = null } = input
+  const ownerId = canonicalSummaryMessageId(owner), chatId = canonicalSummaryMessageId(chat?.id)
+  const anchorId = canonicalSummaryMessageId(anchor?.id), provider = canonicalSummaryMessageId(providerId)
+  const scopeKey = agentMessageScopeKey(scope), targets = resolveHandoffTargets(chat, ownerId)
+  if (ownerId == null || chatId == null || !Number.isSafeInteger(accountRevision) || accountRevision < 0
+      || typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(sessionId) || sessionId !== workspaceSessionId
+      || anchorId == null || canonicalSummaryMessageId(anchor.chatId) !== chatId || typeof anchor.key !== 'string' || !anchor.key
+      || !scopeKey || targets.length !== 1 || scope.selection.targets.length !== 1
+      || targets[0].type !== scope.selection.targets[0].type
+      || canonicalSummaryMessageId(targets[0].id) !== canonicalSummaryMessageId(scope.selection.targets[0].id)
+      || providerId != null && provider == null || runId != null && !summaryRunId(runId)) return null
+  return Object.freeze({ owner: String(ownerId), accountRevision, sessionId, chatId: String(chatId), anchorMessageId: anchorId,
+    anchorKey: anchor.key, scopeKey, bindingVersion: scope.bindingVersion, sessionGeneration: scope.sessionGeneration,
+    providerId: provider, runId })
+}
+
+function summarySnapshotKey(value) {
+  if (!summaryRecord(value) || canonicalSummaryMessageId(value.owner) == null || canonicalSummaryMessageId(value.chatId) == null
+      || canonicalSummaryMessageId(value.anchorMessageId) == null || !Number.isSafeInteger(value.accountRevision) || value.accountRevision < 0
+      || typeof value.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value.sessionId) || !summaryRunId(value.runId)
+      || !positiveSummaryInteger(value.bindingVersion) || !positiveSummaryInteger(value.sessionGeneration)
+      || typeof value.anchorKey !== 'string' || !value.anchorKey || typeof value.scopeKey !== 'string' || !value.scopeKey
+      || value.providerId != null && canonicalSummaryMessageId(value.providerId) == null) return null
+  return JSON.stringify([canonicalSummaryMessageId(value.owner), value.accountRevision, value.sessionId,
+    canonicalSummaryMessageId(value.chatId), canonicalSummaryMessageId(value.anchorMessageId), value.anchorKey, value.scopeKey,
+    value.bindingVersion, value.sessionGeneration, canonicalSummaryMessageId(value.providerId), value.runId])
+}
+
+/** Ephemeral equality only; a true predicate is NOT a server Scope grant or read/write capability. */
+export function isCurrentAnchoredSummaryContext(snapshot, current) {
+  const key = summarySnapshotKey(snapshot)
+  return key != null && key === summarySnapshotKey(current)
+}
+
+/** Original CHAT_SUMMARY stream DTO. Only anchorMessageId crosses the source boundary, never local message facts. */
+export function buildAnchoredSummaryRequest(context, authorization) {
+  if (summarySnapshotKey(context) == null || !summaryRecord(authorization) || authorization.scopeConfirmed !== true
+      || authorization.expectedBindingVersion !== context.bindingVersion) return null
+  try {
+    const selection = normalizeScope(authorization.scopeSelection)
+    if (selection.targets.length !== 1 || selection.targets.some(target => canonicalSummaryMessageId(target.id) == null)
+        || agentMessageScopeKey({ bindingVersion: context.bindingVersion, sessionGeneration: context.sessionGeneration,
+          selection }) !== context.scopeKey) return null
+    return { operationType: 'CHAT_SUMMARY', input: '从明确选中的真实消息起总结，仅生成私有产物。', runId: context.runId,
+      anchorMessageId: canonicalSummaryMessageId(context.anchorMessageId), chatContext: { chatId: canonicalSummaryMessageId(context.chatId) },
+      scopeSelection: selection, scopeConfirmed: true, expectedBindingVersion: context.bindingVersion,
+      ...(context.providerId == null ? {} : { providerId: canonicalSummaryMessageId(context.providerId) }),
+      options: { visibility: 'PRIVATE_ONLY', collaborationEnabled: false, webSearchEnabled: false } }
+  } catch { return null }
+}
+
+/** READ is an explicit command, never a reinterpretation of the selected-message B2 branch. */
+export const READ_SUMMARY_SOURCE = 'READ_WATERMARK'
+const readScopeFields = ['schemaVersion', 'grantId', 'actorUserId', 'sessionId', 'runId', 'bindingVersion',
+  'authorizationVersion', 'sessionGeneration', 'chatIds', 'contactUserIds', 'timeRange', 'scopeKey']
+const exactSummaryRecord = (value, keys) => summaryRecord(value) && Object.keys(value).length === keys.length
+  && keys.every(key => Object.hasOwn(value, key))
+const canonicalReadUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+function readSummaryDecimal(value, positive = false) {
+  try { const text = canonicalUnsignedDecimal(value); return positive && text === '0' ? null : text } catch { return null }
+}
+function readSummaryTimeRange(value) {
+  if (!exactSummaryRecord(value, ['fromInclusive', 'toExclusive', 'timeZone']) || typeof value.timeZone !== 'string' || !value.timeZone
+      || ['fromInclusive', 'toExclusive'].some(key => value[key] !== null && (!summaryTimestamp(value[key], true)
+        || /\.\d{4,}Z$/.test(value[key])))) return null
+  try { return Object.freeze(normalizeScope({ targets: [], timeRange: value }).timeRange) } catch { return null }
+}
+function readSummaryBinding(value) {
+  if (!exactSummaryRecord(value, ['bindingVersion', 'sessionGeneration', 'selection'])
+      || !positiveSummaryInteger(value.bindingVersion) || !positiveSummaryInteger(value.sessionGeneration)
+      || !exactSummaryRecord(value.selection, ['targets', 'timeRange']) || !Array.isArray(value.selection.targets)
+      || value.selection.targets.length !== 1) return null
+  const target = value.selection.targets[0], timeRange = readSummaryTimeRange(value.selection.timeRange)
+  if (!exactSummaryRecord(target, ['type', 'id']) || !['group', 'contact'].includes(target.type)
+      || readSummaryDecimal(target.id, true) == null || !timeRange) return null
+  return Object.freeze({ bindingVersion: value.bindingVersion, sessionGeneration: value.sessionGeneration,
+    selection: Object.freeze({ targets: Object.freeze([Object.freeze({ type: target.type, id: readSummaryDecimal(target.id, true) })]), timeRange }) })
+}
+
+/** Ephemeral current USER/chat/binding equality only; there is deliberately no local anchor, cursor or grant. */
+export function buildReadSummaryContext(input) {
+  if (!summaryRecord(input)) return null
+  const { owner, accountRevision, sessionId, workspaceSessionId, chat, scope, providerId = null, runId = null } = input
+  const ownerId = readSummaryDecimal(owner, true), chatId = readSummaryDecimal(chat?.id, true), binding = readSummaryBinding(scope)
+  const targets = resolveHandoffTargets(chat, ownerId), provider = readSummaryDecimal(providerId, true)
+  if (!ownerId || !chatId || !Number.isSafeInteger(accountRevision) || accountRevision < 0
+      || typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(sessionId) || sessionId !== workspaceSessionId
+      || !binding || targets.length !== 1 || targets[0].type !== binding.selection.targets[0].type
+      || readSummaryDecimal(targets[0].id, true) !== binding.selection.targets[0].id
+      || providerId != null && provider == null || runId != null && !summaryRunId(runId)) return null
+  return Object.freeze({ origin: READ_SUMMARY_SOURCE, owner: ownerId, accountRevision, sessionId, chatId,
+    scopeKey: agentMessageScopeKey(binding), bindingVersion: binding.bindingVersion, sessionGeneration: binding.sessionGeneration,
+    selection: binding.selection, providerId: provider, runId })
+}
+function readSummarySnapshotKey(value) {
+  if (!summaryRecord(value) || value.origin !== READ_SUMMARY_SOURCE || readSummaryDecimal(value.owner, true) == null
+      || readSummaryDecimal(value.chatId, true) == null || !Number.isSafeInteger(value.accountRevision) || value.accountRevision < 0
+      || typeof value.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value.sessionId)
+      || value.runId != null && !summaryRunId(value.runId) || value.providerId != null && readSummaryDecimal(value.providerId, true) == null) return null
+  const binding = readSummaryBinding({ bindingVersion: value.bindingVersion, sessionGeneration: value.sessionGeneration, selection: value.selection })
+  if (!binding || agentMessageScopeKey(binding) !== value.scopeKey) return null
+  return JSON.stringify([readSummaryDecimal(value.owner, true), value.accountRevision, value.sessionId, readSummaryDecimal(value.chatId, true),
+    value.scopeKey, readSummaryDecimal(value.providerId, true), value.runId])
+}
+export function isCurrentReadSummaryContext(snapshot, current) {
+  const key = readSummarySnapshotKey(snapshot)
+  return key != null && key === readSummarySnapshotKey(current)
+}
+function readSummaryScope(value, expected, runId = expected?.runId) {
+  if (readSummarySnapshotKey(expected) == null || !summaryRunId(runId) || !exactSummaryRecord(value, readScopeFields)
+      || value.schemaVersion !== 1 || !canonicalReadUuid(value.grantId) || readSummaryDecimal(value.actorUserId, true) !== expected.owner
+      || value.sessionId !== expected.sessionId || value.runId !== runId || value.bindingVersion !== expected.bindingVersion
+      || value.sessionGeneration !== expected.sessionGeneration || !positiveSummaryInteger(value.authorizationVersion)
+      || typeof value.scopeKey !== 'string' || !/^[0-9a-f]{64}$/.test(value.scopeKey)
+      || !Array.isArray(value.chatIds) || value.chatIds.length !== 1 || readSummaryDecimal(value.chatIds[0], true) !== expected.chatId
+      || !Array.isArray(value.contactUserIds)) return null
+  const timeRange = readSummaryTimeRange(value.timeRange), contacts = value.contactUserIds.map(id => readSummaryDecimal(id, true))
+  const target = expected.selection.targets[0], requiredContacts = target.type === 'contact' ? [target.id] : []
+  if (!timeRange || JSON.stringify(timeRange) !== JSON.stringify(expected.selection.timeRange)
+      || contacts.some(id => id == null) || JSON.stringify(contacts) !== JSON.stringify(requiredContacts)) return null
+  return Object.freeze({ schemaVersion: 1, grantId: value.grantId, actorUserId: expected.owner, sessionId: value.sessionId, runId: value.runId,
+    bindingVersion: value.bindingVersion, authorizationVersion: value.authorizationVersion, sessionGeneration: value.sessionGeneration,
+    chatIds: Object.freeze([expected.chatId]), contactUserIds: Object.freeze(contacts), timeRange, scopeKey: value.scopeKey })
+}
+
+/** Only the real independent POST response, not GET binding or a confirmed/getter fallback. */
+export function parseReadSummaryScopeAuthorization(data, expected) {
+  if (!exactSummaryRecord(data, ['runId', 'scope', 'binding']) || !summaryRunId(data.runId)
+      || expected?.runId != null && data.runId !== expected.runId) return null
+  const binding = readSummaryBinding(data.binding), scope = readSummaryScope(data.scope, expected, data.runId)
+  if (!binding || !scope || agentMessageScopeKey(binding) !== expected.scopeKey) return null
+  return Object.freeze({ runId: data.runId, scope, binding })
+}
+export function currentReadSummaryBinding(value, expected) {
+  const binding = readSummaryBinding(value)
+  return readSummarySnapshotKey(expected) != null && binding && agentMessageScopeKey(binding) === expected.scopeKey ? binding : null
+}
+/** The original owned provider catalog, never a probe, inferred model, substitute or automatic fallback. */
+export function captureReadSummaryProvider(rows, selectedId = null) {
+  if (!Array.isArray(rows) || selectedId != null && readSummaryDecimal(selectedId, true) == null) return null
+  const candidates = rows.filter(row => row?.purpose === 'chat' && (selectedId == null
+    ? (row.default ?? row.isDefault) === true : readSummaryDecimal(row.id, true) === readSummaryDecimal(selectedId, true)))
+  const row = candidates[0], id = readSummaryDecimal(row?.id, true)
+  if (candidates.length !== 1 || !id || typeof row.defaultModel !== 'string' || !row.defaultModel.trim()
+      || row.status === 'invalid' || row.hasApiKey !== true && row.keyOptional !== true
+      || typeof row.revision !== 'string' || !row.revision) return null
+  return Object.freeze({ id, model: row.defaultModel.trim(), name: row.displayName || row.provider,
+    key: JSON.stringify([id, row.revision, row.defaultModel, row.provider, row.apiFormat, row.baseUrl, row.hasApiKey, row.keyOptional]) })
+}
+const readSummaryWireLong = value => BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value
+export function buildReadSummaryScopeRequest(context) {
+  if (readSummarySnapshotKey(context) == null) return null
+  return { chatId: readSummaryWireLong(context.chatId), expectedBindingVersion: context.bindingVersion,
+    ...(context.runId == null ? {} : { runId: context.runId }), consent: 'CONFIRM_CURRENT_READ_SCOPE' }
+}
+export function buildReadSummaryRequest(context, scopeReceipt) {
+  if (!summaryRunId(context?.runId) || !parseReadSummaryScopeAuthorization(scopeReceipt, context)) return null
+  return { operationType: 'CHAT_SUMMARY', summarySource: READ_SUMMARY_SOURCE, chatContext: { chatId: readSummaryWireLong(context.chatId) },
+    runId: context.runId, expectedBindingVersion: context.bindingVersion,
+    ...(context.providerId == null ? {} : { providerId: readSummaryWireLong(context.providerId) }),
+    options: { visibility: 'PRIVATE_ONLY', collaborationEnabled: false, webSearchEnabled: false } }
+}
+
+/** Only a real, live row in the current chat is a source/reply anchor; never parse @Agent from body text. */
+export function agentMessageReference(messages, id, chatId) {
+  if (!isValidServerMessageId(id) || !isValidServerMessageId(chatId) || !Array.isArray(messages)) return null
+  const row = messages.find(message => String(message?.id) === String(id))
+  if (!row || String(row.chatId) !== String(chatId) || row.isRecalled || row.failed
+      || ['sending', 'streaming', 'failed'].includes(row.status)
+      || !Number.isSafeInteger(row.revision) || row.revision < 0) return null
+  const at = row.createdAt || row.timestamp
+  if (typeof at !== 'string' || !at) return null
+  return { id: Number(id), key: JSON.stringify([String(id), String(chatId), row.revision, at,
+    row.content ?? null, row.type ?? row.messageType ?? null, resolveMessageAuthor(row)]) }
+}
+
+/** UTC DATETIME(6) from Java has no suffix; never interpret it in the device's local zone. */
+export function agentDraftExpiryMillis(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z?$/.test(value)) return NaN
+  const millis = Date.parse(value.endsWith('Z') ? value : `${value}Z`)
+  return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 19) === value.slice(0, 19) ? millis : NaN
+}
+
+export function isCurrentAgentDraftContext(snapshot, current, now = Date.now()) {
+  if (!snapshot || !current || !Number.isFinite(now) || !Number.isFinite(snapshot.expiresAtMs)
+      || now >= snapshot.expiresAtMs) return false
+  return ['owner', 'accountRevision', 'sessionId', 'chatId', 'actorId', 'bindingKey', 'scopeKey', 'sourceKey', 'replyKey', 'replySelectionKey']
+    .every(field => snapshot[field] != null && snapshot[field] === current[field])
+}
+
+export function parseAuthorizedAgentMessageDraft(data, expected, now = Date.now()) {
+  const draft = data?.draft, source = draft?.source
+  const expiresAtMs = agentDraftExpiryMillis(data?.expiresAt)
+  if (!expected || !data || typeof data !== 'object' || Array.isArray(data)
+      || typeof data.authorizationId !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.authorizationId)
+      || typeof data.payloadHash !== 'string' || !/^[0-9a-f]{64}$/.test(data.payloadHash)
+      || !Number.isFinite(now) || !Number.isFinite(expiresAtMs) || now >= expiresAtMs
+      || !draft || draft.action !== 'AGENT_REPLY_PUBLISH' || draft.actor?.type !== 'AGENT'
+      || draft.actor.id !== expected.actorId || String(draft.invokingUserId) !== expected.owner
+      || String(draft.targetChatId) !== expected.chatId || draft.messageType !== 'text' || draft.fileUrl != null
+      || typeof draft.content !== 'string' || !draft.content.trim()
+      || source?.trigger !== 'AGENT_CONFIRMED_REPLY' || source.agentSessionId !== expected.sessionId
+      || source.runId !== expected.runId || String(source.sourceMessageId) !== String(expected.sourceMessageId)
+      || String(draft.replyToMessageId) !== String(expected.replyToMessageId)) return null
+  return { ...expected, authorizationId: data.authorizationId, payloadHash: data.payloadHash,
+    content: draft.content, expiresAtMs, expiresAt: data.expiresAt }
+}
+
+/** Only UUID + stable request key cross confirmation HTTP; no content/actor/target/confirmed claim. */
+export function buildAgentMessageConfirmation(attempt) {
+  if (!attempt || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(attempt.authorizationId || '')
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(attempt.clientMsgId || '')) return null
+  return { authorizationId: attempt.authorizationId, clientMsgId: attempt.clientMsgId }
+}
+
+export function beginAgentMessageConfirmation(existing, draft, clientMsgId) {
+  if (!draft || !buildAgentMessageConfirmation({ ...draft, clientMsgId: existing?.clientMsgId || clientMsgId })) return null
+  if (existing && (existing.authorizationId !== draft.authorizationId || existing.payloadHash !== draft.payloadHash
+      || existing.runId !== draft.runId || existing.sessionId !== draft.sessionId)) return null
+  if (existing?.status === 'publishing' || existing?.status === 'published') return null
+  return { ...draft, clientMsgId: existing?.clientMsgId || clientMsgId, status: 'publishing', error: null }
+}
+
+export function isValidAgentMessageConfirmationResponse(data, attempt) {
+  const message = data?.message, author = resolveMessageAuthor(message), source = message?.source
+  return Boolean(attempt && buildAgentMessageConfirmation(attempt) && isValidServerMessageId(message?.id)
+    && String(data.messageId) === String(message.id) && String(data.chatId) === attempt.chatId
+    && String(message.chatId) === attempt.chatId && data.clientMsgId === attempt.clientMsgId
+    && message.clientMsgId === attempt.clientMsgId && author?.type === 'AGENT' && author.id === attempt.actorId
+    && message.senderId == null && String(message.invokingUserId) === attempt.owner && message.content === attempt.content
+    && message.messageType === 'text' && message.fileUrl == null && message.canEdit === false && message.canRecall === false
+    && source?.trigger === 'AGENT_CONFIRMED_REPLY' && source.agentSessionId === attempt.sessionId && source.runId === attempt.runId
+    && String(source.sourceMessageId) === String(attempt.sourceMessageId)
+    && String(message.replyToMessageId) === String(attempt.replyToMessageId))
 }
 
 export const TERMINAL_AGENT_RUN_STATES = Object.freeze(
@@ -230,6 +573,341 @@ export function parseSummaryResult(data) {
     participants,
     messageCount
   }
+}
+
+// Java LocalDateTime keeps sub-millisecond bytes; validate calendar/shape without inventing a device time zone.
+function summaryTimestamp(value, instant = false) {
+  if (typeof value !== 'string' || instant && !/:\d{2}(?:\.\d{1,9})?Z$/.test(value)) return false
+  const local = instant ? value.slice(0, -1) : value
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$/.exec(local)
+  if (!match) return false
+  const [year, month, day, hour, minute, second] = match.slice(1).map(part => Number(part ?? 0))
+  const days = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return year > 0 && month > 0 && month <= 12 && day > 0 && day <= days[month - 1] && hour < 24 && minute < 60 && second < 60
+}
+
+function summaryReference(value, exact = true) {
+  if (!summaryRecord(value) || exact && (Object.keys(value).length !== 4
+      || !['messageId', 'sequenceNumber', 'revision', 'createdAt'].every(key => Object.hasOwn(value, key)))) return null
+  const messageId = canonicalSummaryMessageId(value.messageId)
+  if (messageId == null || !positiveSummaryInteger(value.sequenceNumber) || !Number.isSafeInteger(value.revision)
+      || value.revision < 0 || !summaryTimestamp(value.createdAt)) return null
+  return Object.freeze({ messageId, sequenceNumber: value.sequenceNumber, revision: value.revision, createdAt: value.createdAt })
+}
+const summaryReferenceKey = value => JSON.stringify([value.messageId, value.sequenceNumber, value.revision, value.createdAt])
+const summaryReferenceOrder = (left, right) => left.sequenceNumber === right.sequenceNumber
+  ? left.messageId - right.messageId : left.sequenceNumber - right.sequenceNumber
+
+/** Java range metadata ONLY: no complete/read-receipt flag, author, message content or result is inferred. */
+export function parseAnchoredSummaryContext(value, expected) {
+  const keys = ['schemaVersion', 'actorUserId', 'sessionId', 'runId', 'chatId', 'scopeKey', 'bindingVersion',
+    'authorizationVersion', 'sessionGeneration', 'anchor', 'through', 'capturedAt']
+  if (summarySnapshotKey(expected) == null || !summaryRecord(value) || Object.keys(value).length !== keys.length
+      || !keys.every(key => Object.hasOwn(value, key)) || value.schemaVersion !== 1
+      || canonicalSummaryMessageId(value.actorUserId) !== canonicalSummaryMessageId(expected.owner)
+      || value.sessionId !== expected.sessionId || value.runId !== expected.runId
+      || canonicalSummaryMessageId(value.chatId) !== canonicalSummaryMessageId(expected.chatId)
+      || typeof value.scopeKey !== 'string' || !/^[0-9a-f]{64}$/.test(value.scopeKey)
+      || value.bindingVersion !== expected.bindingVersion || value.sessionGeneration !== expected.sessionGeneration
+      || !positiveSummaryInteger(value.authorizationVersion) || !summaryTimestamp(value.capturedAt, true)) return null
+  const anchor = summaryReference(value.anchor), through = summaryReference(value.through)
+  if (!anchor || !through || anchor.messageId !== canonicalSummaryMessageId(expected.anchorMessageId)
+      || summaryReferenceOrder(anchor, through) > 0
+      || anchor.messageId === through.messageId && summaryReferenceKey(anchor) !== summaryReferenceKey(through)) return null
+  return Object.freeze({ schemaVersion: 1, actorUserId: canonicalSummaryMessageId(value.actorUserId), sessionId: value.sessionId,
+    runId: value.runId, chatId: canonicalSummaryMessageId(value.chatId), scopeKey: value.scopeKey, bindingVersion: value.bindingVersion,
+    authorizationVersion: value.authorizationVersion, sessionGeneration: value.sessionGeneration, anchor, through, capturedAt: value.capturedAt })
+}
+
+/** Use with the real onEvent frame; previous metadata makes any second frame invalid, not a second delta. */
+export function parseAnchoredSummaryContextEvent(frame, expected, previous = null) {
+  const data = frame?.data
+  if (previous != null || frame?.name !== 'summary_context' || !summaryRecord(data) || Object.keys(data).length !== 2
+      || !Object.hasOwn(data, 'runId') || !Object.hasOwn(data, 'summaryContext') || data.runId !== expected?.runId) return null
+  return parseAnchoredSummaryContext(data.summaryContext, expected)
+}
+
+function summaryArtifact(artifact, run, context, callId, sourceIds, requireContext = false) {
+  const fields = ['id', 'runId', 'kind', 'language', 'name', 'content', 'sha256', 'sizeBytes', 'agentId', 'nodeId', 'callIds', 'sourceIds', 'summaryContext']
+  if (!summaryRecord(artifact) || Object.keys(artifact).some(key => !fields.includes(key))
+      || artifact.id !== `summary-${run.runId}` || artifact.runId !== run.runId
+      || artifact.kind !== 'file' || artifact.language !== 'markdown' || typeof artifact.name !== 'string' || !artifact.name.trim()
+      || typeof artifact.content !== 'string' || !artifact.content.trim() || artifact.content !== run.answer
+      || typeof artifact.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(artifact.sha256)
+      || !Array.isArray(artifact.callIds) || artifact.callIds.length !== 1 || artifact.callIds[0] !== callId
+      || !Array.isArray(artifact.sourceIds) || JSON.stringify(artifact.sourceIds) !== JSON.stringify(sourceIds)
+      || requireContext && artifact.summaryContext == null) return null
+  return Object.freeze({ id: artifact.id, runId: artifact.runId, kind: artifact.kind, language: artifact.language,
+    name: artifact.name, content: artifact.content, sha256: artifact.sha256,
+    callIds: Object.freeze([...artifact.callIds]), sourceIds: Object.freeze([...artifact.sourceIds]), summaryContext: context })
+}
+
+/** Convert ONLY a currently owned, complete run from the original GET. Metadata/SSE delta alone never becomes a result. */
+export function parseAnchoredSummaryRun(run, expected, metadata = null) {
+  if (summarySnapshotKey(expected) == null || !summaryRecord(run) || run.runId !== expected.runId || run.sessionId !== expected.sessionId
+      || run.operationType !== 'CHAT_SUMMARY' || run.status !== 'done' || run.finishReason !== 'stop' || run.error != null
+      || run.scopeState !== 'available' || run.diagnostics != null && (!Array.isArray(run.diagnostics) || run.diagnostics.length !== 0)
+      || typeof run.model !== 'string' || !run.model.trim()
+      || expected.providerId != null && canonicalSummaryMessageId(run.providerRef?.providerId) !== canonicalSummaryMessageId(expected.providerId)) return null
+  const scope = authorizedScope(run.scope, { actorUserId: expected.owner, sessionId: expected.sessionId, runId: expected.runId })
+  const context = parseAnchoredSummaryContext(run.summaryContext, expected)
+  if (!scope || !context || scope.chatIds.length !== 1 || canonicalSummaryMessageId(scope.chatIds[0]) !== context.chatId
+      || scope.scopeKey !== context.scopeKey || ['bindingVersion', 'authorizationVersion', 'sessionGeneration'].some(key => scope[key] !== context[key])
+      || agentMessageScopeKey({ bindingVersion: scope.bindingVersion, sessionGeneration: scope.sessionGeneration,
+        selection: run.scopeSelection }) !== expected.scopeKey) return null
+  if (metadata != null) {
+    const observed = parseAnchoredSummaryContext(metadata, expected)
+    if (!observed || JSON.stringify(observed) !== JSON.stringify(context)) return null
+  }
+  if (!Array.isArray(run.toolCalls) || run.toolCalls.length !== 1) return null
+  const call = run.toolCalls[0], receipt = call?.result
+  if (!summaryRecord(call) || call.toolName !== 'get_messages_from_anchor' || call.status !== 'SUCCESS' || call.error != null || call.reused === true
+      || typeof call.callId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(call.callId)
+      || canonicalSummaryMessageId(call.args?.chat_id) !== context.chatId
+      || canonicalSummaryMessageId(call.args?.anchor_message_id) !== context.anchor.messageId
+      || canonicalSummaryMessageId(call.args?.through_message_id) !== context.through.messageId
+      || !summaryRecord(receipt) || receipt.schemaVersion !== 1 || receipt.complete !== true
+      || canonicalSummaryMessageId(receipt.chatId) !== context.chatId || receipt.scopeKey !== context.scopeKey
+      || !Array.isArray(receipt.references) || receipt.references.length < 1 || receipt.references.length > 200
+      || receipt.messageCount !== receipt.references.length || typeof receipt.payloadHash !== 'string'
+      || !/^[0-9a-f]{64}$/.test(receipt.payloadHash)) return null
+  const readAnchor = summaryReference(receipt.anchor), readThrough = summaryReference(receipt.through)
+  const refs = receipt.references.map(ref => summaryReference(ref))
+  if (!readAnchor || !readThrough || refs.some(ref => !ref)
+      || summaryReferenceKey(readAnchor) !== summaryReferenceKey(context.anchor) || summaryReferenceKey(readThrough) !== summaryReferenceKey(context.through)
+      || new Set(refs.map(ref => ref.messageId)).size !== refs.length
+      || summaryReferenceKey(refs[0]) !== summaryReferenceKey(context.anchor) || summaryReferenceKey(refs.at(-1)) !== summaryReferenceKey(context.through)
+      || refs.some((ref, index) => index > 0 && summaryReferenceOrder(refs[index - 1], ref) >= 0)) return null
+  if (!Array.isArray(run.sources) || run.sources.length !== refs.length) return null
+  const sources = []
+  for (let index = 0; index < refs.length; index++) {
+    const source = run.sources[index], reference = summaryReference(source, false)
+    if (!reference || source.kind !== 'message' || source.id !== `M${refs[index].messageId}`
+        || canonicalSummaryMessageId(source.chatId) !== context.chatId || summaryReferenceKey(reference) !== summaryReferenceKey(refs[index])) return null
+    sources.push(Object.freeze({ id: source.id, kind: 'message', chatId: context.chatId, ...reference }))
+  }
+  const artifacts = Array.isArray(run.artifacts) ? run.artifacts.filter(item => item?.id === `summary-${run.runId}`) : []
+  if (artifacts.length !== 1) return null
+  if (artifacts[0].summaryContext != null) {
+    const artifactContext = parseAnchoredSummaryContext(artifacts[0].summaryContext, expected)
+    if (!artifactContext || JSON.stringify(artifactContext) !== JSON.stringify(context)) return null
+  }
+  const artifact = summaryArtifact(artifacts[0], run, context, call.callId, sources.map(source => source.id))
+  if (!artifact) return null
+  const parsed = parseSummaryResult({ summary: artifact.content, messageCount: refs.length })
+  return parsed.ok ? { ...parsed, artifact, sources: Object.freeze(sources), summaryContext: context,
+    range: Object.freeze({ anchor: context.anchor, through: context.through }) } : null
+}
+
+/** Java findArtifact adds summaryContext; it still needs the complete owned run, not a new/fictitious HTTP endpoint. */
+export function parseAnchoredSummaryArtifact(artifact, run, expected, metadata = null) {
+  const parsed = parseAnchoredSummaryRun(run, expected, metadata)
+  if (!parsed || !summaryRecord(artifact)) return null
+  const context = parseAnchoredSummaryContext(artifact.summaryContext, expected)
+  if (!context || JSON.stringify(context) !== JSON.stringify(parsed.summaryContext)) return null
+  const projected = summaryArtifact(artifact, run, context, parsed.artifact.callIds[0], parsed.artifact.sourceIds, true)
+  if (!projected || projected.sha256 !== parsed.artifact.sha256 || projected.name !== parsed.artifact.name) return null
+  return { ...parsed, artifact: projected }
+}
+
+const readSummaryReferenceKey = ref => JSON.stringify([ref.messageId, ref.sequenceNumber, ref.revision, ref.createdAt])
+const readSummaryReferenceOrder = (left, right) => {
+  const seq = BigInt(left.sequenceNumber) - BigInt(right.sequenceNumber)
+  return seq === 0n ? BigInt(left.messageId) - BigInt(right.messageId) : seq
+}
+function readSummaryReference(value) {
+  if (!exactSummaryRecord(value, ['messageId', 'sequenceNumber', 'revision', 'createdAt'])) return null
+  const messageId = readSummaryDecimal(value.messageId, true), sequenceNumber = readSummaryDecimal(value.sequenceNumber, true)
+  const revision = readSummaryDecimal(value.revision)
+  return messageId && sequenceNumber && revision != null && summaryTimestamp(value.createdAt)
+    ? Object.freeze({ messageId, sequenceNumber, revision, createdAt: value.createdAt }) : null
+}
+function readSummaryLocalReference(row, chatId) {
+  if (!summaryRecord(row) || readSummaryDecimal(row.chatId, true) !== chatId || row.isRecalled || row.failed || row.error != null
+      || ['pending', 'sending', 'streaming', 'failed', 'error', 'cancelled'].includes(row.status)) return null
+  const ref = readSummaryReference({ messageId: row.id, sequenceNumber: row.sequenceNumber, revision: row.revision, createdAt: row.createdAt ?? row.timestamp })
+  if (!ref) return null
+  try { return Object.freeze({ ...ref, key: JSON.stringify([ref, row.content ?? null, row.type ?? row.messageType ?? null, resolveMessageAuthor(row)]) }) } catch { return null }
+}
+export function captureReadSummaryReferences(messages, chatId) {
+  const chat = readSummaryDecimal(chatId, true)
+  if (!chat || !Array.isArray(messages)) return null
+  const refs = {}, seen = new Set()
+  for (const row of messages) {
+    const id = readSummaryDecimal(row?.id, true)
+    if (!id) continue
+    if (seen.has(id)) return null
+    seen.add(id)
+    const ref = readSummaryLocalReference(row, chat)
+    if (ref) refs[id] = ref
+  }
+  return Object.freeze(refs)
+}
+export function isCurrentReadSummaryReferences(messages, chatId, captured, metadata = null) {
+  const chat = readSummaryDecimal(chatId, true), current = captureReadSummaryReferences(messages, chat)
+  if (!current || !summaryRecord(captured)) return false
+  if (metadata != null && (!summaryRecord(metadata) || metadata.origin !== READ_SUMMARY_SOURCE || !Array.isArray(metadata.references)
+      || !readSummaryReference(metadata.anchor) || !readSummaryReference(metadata.through) || metadata.references.some(ref => !readSummaryReference(ref)))) return false
+  const refs = metadata?.references.map(readSummaryReference) ?? [], ids = new Set(refs.map(ref => ref.messageId))
+  const inRange = ref => metadata && readSummaryReferenceOrder(metadata.anchor, ref) <= 0n && readSummaryReferenceOrder(ref, metadata.through) <= 0n
+  for (const [id, ref] of Object.entries({ ...current, ...captured })) if (!metadata || inRange(ref)) ids.add(id)
+  return [...ids].every(id => {
+    const baseline = captured[id], local = current[id], server = refs.find(ref => ref.messageId === id)
+    const rows = messages.filter(row => readSummaryDecimal(row?.id, true) === id)
+    if (!baseline && rows.length === 0) return true // An unloaded server reference is NOT a fabricated local message.
+    return rows.length === 1 && local != null && (!baseline || local.key === baseline.key)
+      && (!metadata || server != null && readSummaryReferenceKey(local) === readSummaryReferenceKey(server))
+  })
+}
+function readSummaryCursor(value, expected, scope) {
+  if (!exactSummaryRecord(value, ['reader', 'readWatermark', 'readThrough', 'revision', 'grantId'])
+      || !exactSummaryRecord(value.reader, ['type', 'id']) || value.reader.type !== 'USER'
+      || typeof value.reader.id !== 'string' || readSummaryDecimal(value.reader.id, true) !== expected.owner
+      || !canonicalReadUuid(value.grantId) || value.grantId !== scope.grantId) return null
+  const readWatermark = readSummaryDecimal(value.readWatermark), revision = readSummaryDecimal(value.revision)
+  if (readWatermark == null || revision == null || (readWatermark === '0') !== (value.readThrough === null)) return null
+  let readThrough = null
+  if (value.readThrough !== null) {
+    if (!exactSummaryRecord(value.readThrough, ['messageId', 'sequenceNumber'])) return null
+    const messageId = readSummaryDecimal(value.readThrough.messageId, true), sequenceNumber = readSummaryDecimal(value.readThrough.sequenceNumber, true)
+    if (!messageId || sequenceNumber !== readWatermark) return null
+    readThrough = Object.freeze({ messageId, sequenceNumber })
+  }
+  return Object.freeze({ reader: Object.freeze({ type: 'USER', id: expected.owner }), readWatermark, readThrough, revision, grantId: value.grantId })
+}
+
+/** Strict Java v1 READ branch. This capture is not current unread count, delta coverage or any write/read grant. */
+export function parseReadSummaryContext(value, expected, scopeReceipt) {
+  const keys = ['schemaVersion', 'actorUserId', 'sessionId', 'runId', 'chatId', 'scopeKey', 'bindingVersion',
+    'authorizationVersion', 'sessionGeneration', 'anchor', 'through', 'capturedAt', 'origin', 'readCursor', 'references']
+  const confirmed = parseReadSummaryScopeAuthorization(scopeReceipt, expected), scope = confirmed?.scope
+  if (!scope || !summaryRunId(expected.runId) || !exactSummaryRecord(value, keys) || value.schemaVersion !== 1
+      || value.origin !== READ_SUMMARY_SOURCE || readSummaryDecimal(value.actorUserId, true) !== expected.owner
+      || value.sessionId !== expected.sessionId || value.runId !== expected.runId || readSummaryDecimal(value.chatId, true) !== expected.chatId
+      || value.scopeKey !== scope.scopeKey || ['bindingVersion', 'authorizationVersion', 'sessionGeneration'].some(key => value[key] !== scope[key])
+      || !summaryTimestamp(value.capturedAt, true) || !Array.isArray(value.references) || value.references.length < 1 || value.references.length > 200) return null
+  const cursor = readSummaryCursor(value.readCursor, expected, scope), anchor = readSummaryReference(value.anchor), through = readSummaryReference(value.through)
+  const references = value.references.map(readSummaryReference)
+  if (!cursor || !anchor || !through || BigInt(anchor.sequenceNumber) <= BigInt(cursor.readWatermark) || references.some(ref => !ref)
+      || new Set(references.map(ref => ref.messageId)).size !== references.length
+      || readSummaryReferenceKey(references[0]) !== readSummaryReferenceKey(anchor)
+      || readSummaryReferenceKey(references.at(-1)) !== readSummaryReferenceKey(through)
+      || cursor.readThrough != null && references.some(ref => ref.messageId === cursor.readThrough.messageId)
+      || references.some((ref, index) => index > 0 && readSummaryReferenceOrder(references[index - 1], ref) >= 0n)) return null
+  return Object.freeze({ schemaVersion: 1, actorUserId: expected.owner, sessionId: expected.sessionId, runId: expected.runId, chatId: expected.chatId,
+    scopeKey: value.scopeKey, bindingVersion: value.bindingVersion, authorizationVersion: value.authorizationVersion, sessionGeneration: value.sessionGeneration,
+    anchor, through, capturedAt: value.capturedAt, origin: READ_SUMMARY_SOURCE, readCursor: cursor, references: Object.freeze(references) })
+}
+export function parseReadSummaryContextEvent(frame, expected, scopeReceipt, previous = null) {
+  if (previous != null || frame?.name !== 'summary_context' || !exactSummaryRecord(frame.data, ['runId', 'summaryContext'])
+      || frame.data.runId !== expected?.runId) return null
+  return parseReadSummaryContext(frame.data.summaryContext, expected, scopeReceipt)
+}
+
+/** Eligibility/currentness uses the original owned GET projection only; never count refs or derive a watermark. */
+export function currentReadSummaryState(result, expected, cursor = null) {
+  if (readSummarySnapshotKey(expected) == null || result?.status !== 'CURRENT' || result.mode !== 'REFRESH'
+      || result.receipt?.status !== 'COMPLETE' || String(result.receipt.owner) !== expected.owner
+      || result.receipt.sessionRevision !== expected.accountRevision || readSummaryDecimal(result.receipt.coveredRevision) == null
+      || !positiveSummaryInteger(result.receipt.pages)) return null
+  let state
+  try { state = normalizeMessageReadState(result.state, { chatId: expected.chatId, userId: expected.owner }) } catch { return null }
+  if (state.proof !== 'PROVEN' || state.unreadCount == null || state.unreadCount === '0' || state.revision == null
+      || BigInt(state.revision) < BigInt(result.receipt.coveredRevision)) return null
+  if (cursor != null) {
+    const captured = readSummaryCursor(cursor, expected, { grantId: cursor?.grantId })
+    if (!captured || state.readWatermark !== captured.readWatermark || JSON.stringify(state.readThrough) !== JSON.stringify(captured.readThrough)
+        || BigInt(state.revision) < BigInt(captured.revision)) return null
+  }
+  return state
+}
+export function isCurrentReadSummaryState(previous, next, expected, cursor = null) {
+  const before = currentReadSummaryState(previous, expected, cursor), after = currentReadSummaryState(next, expected, cursor)
+  return Boolean(before && after && before.readWatermark === after.readWatermark
+    && JSON.stringify(before.readThrough) === JSON.stringify(after.readThrough) && BigInt(after.revision) >= BigInt(before.revision))
+}
+
+/** Current owned /runs only. SSE sealing is separately required by the actual UI; metadata cannot pass this gate. */
+export function parseReadSummaryRun(run, expected, scopeReceipt, metadata = null) {
+  const confirmed = parseReadSummaryScopeAuthorization(scopeReceipt, expected)
+  if (!confirmed || !summaryRecord(run) || run.runId !== expected.runId || run.sessionId !== expected.sessionId
+      || run.operationType !== 'CHAT_SUMMARY' || run.summarySource !== READ_SUMMARY_SOURCE || run.status !== 'done' || run.finishReason !== 'stop'
+      || run.error != null || run.scopeState !== 'available' || run.expectedBindingVersion !== expected.bindingVersion
+      || run.diagnostics != null && (!Array.isArray(run.diagnostics) || run.diagnostics.length !== 0)
+      || typeof run.model !== 'string' || !run.model.trim() || expected.providerModel != null && run.model !== expected.providerModel
+      || expected.providerId != null && readSummaryDecimal(run.providerRef?.providerId, true) !== expected.providerId
+      || run.scopeSelection != null || run.retryOfRunId != null
+      || run.options && (run.options.collaborationEnabled !== false || run.options.webSearchEnabled !== false)
+      || run.attachmentRefs != null && (!Array.isArray(run.attachmentRefs) || run.attachmentRefs.length !== 0)) return null
+  const scope = readSummaryScope(run.scope, expected), context = parseReadSummaryContext(run.summaryContext, expected, scopeReceipt)
+  if (!scope || !context || JSON.stringify(scope) !== JSON.stringify(confirmed.scope)
+      || ['bindingVersion', 'authorizationVersion', 'sessionGeneration', 'scopeKey'].some(key => run[key] != null && run[key] !== scope[key])) return null
+  if (metadata != null) {
+    const captured = parseReadSummaryContext(metadata, expected, scopeReceipt)
+    if (!captured || JSON.stringify(captured) !== JSON.stringify(context)) return null
+  }
+  if (!Array.isArray(run.toolCalls) || run.toolCalls.length !== 1) return null
+  const call = run.toolCalls[0], receipt = call?.result
+  if (!summaryRecord(call) || call.toolName !== 'get_messages_from_anchor' || call.status !== 'SUCCESS' || call.error != null || call.reused === true
+      || call.runId != null && call.runId !== expected.runId || typeof call.callId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(call.callId)
+      || !exactSummaryRecord(call.args, ['chat_id', 'anchor_message_id', 'through_message_id'])
+      || readSummaryDecimal(call.args.chat_id, true) !== expected.chatId || readSummaryDecimal(call.args.anchor_message_id, true) !== context.anchor.messageId
+      || readSummaryDecimal(call.args.through_message_id, true) !== context.through.messageId
+      || !exactSummaryRecord(receipt, ['schemaVersion', 'chatId', 'scopeKey', 'anchor', 'through', 'references', 'messageCount', 'complete', 'payloadHash'])
+      || receipt.schemaVersion !== 1 || receipt.complete !== true || readSummaryDecimal(receipt.chatId, true) !== expected.chatId
+      || receipt.scopeKey !== context.scopeKey || !Array.isArray(receipt.references) || receipt.messageCount !== context.references.length
+      || typeof receipt.payloadHash !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.payloadHash)) return null
+  const anchor = readSummaryReference(receipt.anchor), through = readSummaryReference(receipt.through), refs = receipt.references.map(readSummaryReference)
+  if (!anchor || !through || refs.some(ref => !ref) || JSON.stringify(refs) !== JSON.stringify(context.references)
+      || readSummaryReferenceKey(anchor) !== readSummaryReferenceKey(context.anchor) || readSummaryReferenceKey(through) !== readSummaryReferenceKey(context.through)
+      || !Array.isArray(run.sources) || run.sources.length !== refs.length) return null
+  const sources = []
+  for (let index = 0; index < refs.length; index++) {
+    const source = run.sources[index]
+    if (!exactSummaryRecord(source, ['id', 'kind', 'chatId', 'messageId', 'sequenceNumber', 'revision', 'createdAt'])
+        || source.kind !== 'message' || source.id !== `M${refs[index].messageId}` || readSummaryDecimal(source.chatId, true) !== expected.chatId) return null
+    const reference = readSummaryReference(Object.fromEntries(['messageId', 'sequenceNumber', 'revision', 'createdAt'].map(key => [key, source[key]])))
+    if (!reference || readSummaryReferenceKey(reference) !== readSummaryReferenceKey(refs[index])) return null
+    sources.push(Object.freeze({ id: source.id, kind: 'message', chatId: expected.chatId, ...reference }))
+  }
+  if (!Array.isArray(run.artifacts) || run.artifacts.length !== 1) return null
+  const raw = run.artifacts[0]
+  if (!positiveSummaryInteger(raw?.sizeBytes)) return null
+  if (raw.summaryContext != null) {
+    const artifactContext = parseReadSummaryContext(raw.summaryContext, expected, scopeReceipt)
+    if (!artifactContext || JSON.stringify(artifactContext) !== JSON.stringify(context)) return null
+  }
+  const artifact = summaryArtifact(raw, run, context, call.callId, sources.map(source => source.id))
+  if (!artifact) return null
+  const parsed = parseSummaryResult({ summary: artifact.content, messageCount: refs.length })
+  return parsed.ok ? { ...parsed, artifact: Object.freeze({ ...artifact, sizeBytes: raw.sizeBytes }), sources: Object.freeze(sources), summaryContext: context,
+    range: Object.freeze({ anchor: context.anchor, through: context.through }) } : null
+}
+export function parseReadSummaryArtifact(artifact, run, expected, scopeReceipt, metadata = null) {
+  const parsed = parseReadSummaryRun(run, expected, scopeReceipt, metadata)
+  const context = parseReadSummaryContext(artifact?.summaryContext, expected, scopeReceipt)
+  if (!parsed || !context || JSON.stringify(context) !== JSON.stringify(parsed.summaryContext) || artifact.sizeBytes !== parsed.artifact.sizeBytes) return null
+  const projected = summaryArtifact(artifact, run, context, parsed.artifact.callIds[0], parsed.artifact.sourceIds, true)
+  if (!projected || projected.sha256 !== parsed.artifact.sha256 || projected.name !== parsed.artifact.name) return null
+  return { ...parsed, artifact: Object.freeze({ ...projected, sizeBytes: artifact.sizeBytes }) }
+}
+async function readSummaryDigest(text) {
+  if (!globalThis.crypto?.subtle) return null
+  const bytes = new TextEncoder().encode(text), digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+/** Reproduce the original Java v1 key bytes, not a new Scope/grant algorithm. HTTP still proves current authority. */
+export async function verifyReadSummaryScopeAuthorization(data, expected) {
+  const parsed = parseReadSummaryScopeAuthorization(data, expected)
+  if (!parsed) return null
+  const scope = parsed.scope, epoch = value => value === null ? '*' : String(Date.parse(value))
+  const material = `v1|${scope.actorUserId}|${scope.sessionId}|${scope.sessionGeneration}|${scope.chatIds.join(',')}|${scope.contactUserIds.join(',')}|${epoch(scope.timeRange.fromInclusive)}|${epoch(scope.timeRange.toExclusive)}`
+  return await readSummaryDigest(material) === scope.scopeKey ? parsed : null
+}
+export async function verifyReadSummaryArtifactHash(artifact) {
+  return Boolean(artifact && typeof artifact.content === 'string' && artifact.content.trim() && positiveSummaryInteger(artifact.sizeBytes)
+    && typeof artifact.sha256 === 'string' && /^[0-9a-f]{64}$/.test(artifact.sha256)
+    && new TextEncoder().encode(artifact.content).length === artifact.sizeBytes && await readSummaryDigest(artifact.content) === artifact.sha256)
 }
 
 export function parseTodoExtractResult(data) {

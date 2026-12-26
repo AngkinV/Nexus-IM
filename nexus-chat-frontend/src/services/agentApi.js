@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { API_BASE_URL } from './runtimeConfig'
 import i18n from '@/locales/i18n'
+import { HTTP_MESSAGE_PROTOCOL, HTTP_MESSAGE_PROTOCOL_HEADER } from './api'
 
 const apiClient = axios.create({
     baseURL: API_BASE_URL,
@@ -57,9 +58,32 @@ function mcpAuth() {
     return { headers: { Authorization: `Bearer ${token}` } }
 }
 
+function messageDraftConfig(config) {
+    // Capture the caller's account before Axios's async interceptor; never retarget a draft/confirmation.
+    const token = config?.token
+    if (!token) throw Object.assign(new Error('Agent message sign-in required'), { code: 'AUTH' })
+    return {
+        signal: config.signal,
+        headers: { Authorization: `Bearer ${token}`, [HTTP_MESSAGE_PROTOCOL_HEADER]: HTTP_MESSAGE_PROTOCOL }
+    }
+}
+
 export const agentAPI = {
     scopeResources: () => apiClient.get('/agent/scope/resources'),
-    getScope: sid => apiClient.get(`${sessionPath(sid)}/scope`),
+    getMessageAuthor: (sid, config) => apiClient.get(`${sessionPath(sid)}/message-author`, messageDraftConfig(config)),
+    bindMessageAuthor: (sid, { agentId, providerId, expectedBindingVersion }, config) =>
+        apiClient.put(`${sessionPath(sid)}/message-author`, { agentId, providerId, expectedBindingVersion }, messageDraftConfig(config)),
+    messageAuthorProviders: config => apiClient.get('/agent/providers', { ...messageDraftConfig(config), params: { purpose: 'chat' } }),
+    resolveMessageDraft: (sid, runId, config) => apiClient.post(
+        `${sessionPath(sid)}/runs/${encodeURIComponent(runId)}/message-draft`, {}, messageDraftConfig(config)),
+    confirmMessageDraft: (sid, runId, { authorizationId, clientMsgId }, config) => apiClient.post(
+        `${sessionPath(sid)}/runs/${encodeURIComponent(runId)}/message-confirmation`,
+        { authorizationId, clientMsgId }, messageDraftConfig(config)),
+    getScope: (sid, config) => apiClient.get(`${sessionPath(sid)}/scope`, config ? messageDraftConfig(config) : undefined),
+    /** One explicit human consent POST; GET binding is not a live grant. Never start a model here. */
+    confirmSummaryScope: (sid, { chatId, expectedBindingVersion, runId, consent }, config) => apiClient.post(
+        `${sessionPath(sid)}/summary-scope`,
+        { chatId, expectedBindingVersion, ...(runId == null ? {} : { runId }), consent }, messageDraftConfig(config)),
     putScope: (sid, expectedBindingVersion, selection) => apiClient.put(`${sessionPath(sid)}/scope`, { expectedBindingVersion, selection }),
     // User-level MCP management: Java BFF only; no session or external connection.
     listMcpServers: () => apiClient.get('/agent/mcp/servers', mcpAuth()),
@@ -84,7 +108,7 @@ export const agentAPI = {
     listChildSessions: sid => apiClient.get(`${sessionPath(sid)}/children`, accountAuth()),
 
     /** Read and validate an owned explicit session target (existing Java GET). */
-    getSession: sid => apiClient.get(sessionPath(sid), accountAuth()),
+    getSession: (sid, config) => apiClient.get(sessionPath(sid), config ? messageDraftConfig(config) : accountAuth()),
 
     /** Rename a session. */
     renameSession: (sessionId, title) =>
@@ -100,7 +124,23 @@ export const agentAPI = {
     pendingRuns: sid => apiClient.get(`${sessionPath(sid)}/runs/pending`),
     cancelRun: (sid, runId, token) => apiClient.post(`${sessionPath(sid)}/runs/${encodeURIComponent(runId)}/cancel`, {},
         token ? { headers: { Authorization: `Bearer ${token}` } } : undefined),
-    listRuns: sid => apiClient.get(`${sessionPath(sid)}/runs`),
+    listRuns: (sid, config) => apiClient.get(`${sessionPath(sid)}/runs`, config ? messageDraftConfig(config) : undefined),
+    /** There is no standalone artifact GET. Re-read the owned run projection on the existing Java /runs GET. */
+    getRunArtifact: async (sid, runId, artifactId, config) => {
+        const data = agentData(await apiClient.get(`${sessionPath(sid)}/runs`, messageDraftConfig(config)))
+        const runs = data?.runs
+        const matches = Array.isArray(runs) ? runs.filter(run => run?.runId === runId) : []
+        const run = matches[0]
+        if (matches.length === 1 && run.sessionId === sid && run.scopeState === 'unavailable') {
+            throw Object.assign(new Error('Owned run Scope revoked'), { code: 'SUMMARY_CONTEXT' })
+        }
+        const artifacts = Array.isArray(run?.artifacts) ? run.artifacts.filter(artifact => artifact?.id === artifactId && artifact.runId === runId) : []
+        if (matches.length !== 1 || run.sessionId !== sid || artifacts.length !== 1 || run.summaryContext == null) {
+            throw Object.assign(new Error('Owned run artifact unavailable'), { code: 'SUMMARY_INVALID' })
+        }
+        // These are unmodified fields from ONE current owned GET, not a cached artifact or a fabricated read receipt.
+        return { run, artifact: artifacts[0], summaryContext: run.summaryContext }
+    },
     listAttachments: sid => apiClient.get(`${sessionPath(sid)}/attachments`),
     listTasks: sid => apiClient.get(`${sessionPath(sid)}/tasks`),
     uploadAttachment: (sid, file, options = null) => {
@@ -137,11 +177,11 @@ export const agentAPI = {
     summarize: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/summarize`, payload, config),
     todoExtract: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/todo-extract`, payload, config),
     replySuggest: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/reply-suggest`, payload, config),
-    replyPublish: (chatId, payload) => apiClient.post(`/agent/chats/${chatId}/reply-publish`, payload),
+    replyPublish: (chatId, payload, config) => apiClient.post(`/agent/chats/${encodeURIComponent(chatId)}/reply-publish`, payload, config),
 
     // ---- Provider management (Step-1 multi-provider feature) ----
-    listProviders: (purpose) => apiClient.get('/agent/providers', {
-        ...accountAuth(), params: purpose ? { purpose } : undefined
+    listProviders: (purpose, config) => apiClient.get('/agent/providers', {
+        ...(config ? messageDraftConfig(config) : accountAuth()), params: purpose ? { purpose } : undefined
     }),
     listProviderModels: (id) => apiClient.get(`/agent/providers/${encodeURIComponent(id)}/models`, accountAuth()),
     upsertProvider: (payload) => apiClient.post('/agent/providers', payload, accountAuth()),
@@ -179,8 +219,14 @@ export const agentAPI = {
  *   onDone(payload)         // payload: { finishReason }
  *   onError(payload)        // payload: { code, message }
  */
-export function streamAgentChat(sessionId, payload, handlers = {}) {
-    return streamAgent(`${API_BASE_URL}/agent/sessions/${encodeURIComponent(sessionId)}/chat/stream`, payload, handlers)
+export function streamAgentChat(sessionId, payload, handlers = {}, config = null) {
+    const headers = config ? messageDraftConfig(config).headers : null
+    return streamAgent(`${API_BASE_URL}/agent/sessions/${encodeURIComponent(sessionId)}/chat/stream`, payload, handlers, headers, config?.signal)
+}
+
+export function streamAgentMessageDraft(sessionId, payload, handlers = {}, config) {
+    const { headers } = messageDraftConfig(config)
+    return streamAgent(`${API_BASE_URL}/agent/sessions/${encodeURIComponent(sessionId)}/message-drafts/stream`, payload, handlers, headers, config.signal)
 }
 
 export function streamAgentResume(sessionId, runId, payload, handlers = {}) {
@@ -188,7 +234,7 @@ export function streamAgentResume(sessionId, runId, payload, handlers = {}) {
 }
 
 const eventHandlers = new Map(Object.entries({
-    meta: 'onMeta', stage: 'onStage', reasoning: 'onReasoning', tool_call: 'onToolCall', tool_result: 'onToolResult',
+    meta: 'onMeta', summary_context: 'onSummaryContext', stage: 'onStage', reasoning: 'onReasoning', tool_call: 'onToolCall', tool_result: 'onToolResult',
     agent_output: 'onAgentOutput', sources: 'onSources', artifact: 'onArtifact', delta: 'onDelta', usage: 'onUsage',
     done: 'onDone', error: 'onError'
 }))
@@ -214,12 +260,18 @@ function parseFrame(frame) {
     return { name, data, id }
 }
 
-function streamAgent(url, payload, handlers) {
+function streamAgent(url, payload, handlers, capturedHeaders = null, capturedSignal = null) {
     const controller = new AbortController()
+    const cancelCaptured = () => controller.abort(capturedSignal?.reason)
+    if (capturedSignal?.aborted) cancelCaptured()
+    else capturedSignal?.addEventListener('abort', cancelCaptured, { once: true })
     const { signal } = controller
     const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
-    const token = localStorage.getItem('token')
-    if (token) headers.Authorization = `Bearer ${token}`
+    if (capturedHeaders) Object.assign(headers, capturedHeaders)
+    else {
+        const token = localStorage.getItem('token')
+        if (token) headers.Authorization = `Bearer ${token}`
+    }
     let reader, closing
     const closeReader = () => { if (reader) closing ??= reader.cancel().catch(() => {}) }
     signal.addEventListener('abort', closeReader, { once: true })
@@ -227,6 +279,7 @@ function streamAgent(url, payload, handlers) {
     const done = (async () => {
         let response, completed = false, errorEvent = false, runId = null, attemptId = null
         try {
+            if (signal.aborted) return // An already-cancelled human gesture must not dispatch even a POST.
             response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal, credentials: 'include' })
             if (signal.aborted) return
             if (!response.ok) {
@@ -285,6 +338,7 @@ function streamAgent(url, payload, handlers) {
             }
         } finally {
             signal.removeEventListener('abort', closeReader)
+            capturedSignal?.removeEventListener('abort', cancelCaptured)
             if (reader) { closeReader(); await closing; reader.releaseLock() }
             else if (response?.body && !response.bodyUsed) await response.body.cancel().catch(() => {})
             handlers.onClose?.({ completed, cancelled: signal.aborted })

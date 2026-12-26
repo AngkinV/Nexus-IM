@@ -81,3 +81,53 @@ test('cancels the pending POST without emitting a spurious transport error or do
   assert.equal(stream.closes.length, 1)
   assert.equal(stream.closes[0].cancelled, true)
 })
+
+// D READ SOURCE_ONLY / NOT RUN: real streamAgentChat module with fake HTTP bytes, no model/server/browser.
+test('READ keeps the fixed consent run/body and captured Authorization, forwards one metadata frame without granting completion', async () => {
+  const controller = new AbortController(), events = [], closes = [], runId = 'run_read_transport_001'
+  const payload = { operationType: 'CHAT_SUMMARY', summarySource: 'READ_WATERMARK', chatContext: { chatId: 7 },
+    runId, expectedBindingVersion: 1, providerId: 42, options: { visibility: 'PRIVATE_ONLY', collaborationEnabled: false, webSearchEnabled: false } }
+  globalThis.fetch = async (url, options) => {
+    assert.match(url, /\/agent\/sessions\/session%2F1\/chat\/stream$/)
+    assert.equal(options.headers.Authorization, 'Bearer captured-read-token')
+    assert.deepEqual(JSON.parse(options.body), payload); assert.equal(options.signal.aborted, false)
+    const frame = `event: summary_context\ndata: ${JSON.stringify({ runId, summaryContext: { origin: 'READ_WATERMARK' } })}\n\n`
+    return new Response(frame + `event: done\ndata: ${JSON.stringify({ runId, finishReason: 'stop' })}\n\n`, sse)
+  }
+  const stream = streamAgentChat('session/1', payload, { onEvent: frame => events.push(frame), onClose: close => closes.push(close) },
+    { token: 'captured-read-token', signal: controller.signal })
+  globalThis.localStorage = { getItem: () => 'different-account-token' }
+  try {
+    await stream.done
+    assert.deepEqual(events.map(frame => frame.name), ['summary_context', 'done'])
+    assert.deepEqual(events[0].data, { runId, summaryContext: { origin: 'READ_WATERMARK' } })
+    assert.deepEqual(closes, [{ completed: true, cancelled: false }])
+    // Transport completion is NOT pure READ validation/ready. Full DTO/Scope/run/receipt/hash are required by the real SFC tests.
+  } finally { globalThis.localStorage = { getItem: key => key === 'token' ? 'test-token' : null } }
+})
+
+test('READ captured signal cancelled before dispatch makes zero POST and cannot create a metadata/done receipt', async () => {
+  let posts = 0
+  globalThis.fetch = async () => { posts++; throw new Error('An already-cancelled gesture must never POST') }
+  const controller = new AbortController(), events = [], closes = []
+  controller.abort()
+  const stream = streamAgentChat('owned_read_sid', { operationType: 'CHAT_SUMMARY', summarySource: 'READ_WATERMARK' },
+    { onEvent: frame => events.push(frame), onClose: close => closes.push(close) }, { token: 'captured-read-token', signal: controller.signal })
+  await stream.done
+  assert.equal(posts, 0); assert.deepEqual(events, []); assert.deepEqual(closes, [{ completed: false, cancelled: true }])
+})
+
+test('READ parent signal cancels the actual pending POST without a retry, error receipt or late model dispatch', async () => {
+  let signal, posts = 0
+  globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
+    posts++; signal = options.signal
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+  const controller = new AbortController(), events = [], errors = [], closes = []
+  const stream = streamAgentChat('owned_read_sid', { operationType: 'CHAT_SUMMARY', summarySource: 'READ_WATERMARK' },
+    { onEvent: frame => events.push(frame), onError: error => errors.push(error), onClose: close => closes.push(close) },
+    { token: 'captured-read-token', signal: controller.signal })
+  controller.abort(); await stream.done
+  assert.equal(posts, 1); assert.equal(signal.aborted, true); assert.deepEqual(events, []); assert.deepEqual(errors, [])
+  assert.deepEqual(closes, [{ completed: false, cancelled: true }])
+})

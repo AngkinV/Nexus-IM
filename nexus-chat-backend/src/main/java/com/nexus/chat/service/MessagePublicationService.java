@@ -2,6 +2,10 @@ package com.nexus.chat.service;
 
 import com.nexus.chat.dto.MessageDTO;
 import com.nexus.chat.dto.WebSocketMessage;
+import com.nexus.chat.model.ActorRef;
+import com.nexus.chat.model.MessageProtocol;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.nexus.chat.repository.ChatMemberRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,11 +23,21 @@ public class MessagePublicationService {
     private final RedisCacheService cache;
     private final PresenceService presence;
     private final ChatMemberRepository members;
+    private final ObjectMapper protocolMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     @org.springframework.beans.factory.annotation.Autowired
     private com.nexus.chat.repository.MessageReadStatusRepository reads;
 
     public void sent(MessageDTO dto, boolean duplicate) {
+        ActorRef author = publicationAuthor(dto);
+        Long acknowledgementUser = author == null ? null
+                : author.type() == ActorRef.Type.USER ? author.userId() : positiveUserId(dto.getInvokingUserId());
+        Long serverMessageId = dto.getId();
+        Map<String, Object> acknowledgement = acknowledgementUser == null || serverMessageId == null
+                || dto.getChatId() == null || dto.getSequenceNumber() == null ? null : Map.of(
+                "clientMsgId", dto.getClientMsgId() == null ? "" : dto.getClientMsgId(),
+                "serverMsgId", serverMessageId, "chatId", dto.getChatId(),
+                "sequenceNumber", dto.getSequenceNumber(), "author", author);
         List<Long> recipients = duplicate ? List.of() : members.findByChatId(dto.getChatId()).stream()
                 .map(m -> m.getUserId()).distinct().toList();
         // Snapshot viewer facts before commit; never mutate the HTTP sender DTO.
@@ -34,7 +48,19 @@ public class MessagePublicationService {
         for (Long viewer : recipients) {
             MessageDTO copy = new MessageDTO();
             org.springframework.beans.BeanUtils.copyProperties(dto, copy);
-            boolean self = viewer.equals(dto.getSenderId());
+            copy.setAuthor(author);
+            if (dto.getReplyToMessage() != null) {
+                MessageDTO reply = dto.getReplyToMessage();
+                MessageDTO replyCopy = new MessageDTO();
+                org.springframework.beans.BeanUtils.copyProperties(reply, replyCopy);
+                ActorRef replyAuthor = publicationAuthor(reply);
+                replyCopy.setAuthor(replyAuthor);
+                boolean replySelf = replyAuthor != null && replyAuthor.isUser(viewer);
+                replyCopy.setCanEdit(replySelf && Boolean.TRUE.equals(reply.getCanEdit()));
+                replyCopy.setCanRecall(replySelf && Boolean.TRUE.equals(reply.getCanRecall()));
+                copy.setReplyToMessage(replyCopy);
+            }
+            boolean self = author != null && author.isUser(viewer);
             copy.setIsRead(self || readBy.contains(viewer));
             copy.setCanEdit(self && Boolean.TRUE.equals(dto.getCanEdit()));
             copy.setCanRecall(self && Boolean.TRUE.equals(dto.getCanRecall()));
@@ -44,18 +70,27 @@ public class MessagePublicationService {
             snapshots.put(viewer, copy);
         }
         afterCommit(() -> {
-            send(dto.getSenderId(), new WebSocketMessage(WebSocketMessage.MessageType.MESSAGE_ACK,
-                    Map.of("clientMsgId", dto.getClientMsgId() == null ? "" : dto.getClientMsgId(),
-                            "serverMsgId", dto.getId(), "chatId", dto.getChatId(), "sequenceNumber", dto.getSequenceNumber())));
+            if (acknowledgement != null) send(acknowledgementUser,
+                    new WebSocketMessage(WebSocketMessage.MessageType.MESSAGE_ACK, acknowledgement));
             if (duplicate) return;
             for (Long user : recipients) {
                 WebSocketMessage event = new WebSocketMessage(WebSocketMessage.MessageType.CHAT_MESSAGE, snapshots.get(user));
                 try {
-                    if (presence.isUserOnline(user)) send(user, event);
+                    if (protocol(event) == MessageProtocol.TYPED_AUTHOR_V1 || presence.isUserOnline(user)) send(user, event);
                     else cache.queueOfflineMessage(user, event);
-                } catch (RuntimeException e) { log.warn("Message publication failed for persisted message {}", dto.getId()); }
+                } catch (RuntimeException e) { log.warn("Message publication failed for persisted message {}", serverMessageId); }
             }
         });
+    }
+
+    private Long positiveUserId(Long userId) {
+        return userId != null && userId > 0 ? userId : null;
+    }
+
+    private ActorRef publicationAuthor(MessageDTO dto) {
+        if (dto.getAuthor() != null) return dto.getAuthor();
+        Long sender = dto.getSenderId();
+        return sender != null && sender > 0 ? ActorRef.user(sender) : null;
     }
 
     public void event(Long chat, WebSocketMessage.MessageType type, Object data) {
@@ -64,8 +99,14 @@ public class MessagePublicationService {
     }
 
     private void send(Long user, Object event) {
-        try { relay.sendToUser(user, "/topic/user." + user + ".messages", event); }
-        catch (RuntimeException e) { log.warn("Committed message notification unavailable for user {}", user); }
+        try {
+            String destination = protocol(event) == MessageProtocol.TYPED_AUTHOR_V1
+                    ? MessageProtocol.typedDestination(user) : MessageProtocol.legacyDestination(user);
+            relay.sendToUser(user, destination, event);
+        } catch (RuntimeException e) { log.warn("Committed message notification unavailable for user {}", user); }
+    }
+    private MessageProtocol protocol(Object event) {
+        return MessageProtocol.minimumFor(protocolMapper.valueToTree(event));
     }
     private void afterCommit(Runnable action) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {

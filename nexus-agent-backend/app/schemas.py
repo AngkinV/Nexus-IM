@@ -105,6 +105,19 @@ class InputPayload(BaseModel):
     contextMemory: ContextMemory | None = None
     text: str
     chatId: int | None = None
+    # Java validates these source/reply rows under the current Scope before the persistent run starts.
+    # They cause real scoped tool reads before the first model call, not write authorization.
+    requiredMessageIds: list[int] = Field(default_factory=list, max_length=2)
+
+    @field_validator("requiredMessageIds", mode="before")
+    @classmethod
+    def canonical_message_references(cls, values):
+        if not isinstance(values, list) or any(type(value) is not int or value < 1 or value > 9223372036854775807 for value in values):
+            raise ValueError("canonical positive message references required")
+        if len(values) != len(set(values)):
+            raise ValueError("duplicate message references")
+        return values
+
     # Resolved by Java; the model sees the text, and the source list cites it as A1, A2…
     attachments: list[AttachmentRef] = Field(default_factory=list, max_length=4)
 

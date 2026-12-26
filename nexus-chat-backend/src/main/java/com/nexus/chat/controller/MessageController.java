@@ -9,6 +9,7 @@ import com.nexus.chat.dto.ReactionRequest;
 import com.nexus.chat.dto.WebSocketMessage;
 import com.nexus.chat.model.ChatMember;
 import com.nexus.chat.model.Message;
+import com.nexus.chat.model.MessageProtocol;
 import com.nexus.chat.repository.ChatMemberRepository;
 import com.nexus.chat.security.CurrentUser;
 import com.nexus.chat.service.MessageService;
@@ -76,8 +77,7 @@ public class MessageController {
             @RequestParam(defaultValue = "50") int size) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            List<MessageDTO> messages = messageService.getChatMessages(chatId, userId, page, size);
-            return ResponseEntity.ok(messages);
+            return MessageProtocol.readHttp(() -> messageService.getChatMessages(chatId, userId, page, size));
         } catch (RuntimeException e) {
             return ResponseEntity.badRequest().build();
         }
@@ -85,14 +85,24 @@ public class MessageController {
 
     @GetMapping("/chat/{chatId}/window")
     public ResponseEntity<MessageService.HistoryWindow> historyWindow(@PathVariable Long chatId,
-            @RequestParam(required = false) Long beforeId, @RequestParam(defaultValue = "50") int size) {
-        return ResponseEntity.ok(messageService.getHistoryWindow(chatId, CurrentUser.require(), beforeId, size));
+            @RequestParam(required = false) Long beforeId, @RequestParam(defaultValue = "50") int size,
+            @RequestParam(required = false) Long upperRevision) {
+        Long userId = CurrentUser.require();
+        return MessageProtocol.readHttp(() -> upperRevision == null
+                ? messageService.getHistoryWindow(chatId, userId, beforeId, size)
+                : messageService.getHistoryWindow(chatId, userId, beforeId, size, upperRevision));
+    }
+
+    // Source-compatible direct adapter; the original no-upper read still uses the same identity/protocol gate.
+    public ResponseEntity<MessageService.HistoryWindow> historyWindow(Long chatId, Long beforeId, int size) {
+        return historyWindow(chatId, beforeId, size, null);
     }
 
     @GetMapping("/chat/{chatId}/around/{messageId}")
     public ResponseEntity<List<MessageDTO>> around(@PathVariable Long chatId, @PathVariable Long messageId,
             @RequestParam(defaultValue = "50") int size) {
-        return ResponseEntity.ok(messageService.getAround(chatId, CurrentUser.require(), messageId, size));
+        Long userId = CurrentUser.require();
+        return MessageProtocol.readHttp(() -> messageService.getAround(chatId, userId, messageId, size));
     }
 
     @GetMapping("/chat/{chatId}/search")
@@ -102,7 +112,7 @@ public class MessageController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "30") int size) {
         Long userId = CurrentUser.require();
-        return ResponseEntity.ok(messageService.searchMessages(chatId, userId, query, page, size));
+        return MessageProtocol.readHttp(() -> messageService.searchMessages(chatId, userId, query, page, size));
     }
 
     @PatchMapping("/{messageId}")
@@ -154,19 +164,36 @@ public class MessageController {
         try {
             messageService.markMessageAsRead(messageId, userId);
             return ResponseEntity.ok().build();
+        } catch (ResponseStatusException e) {
+            throw e; // An unprovable legacy state is a controlled refusal, never a successful read.
         } catch (RuntimeException e) {
             return ResponseEntity.badRequest().build();
         }
     }
 
+    @GetMapping("/chat/{chatId}/read-state")
+    public ResponseEntity<MessageService.ReadState> getReadState(@PathVariable Long chatId,
+            @RequestParam(name = "userId", required = false) Long claimedUserId) {
+        return ResponseEntity.ok(messageService.getReadState(chatId, CurrentUser.require(claimedUserId)));
+    }
+
+    /** Original direct-call signature remains an explicit full-read adapter. */
+    public ResponseEntity<Void> markChatMessagesAsRead(Long chatId, Long claimedUserId) {
+        return markChatMessagesAsRead(chatId, claimedUserId, null);
+    }
+
     @PutMapping("/chat/{chatId}/read")
     public ResponseEntity<Void> markChatMessagesAsRead(
             @PathVariable Long chatId,
-            @RequestParam(name = "userId", required = false) Long claimedUserId) {
+            @RequestParam(name = "userId", required = false) Long claimedUserId,
+            @RequestParam(name = "throughMessageId", required = false) Long throughMessageId) {
         Long userId = CurrentUser.require(claimedUserId);
         try {
-            messageService.markChatMessagesAsRead(chatId, userId);
+            if (throughMessageId == null) messageService.markChatMessagesAsRead(chatId, userId);
+            else messageService.markChatMessagesAsRead(chatId, userId, throughMessageId);
             return ResponseEntity.ok().build();
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (RuntimeException e) {
             return ResponseEntity.badRequest().build();
         }

@@ -2,6 +2,7 @@ package com.nexus.chat.service;
 
 import com.nexus.chat.dto.MessageDTO;
 import com.nexus.chat.dto.WebSocketMessage;
+import com.nexus.chat.model.ActorRef;
 import com.nexus.chat.model.ChatMember;
 import com.nexus.chat.repository.ChatMemberRepository;
 import com.nexus.chat.repository.MessageReadStatusRepository;
@@ -29,6 +30,9 @@ class MessagePublicationViewerContractTest {
         MessageDTO dto = new MessageDTO(); dto.setId(4L); dto.setChatId(3L); dto.setSenderId(1L);
         dto.setSequenceNumber(1L); dto.setClientMsgId("synthetic"); dto.setIsRead(true);
         dto.setCanEdit(true); dto.setCanRecall(true); dto.setContent("full content");
+        MessageDTO reply = new MessageDTO(); reply.setId(5L); reply.setChatId(3L); reply.setSenderId(9L);
+        reply.setAuthor(ActorRef.user(9L)); reply.setCanEdit(true); reply.setCanRecall(true);
+        dto.setReplyToMessage(reply);
         TransactionSynchronizationManager.initSynchronization();
         try {
             service.sent(dto, false);
@@ -36,8 +40,14 @@ class MessagePublicationViewerContractTest {
             TransactionSynchronizationManager.getSynchronizations().forEach(s -> s.afterCommit());
             verify(relay).sendToUser(eq(2L), anyString(), argThat(event -> {
                 if (!(event instanceof WebSocketMessage ws) || !(ws.getPayload() instanceof MessageDTO received)) return false;
-                return received != dto && Boolean.FALSE.equals(received.getIsRead())
-                        && Boolean.FALSE.equals(received.getCanEdit()) && "full content".equals(received.getContent());
+                return received != dto && ActorRef.user(1L).equals(received.getAuthor())
+                        && Boolean.FALSE.equals(received.getIsRead())
+                        && Boolean.FALSE.equals(received.getCanEdit())
+                        && Boolean.FALSE.equals(received.getCanRecall()) && "full content".equals(received.getContent())
+                        && received.getReplyToMessage() != reply
+                        && ActorRef.user(9L).equals(received.getReplyToMessage().getAuthor())
+                        && Boolean.FALSE.equals(received.getReplyToMessage().getCanEdit())
+                        && Boolean.FALSE.equals(received.getReplyToMessage().getCanRecall());
             }));
             verify(relay, times(2)).sendToUser(eq(1L), anyString(), any());
             assertTrue(dto.getIsRead()); assertTrue(dto.getCanEdit());

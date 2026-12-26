@@ -24,6 +24,7 @@ class AgentReplyPublishPipelineTest {
         Fixture f = new Fixture();
         AgentModeBDtos.ReplyPublishRequest request = request("<b>fixture draft</b>", "publish-1");
         request.setReplyToMessageId(88L);
+        request.setSource("AGENT_CONFIRMED_REPLY");
         MessageDTO saved = saved("publish-1");
         when(f.pipeline.sendMessage(7L, 1L, "<b>fixture draft</b>", Message.MessageType.text,
                 null, "publish-1", 88L)).thenReturn(saved);

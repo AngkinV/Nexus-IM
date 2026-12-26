@@ -76,6 +76,9 @@ public final class AgentSessionAndChatDtos {
         private AgentEnums.OperationType entryMode = AgentEnums.OperationType.ASSISTANT_CHAT;
     }
 
+    /** A command's source, not a client read cursor or a permission to publish. */
+    public enum SummarySource { MESSAGE_ANCHOR, READ_WATERMARK }
+
     @Data
     public static class SessionChatRequest {
         @com.fasterxml.jackson.annotation.JsonSetter("presetSnapshot")
@@ -86,8 +89,20 @@ public final class AgentSessionAndChatDtos {
 
         @NotNull
         private AgentEnums.OperationType operationType;
-        @NotBlank
         private String input;
+        /** Optional for legacy/from-here summaries; READ_WATERMARK must be selected explicitly. */
+        private SummarySource summarySource;
+        /** Only names are retained: READ_WATERMARK rejects extra client claims independent of JSON property order. */
+        @JsonIgnore
+        private final java.util.Set<String> unsupportedFields = new java.util.LinkedHashSet<>();
+        @com.fasterxml.jackson.annotation.JsonAnySetter
+        public void ignoreUnsupportedField(String name, Object ignored) { unsupportedFields.add(name); }
+
+        @JsonIgnore
+        @jakarta.validation.constraints.AssertTrue(message = "input is required for ordinary turns and must be absent for READ_WATERMARK")
+        public boolean isInputValid() {
+            return summarySource == SummarySource.READ_WATERMARK ? input == null && unsupportedFields.isEmpty() : input != null && !input.isBlank();
+        }
         @Valid
         private ChatContext chatContext;
         @Valid
@@ -115,6 +130,19 @@ public final class AgentSessionAndChatDtos {
         private Long expectedBindingVersion;
         @JsonIgnore
         private com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope authorizedScope;
+        @Min(1)
+        private Long sourceMessageId;
+        @Min(1)
+        private Long replyToMessageId;
+        /** CHAT_SUMMARY only: the selected ID; sequence/revision/time and end are resolved by Java. */
+        @Min(1)
+        private Long anchorMessageId;
+        /** Only the run producer may populate these after checking current Scope and reference rows. */
+        @JsonIgnore
+        private List<Long> requiredMessageIds;
+        /** Java-owned v1 range; READ_WATERMARK adds origin/readCursor/references, never a read/write grant. */
+        @JsonIgnore
+        private Map<String, Object> summaryContext;
         /** Attachments the client picked; Java resolves them into {@link #resolvedAttachments}. */
         @Size(max = 4, message = "at most 4 attachments")
         private List<String> attachmentIds;
