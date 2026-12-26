@@ -1,4 +1,7 @@
--- Manual / unapplied. Quiesce all quota writers for first shared baseline adoption.
+-- Reviewed manual fallback. Local loopback startup prepares/validates these tables
+-- through SourceJournalSchemaInitializer before journal consumers. Non-local targets
+-- are validation-only: apply the reviewed migration with writers quiesced.
+-- Quiesce all quota writers for first shared baseline adoption.
 -- Workspace storage is existing SQL BLOB + JSON, not a new filesystem store.
 CREATE TABLE IF NOT EXISTS workspace_quota_ledger (
  owner_id BIGINT NOT NULL, session_id VARCHAR(64) NOT NULL,

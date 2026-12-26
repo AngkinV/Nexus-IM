@@ -83,14 +83,14 @@
             <span class="kb-format-hint">{{ $t('agent.knowledge.formatHint') }}</span>
           </div>
 
-          <el-table
-            :data="store.documentsByKb[kb.kbId] || []"
-            v-loading="loadingByKb[kb.kbId]"
-            size="small"
-            stripe
-            empty-text=" "
-            class="kb-doc-table"
-          >
+          <div class="kb-doc-table-host">
+            <el-table
+              :data="store.documentsByKb[kb.kbId] || []"
+              size="small"
+              stripe
+              empty-text=" "
+              class="kb-doc-table"
+            >
             <el-table-column prop="fileName" :label="$t('agent.knowledge.colFileName')" min-width="200">
               <template #default="{ row }">
                 <span class="cell-filename">{{ row.fileName }}</span>
@@ -129,7 +129,15 @@
             <template #empty>
               <el-empty :description="$t('agent.knowledge.docEmpty')" :image-size="60" />
             </template>
-          </el-table>
+            </el-table>
+            <div v-if="loadingByKb[kb.kbId]" class="kb-doc-loading-overlay">
+              <ParticleSphereLoader
+                size="md"
+                :visible="Boolean(loadingByKb[kb.kbId])"
+                :active="Boolean(loadingByKb[kb.kbId])"
+              />
+            </div>
+          </div>
         </div>
       </el-collapse-item>
     </el-collapse>
@@ -237,6 +245,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useUserStore } from '@/stores/user'
 import { useAgentProvidersStore } from '@/stores/agentProviders'
 import { KB_FILE_MAX_BYTES, KB_ALLOWED_EXT } from '@/services/knowledgeApi'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 
 const props = defineProps({ visible: Boolean })
 const emit = defineEmits(['update:visible'])
@@ -573,8 +582,25 @@ function onDialogClose() {
   display: inline-block;
 }
 
-.kb-doc-table {
+.kb-doc-table-host {
+  position: relative;
   margin-top: 4px;
+}
+
+.kb-doc-table {
+  width: 100%;
+}
+
+.kb-doc-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--tg-text-primary, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .cell-filename {

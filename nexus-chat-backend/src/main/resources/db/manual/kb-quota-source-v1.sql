@@ -1,4 +1,7 @@
--- Manual and UNAPPLIED. KB source accounting is independent of Python vector storage.
+-- Reviewed manual fallback. Local loopback startup prepares/validates kb_source_journal
+-- through SourceJournalSchemaInitializer; JPA owns the existing KB entity columns.
+-- Non-local targets remain validation-only. This full script is not run by startup.
+-- KB source accounting is independent of Python vector storage.
 -- Apply after account-quota-hardening-v1.sql, with all writers quiesced for first baseline.
 CREATE TABLE IF NOT EXISTS kb_source_journal (
  doc_id VARCHAR(64) PRIMARY KEY,
