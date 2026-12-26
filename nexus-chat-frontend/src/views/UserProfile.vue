@@ -3,7 +3,7 @@
     <!-- Drag region for window dragging -->
     <div class="drag-region"></div>
 
-    <div class="profile-container animate-fade-in" v-loading="loading">
+    <div class="profile-container animate-fade-in">
       <!-- Back button -->
       <el-button class="back-btn glass-btn" circle :aria-label="$t('common.back')" @click="goBack">
         <el-icon><ArrowLeft /></el-icon>
@@ -145,12 +145,21 @@
           </a>
         </div>
       </div>
+
+      <div v-if="loading" class="profile-loading-overlay">
+        <ParticleSphereLoader
+          size="md"
+          :visible="Boolean(loading)"
+          :active="Boolean(loading)"
+        />
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { goBack as returnToSource, mainLocation, readMainState, sameAccountSession } from '@/router/navigation'
@@ -379,6 +388,18 @@ onMounted(() => {
   margin: 0 auto;
   padding: 48px 24px 32px;
   position: relative;
+}
+
+.profile-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--nx-text-strong, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .back-btn {

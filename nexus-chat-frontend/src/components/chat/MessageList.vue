@@ -618,10 +618,21 @@ const handleAvatarClick = (senderId) => {
 .inline-action.agent-draft-action { width: auto; min-width: 44px; min-height: 32px; padding: 4px 8px; margin: 0; }
 @media (pointer: coarse) { .inline-action.agent-draft-action { min-height: 44px; } }
 .message-stream { display: flex; flex-direction: column; flex-shrink: 0; width: 100%; }
-.older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); background: var(--nx-chat-pill-bg, var(--nx-surface)); border-color: var(--nx-chat-pill-border, var(--nx-border)); }
+.older-message-entry { align-self: center; flex-shrink: 0; color: var(--nx-text-primary); border-radius: 8px; }
 .older-message-loading { align-self: center; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; color: var(--nx-text-strong); }
-.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--nx-text-primary); background: var(--nx-chat-pill-bg, var(--nx-surface)); border-color: var(--nx-chat-pill-border, var(--nx-border)); }
+.new-message-notice { position: sticky; top: 8px; z-index: 2; display: block; margin: 0 auto; color: var(--nx-text-primary); border-radius: 8px; }
 .message-list {
+  --nx-chat-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", sans-serif;
+  --nx-bubble-in-bg: var(--tg-message-in);
+  --nx-bubble-in-text: var(--tg-message-in-text);
+  --nx-bubble-out-bg: var(--tg-message-out);
+  --nx-bubble-out-text: var(--tg-message-out-text);
+  --nx-quote-in-bg: var(--nx-tint-2);
+  --nx-quote-out-bg: color-mix(in srgb, var(--tg-message-out-text) 14%, transparent);
+  --nx-chat-pill-bg: var(--nx-surface-raised);
+  --nx-chat-focus-bg: var(--nx-tint-2);
+  --nx-chat-focus-shadow: 0 0 10px 2px var(--nx-focus-glow);
+  --nx-chat-float-shadow: var(--nx-shadow-md);
   overflow-anchor: none;
   box-sizing: border-box;
   height: 100%;
@@ -632,8 +643,25 @@ const handleAvatarClick = (senderId) => {
   flex-direction: column;
   position: relative;
   z-index: 1;
+  background: var(--nx-bg-chat);
+  font-family: var(--nx-chat-sans);
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+
+.message-list :deep(code),
+.message-list :deep(pre) {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.older-message-entry:focus-visible,
+.new-message-notice:focus-visible,
+.inline-action:focus-visible,
+.reaction-chip:focus-visible,
+.file-download:focus-visible {
+  outline: none;
+  background: var(--nx-chat-focus-bg);
+  box-shadow: var(--nx-chat-focus-shadow);
 }
 
 .message-list::-webkit-scrollbar {
@@ -661,14 +689,13 @@ const handleAvatarClick = (senderId) => {
 .date-pill {
   padding: 4px 12px;
   border-radius: 9999px;
-  background: var(--nx-chat-pill-bg, var(--nx-surface));
-  border: 1px solid var(--nx-chat-pill-border, var(--nx-border-subtle));
+  background: var(--nx-chat-pill-bg);
   color: var(--nx-text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--nx-chat-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
-  letter-spacing: 0.02em;
 }
 
 .message-wrapper {
@@ -704,7 +731,6 @@ const handleAvatarClick = (senderId) => {
 .message-avatar .identity-avatar {
   border-radius: 50%;
   background: var(--nx-surface-hover);
-  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .avatar-initial {
@@ -716,7 +742,6 @@ const handleAvatarClick = (senderId) => {
   justify-content: center;
   background: var(--nx-surface-hover);
   color: var(--nx-text-strong);
-  box-shadow: 0 0 0 1px var(--nx-border);
 }
 
 .clickable-avatar {
@@ -741,61 +766,54 @@ const handleAvatarClick = (senderId) => {
 }
 
 /* ── Bubbles ──────────────────────────────────────────────
-   Paired monochrome surfaces driven by --tg-message-in / --tg-message-out. */
+   Borderless macOS bubbles: 16px radius, no outline or hard shadow. */
 .message-bubble {
-  padding: 16px;
+  padding: 12px 16px;
   position: relative;
   max-width: 100%;
-  transition: border-color 0.15s ease;
+  border: none;
+  border-radius: 16px;
+  box-shadow: none;
+  transition: background-color 0.15s ease;
 }
 
 .bubble-in {
-  background: var(--tg-message-in);
-  color: var(--tg-message-in-text);
-  backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale, 1)));
-  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border-subtle));
-  border-radius: 0 12px 12px 12px;
-  box-shadow: var(--nx-shadow-sm);
-}
-
-.bubble-in:hover {
-  border-color: var(--nx-border-hover);
+  background: var(--nx-bubble-in-bg);
+  color: var(--nx-bubble-in-text);
+  border-radius: 16px;
 }
 
 .bubble-out {
-  background: var(--tg-message-out);
-  border: 1px solid var(--nx-chat-bubble-out-border, transparent);
-  border-radius: 12px 0 12px 12px;
-  color: var(--tg-message-out-text);
-  box-shadow: var(--nx-shadow-sm);
+  background: var(--nx-bubble-out-bg);
+  color: var(--nx-bubble-out-text);
+  border-radius: 16px;
 }
 
 .bubble-out ::selection {
-  background: var(--nx-surface-active);
-  color: var(--nx-text-strong);
+  background: rgba(0, 122, 255, 0.28);
+  color: inherit;
 }
 
 .bubble-in .message-text {
-  color: var(--tg-message-in-text);
+  color: var(--nx-bubble-in-text);
 }
 
 .bubble-out .message-text {
-  color: var(--tg-message-out-text);
+  color: var(--nx-bubble-out-text);
 }
 
 .bubble-out .reply-author {
-  color: var(--tg-message-out-text);
+  color: var(--nx-bubble-out-text);
 }
 
 .bubble-out .message-recalled {
-  color: var(--tg-message-out-text);
+  color: var(--nx-bubble-out-text);
   opacity: 0.65;
 }
 
 .message-text {
-  font-size: 12px;
-  line-height: 1.625;
+  font-size: 13.5px;
+  line-height: 1.55;
   letter-spacing: -0.005em;
   word-wrap: break-word;
   white-space: pre-wrap;
@@ -907,18 +925,16 @@ const handleAvatarClick = (senderId) => {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 6px 10px;
   margin-bottom: 6px;
-  background: var(--nx-tint-1);
-  border-left: 2px solid var(--nx-border-hover);
-  border-radius: 3px;
+  background: var(--nx-quote-in-bg);
+  border-radius: 10px;
   max-width: 260px;
   overflow: hidden;
 }
 
 .bubble-out .reply-preview {
-  background: color-mix(in srgb, var(--tg-message-out-text) 8%, transparent);
-  border-left-color: color-mix(in srgb, var(--tg-message-out-text) 40%, transparent);
+  background: var(--nx-quote-out-bg);
 }
 
 .reply-icon {
@@ -929,8 +945,8 @@ const handleAvatarClick = (senderId) => {
 }
 
 .bubble-out .reply-icon {
-  color: var(--tg-message-out-text);
-  opacity: 0.6;
+  color: var(--nx-bubble-out-text);
+  opacity: 0.72;
 }
 
 .reply-body {
@@ -971,8 +987,8 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  border: 1px solid var(--nx-chat-pill-border, var(--nx-border));
-  background: var(--nx-chat-pill-bg, var(--nx-surface));
+  border: none;
+  background: var(--nx-surface);
   border-radius: 999px;
   font-size: 11px;
   color: var(--nx-text-secondary);
@@ -985,9 +1001,9 @@ const handleAvatarClick = (senderId) => {
 }
 
 .reaction-pill.active {
-  border-color: var(--nx-chat-accent, var(--nx-primary));
-  color: var(--nx-chat-accent, var(--nx-text-strong));
-  background: var(--nx-chat-accent-soft, var(--nx-tint-2));
+  border-color: var(--nx-primary);
+  color: var(--nx-text-strong);
+  background: var(--nx-tint-2);
 }
 
 /* ── Attachments ────────────────────────────────────────── */
@@ -1095,8 +1111,8 @@ const handleAvatarClick = (senderId) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--nx-chat-code-bg, var(--nx-surface-hover));
-  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border));
+  background: var(--nx-surface-hover);
+  border: none;
   border-radius: 8px;
   color: var(--nx-text-strong);
   flex-shrink: 0;
@@ -1140,7 +1156,8 @@ const handleAvatarClick = (senderId) => {
   font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--nx-text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--nx-chat-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .bubble-out .file-meta {
@@ -1155,8 +1172,8 @@ const handleAvatarClick = (senderId) => {
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  background: var(--nx-chat-code-bg, var(--nx-surface-hover));
-  border: 1px solid var(--nx-chat-bubble-in-border, var(--nx-border));
+  background: var(--nx-surface-hover);
+  border: none;
   color: var(--nx-text-strong);
   transition: all 0.15s ease;
   flex-shrink: 0;
@@ -1219,7 +1236,8 @@ const handleAvatarClick = (senderId) => {
   font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--nx-text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--nx-chat-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .edited-label {
@@ -1286,10 +1304,10 @@ const handleAvatarClick = (senderId) => {
     top: 50%;
     transform: translateY(-50%);
     padding: 2px;
-    background: var(--nx-chat-pill-bg, var(--nx-surface));
-    border: 1px solid var(--nx-chat-pill-border, var(--nx-border));
-    box-shadow: var(--nx-shadow-sm);
-    border-radius: 6px;
+    background: var(--nx-surface);
+    border: none;
+    box-shadow: var(--nx-chat-float-shadow);
+    border-radius: 8px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s ease;
@@ -1341,7 +1359,7 @@ const handleAvatarClick = (senderId) => {
 }
 
 .check-icon.read {
-  color: var(--nx-chat-accent, var(--nx-text-strong));
+  color: var(--nx-text-strong);
 }
 
 .failed-status {

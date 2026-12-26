@@ -235,7 +235,7 @@ function clipBox() {
   return clip
 }
 function measure() {
-  narrow.value = window.innerWidth <= 480
+  narrow.value = window.innerWidth <= 768 || window.matchMedia('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)').matches
   roomy.value = narrow.value || window.matchMedia('(pointer: coarse)').matches
   // The panel cannot leave the box that clips it: it is left-aligned with the button,
   // pulled back inside that box, and never taller than the room above the button.

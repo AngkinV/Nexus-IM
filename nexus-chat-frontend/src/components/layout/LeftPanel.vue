@@ -27,7 +27,7 @@
             :title="$t('leftPanel.unreadCount', { n: unreadTotal })"
           >
             <span v-if="unreadTotal" class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>
-            <span class="font-code text-[10px] font-bold">{{ unreadTotal > 99 ? '99+' : unreadTotal }}</span>
+            <span class="text-[10px] font-bold">{{ unreadTotal > 99 ? '99+' : unreadTotal }}</span>
           </div>
 
           <!-- Active chat micro avatar -->
@@ -42,13 +42,13 @@
 
           <!-- Popover -->
           <div class="ribbon-popover">
-            <div class="flex items-center justify-between pb-2 mb-2.5 border-b border-outline-variant/20">
+            <div class="flex items-center justify-between pb-2 mb-2.5">
               <div class="flex items-center gap-1.5">
                 <span class="material-symbols-outlined text-[16px] text-primary">mark_chat_unread</span>
                 <span class="text-[14px] font-semibold text-primary">{{ $t('leftPanel.unreadPreview') }}</span>
-                <span class="px-1.5 py-0.5 rounded-full bg-primary text-on-primary font-code text-[10px] font-bold">{{ unreadTotal }}</span>
+                <span class="px-1.5 py-0.5 rounded-full bg-primary text-on-primary text-[10px] font-bold">{{ unreadTotal }}</span>
               </div>
-              <button class="text-[11px] font-code text-on-surface-variant hover:text-primary transition-colors flex items-center gap-0.5" type="button" @click.stop="markAllRead">
+              <button class="text-[11px] text-on-surface-variant hover:text-primary transition-colors flex items-center gap-0.5" type="button" @click.stop="markAllRead">
                 <span class="material-symbols-outlined text-[13px]">done_all</span>
                 <span>{{ $t('leftPanel.markAllRead') }}</span>
               </button>
@@ -67,18 +67,18 @@
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center justify-between mb-0.5">
                     <span class="text-[14px] font-medium text-primary truncate">{{ chat.name }}</span>
-                    <span class="font-code text-[11px] text-on-surface-variant/70 shrink-0 ml-2">{{ formatTime(chat.lastMessageTime) }}</span>
+                    <span class="text-[11px] text-on-surface-variant/70 shrink-0 ml-2">{{ formatTime(chat.lastMessageTime) }}</span>
                   </div>
                   <p class="text-[14px] text-on-surface-variant truncate">{{ chat.lastMessage || $t('common.noMessages') }}</p>
                 </div>
-                <span v-if="chat.unreadCount" class="shrink-0 h-3.5 min-w-[14px] px-1 rounded-full bg-primary text-on-primary font-code text-[10px] font-bold flex items-center justify-center self-center">
+                <span v-if="chat.unreadCount" class="shrink-0 h-3.5 min-w-[14px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center self-center">
                   {{ chat.unreadCount > 99 ? '99+' : chat.unreadCount }}
                 </span>
                 <span v-else class="material-symbols-outlined text-[14px] text-on-surface-variant/40 self-center">chevron_right</span>
               </div>
             </div>
             <p v-else class="text-[14px] text-on-surface-variant/70 py-2">{{ $t('leftPanel.noUnread') }}</p>
-            <div class="mt-2.5 pt-2 border-t border-outline-variant/20 flex items-center justify-between text-on-surface-variant/60 font-code text-[11px]">
+            <div class="mt-2.5 pt-2 flex items-center justify-between text-on-surface-variant/60 text-[11px]">
               <span>{{ $t('leftPanel.shortcutExpand') }}</span>
               <span class="text-primary hover:underline cursor-pointer" @click.stop="toggleList">{{ $t('leftPanel.expandAll', { n: chatStore.chats?.length || 0 }) }}</span>
             </div>
@@ -88,13 +88,11 @@
 
       <!-- Middle: vertical ribbon label -->
       <div class="flex flex-col items-center justify-center gap-3 my-auto py-2">
-        <div class="ribbon-hairline"></div>
         <div class="ribbon-vertical flex items-center gap-2">
           <span class="ribbon-vertical-label">{{ ribbonLabel }}</span>
           <span class="w-1 h-1 rounded-full bg-primary/60 my-0.5"></span>
           <span class="ribbon-vertical-count">{{ paneCount }}</span>
         </div>
-        <div class="ribbon-hairline"></div>
       </div>
 
       <!-- Bottom: expand tip -->
@@ -102,7 +100,7 @@
         <div class="w-6 h-6 rounded-md bg-surface-container-high/40 flex items-center justify-center text-on-surface-variant">
           <span class="material-symbols-outlined text-[15px]">tune</span>
         </div>
-        <span class="font-code text-[9px] text-on-surface-variant/50 tracking-tighter">] {{ $t('leftPanel.expandShort') }}</span>
+        <span class="text-[9px] text-on-surface-variant/50 tracking-tighter">] {{ $t('leftPanel.expandShort') }}</span>
       </div>
     </div>
 
@@ -115,7 +113,6 @@
     <div
       v-if="activeView !== 'ai' && activeView !== 'companion'"
       class="list-toolbar p-space-md flex flex-col gap-space-sm shrink-0"
-      :class="{ 'border-b border-outline-variant/20': activeView === 'contacts' }"
     >
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-space-xs min-w-0">
@@ -124,7 +121,7 @@
           </span>
           <span
             v-if="activeView !== 'contacts'"
-            class="shrink-0 px-2 py-0.5 rounded-full bg-surface-container-high text-primary font-code text-label-sm"
+            class="shrink-0 px-2 py-0.5 rounded-full bg-surface-container-high text-primary text-label-sm"
           >{{ paneCount }}</span>
         </div>
         <!-- Header actions differ per pane, as in the exported screens. -->
@@ -215,7 +212,7 @@
           @keydown.ctrl.k.prevent="openPalette"
         />
         <button
-          class="absolute right-2 px-2 py-0.5 rounded-full bg-surface-container-high hover:bg-surface-container-highest text-on-surface-variant hover:text-primary font-code text-label-sm transition-colors"
+          class="absolute right-2 px-2 py-0.5 rounded-full bg-surface-container-high hover:bg-surface-container-highest text-on-surface-variant hover:text-primary text-label-sm transition-colors"
           type="button"
           :title="activeView === 'contacts' ? $t('common.search') : $t('leftPanel.openPalette')"
           @click="activeView === 'contacts' ? focusSearch() : openPalette()"
@@ -273,18 +270,18 @@
           {{ connectionStore.isConnected ? $t('leftPanel.linkActive') : $t('leftPanel.linkReconnecting') }}
         </span>
       </div>
-      <span class="shrink-0 font-code text-label-sm text-on-surface-variant/60">v{{ appVersion }}</span>
+      <span class="shrink-0 text-label-sm text-on-surface-variant/60">v{{ appVersion }}</span>
     </div>
 
     <!-- Directory totals (contacts pane) -->
     <div
       v-if="activeView === 'contacts'"
-      class="list-footer shrink-0 px-space-md py-2.5 bg-surface-container-low border-t border-outline-variant/20 flex items-center justify-between"
+      class="list-footer shrink-0 px-space-md py-2.5 bg-surface-container-low flex items-center justify-between"
     >
-      <span class="font-code text-label-sm text-on-surface-variant/70">
+      <span class="text-label-sm text-on-surface-variant/70">
         {{ $t('leftPanel.directoryTotal', { n: contactStore.contacts?.length || 0 }) }}
       </span>
-      <div class="flex items-center gap-1.5 text-on-surface-variant font-code text-label-sm">
+      <div class="flex items-center gap-1.5 text-on-surface-variant text-label-sm">
         <span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
         <span>{{ $t('leftPanel.directoryOnline', { n: contactStore.onlineContacts?.length || 0 }) }}</span>
       </div>
@@ -529,7 +526,7 @@ const handleGroupSelect = (group) => {
   min-width: 0;
   display: flex;
   background: var(--nx-bg-rail);
-  border-right: 1px solid var(--nx-outline-faint);
+  border-right: 0;
   position: relative;
   z-index: 10;
   transition: width 360ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -600,20 +597,19 @@ const handleGroupSelect = (group) => {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  border: 1px solid var(--nx-outline-soft);
+  border: 0;
   background: var(--nx-surface-hover);
   color: var(--nx-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
 .ribbon-expand:hover {
   background: var(--nx-primary);
   color: var(--nx-on-primary);
-  border-color: var(--nx-primary);
 }
 
 .ribbon-expand:active {
@@ -628,10 +624,10 @@ const handleGroupSelect = (group) => {
   padding: 2px 6px;
   border-radius: 9999px;
   background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-outline-soft);
+  border: 0;
   color: var(--nx-text-strong);
   box-shadow: var(--nx-shadow-sm);
-  transition: border-color 0.15s ease;
+  transition: background-color 0.15s ease;
 }
 
 .ribbon-capsule.is-empty {
@@ -639,22 +635,20 @@ const handleGroupSelect = (group) => {
 }
 
 .ribbon-capsule:hover {
-  border-color: var(--nx-border-hover);
+  background: var(--nx-surface);
 }
 
 .ribbon-micro-avatar {
-  box-shadow: 0 0 0 1px var(--nx-outline-medium);
+  box-shadow: none;
   transition: box-shadow 0.15s ease;
 }
 
 .ribbon-micro-avatar:hover {
-  box-shadow: 0 0 0 1px var(--nx-primary);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
 }
 
 .ribbon-hairline {
-  width: 1px;
-  height: 40px;
-  background: linear-gradient(to bottom, transparent, var(--nx-outline-medium), transparent);
+  display: none;
 }
 
 .ribbon-vertical {
@@ -664,7 +658,7 @@ const handleGroupSelect = (group) => {
   align-items: center;
   gap: 8px;
   color: var(--nx-text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: inherit;
   font-size: 10px;
   letter-spacing: 0.25em;
   text-transform: uppercase;
@@ -696,7 +690,7 @@ const handleGroupSelect = (group) => {
   background: var(--nx-popover-bg);
   backdrop-filter: blur(calc(20px * var(--glass-blur-scale, 1)));
   -webkit-backdrop-filter: blur(calc(20px * var(--glass-blur-scale, 1)));
-  border: 1px solid var(--nx-floating-border);
+  border: 0;
   padding: 14px;
   z-index: 50;
   text-align: left;
@@ -705,7 +699,7 @@ const handleGroupSelect = (group) => {
   transform: scale(0.95);
   pointer-events: none;
   transition: opacity 0.2s ease, transform 0.2s ease;
-  box-shadow: var(--nx-floating-shadow), var(--nx-inset-highlight);
+  box-shadow: var(--nx-floating-shadow);
 }
 
 .group\/popover:hover .ribbon-popover {
@@ -721,14 +715,13 @@ const handleGroupSelect = (group) => {
   padding: 10px;
   border-radius: 12px;
   background: var(--nx-surface);
-  border: 1px solid var(--nx-border-subtle);
+  border: 0;
   cursor: pointer;
   transition: background 0.15s ease;
 }
 
 .ribbon-preview-row.is-muted {
   background: var(--nx-bg-rail);
-  border-color: var(--nx-border-subtle);
 }
 
 .ribbon-preview-row:hover {
@@ -770,9 +763,9 @@ const handleGroupSelect = (group) => {
   line-height: 16.5px;
   letter-spacing: 0;
 }
-.module-list :deep(.blade-collapse-btn) { border-radius: 6px; }
+.module-list :deep(.blade-collapse-btn) { border-radius: 8px; }
 .module-list :deep(.blade-collapse-btn:focus-visible),
-.ribbon-expand:focus-visible { outline: 2px solid var(--wb-focus); outline-offset: -2px; }
+.ribbon-expand:focus-visible { outline: none; background: var(--wb-surface-hover); box-shadow: 0 0 12px 2px var(--wb-focus); }
 
 .module-list :deep(:is(.chat-item, .contact-row, .group-item, .role-row)) {
   padding: 8px;

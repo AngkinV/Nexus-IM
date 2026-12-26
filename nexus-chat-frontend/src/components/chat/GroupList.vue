@@ -127,13 +127,28 @@ const formatTime = (time) => {
   text-align: center;
 }
 
+.group-list {
+  --gl-chrome: var(--nx-bg-rail);
+  --gl-canvas: var(--nx-bg-chat);
+  --gl-surface: var(--nx-surface-raised);
+  --gl-surface-hover: var(--nx-surface-hover);
+  --gl-surface-active: var(--nx-surface-active);
+  --gl-surface-elevated: var(--nx-bg-chat);
+  --gl-text-primary: var(--nx-text-primary);
+  --gl-text-secondary: var(--nx-text-secondary);
+  --gl-accent: var(--nx-primary);
+  --gl-focus-ring: 0 0 0 3px var(--nx-focus-glow);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  color: var(--gl-text-primary);
+}
+
 .empty-mark {
   width: 52px;
   height: 52px;
   border-radius: 12px;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border);
-  color: var(--nx-text-subtle);
+  background: var(--gl-surface);
+  border: none;
+  color: var(--gl-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -147,12 +162,12 @@ const formatTime = (time) => {
 .empty-title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--nx-text-primary);
+  color: var(--gl-text-primary);
   margin: 0 0 6px;
 }
 
 .empty-text {
-  color: var(--nx-text-muted);
+  color: var(--gl-text-secondary);
   font-size: 14px;
   line-height: 1.6;
   margin: 0;
@@ -166,20 +181,24 @@ const formatTime = (time) => {
   align-items: flex-start;
   gap: 8px;
   padding: 8px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  border-radius: 12px;
+  border: none;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .group-item:hover {
-  background: var(--nx-surface-hover);
+  background: var(--gl-surface-hover);
 }
 
-/* Selected: semantic active surface + border */
+.group-item:focus-visible {
+  outline: none;
+  box-shadow: var(--gl-focus-ring);
+}
+
+/* Selected: semantic tonal active surface */
 .group-item.active {
-  background: var(--nx-surface-active);
-  border-color: var(--nx-border);
+  background: var(--gl-surface-active);
 }
 
 .avatar-frame {
@@ -187,10 +206,10 @@ const formatTime = (time) => {
   width: 44px;
   height: 44px;
   flex-shrink: 0;
-  padding: 2px;
-  border-radius: 4px;
-  background: var(--nx-surface-hover);
-  border: 1px solid var(--nx-border);
+  padding: 0;
+  border-radius: 12px;
+  background: var(--gl-surface);
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -199,19 +218,19 @@ const formatTime = (time) => {
 .avatar-img {
   width: 100%;
   height: 100%;
-  border-radius: 4px;
+  border-radius: 12px;
   object-fit: cover;
 }
 
 .avatar-fallback {
   width: 100%;
   height: 100%;
-  border-radius: 4px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--nx-surface-hover);
-  color: var(--nx-text-primary);
+  background: var(--gl-surface);
+  color: var(--gl-text-primary);
   font-size: 13px;
   font-weight: 500;
 }
@@ -220,12 +239,48 @@ const formatTime = (time) => {
   position: absolute;
   right: -4px;
   bottom: -4px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--nx-surface-active);
-  border: 1px solid var(--nx-border);
-  color: var(--nx-text-secondary);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--gl-surface-elevated);
+  border: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  color: var(--gl-text-secondary);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  font-size: 9px;
+}
+
+.group-list .group-name {
+  color: var(--gl-text-primary);
+}
+
+.group-list .group-preview,
+.group-list .group-flags {
+  color: var(--gl-text-secondary);
+}
+
+.group-list .group-time {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--gl-text-secondary);
+}
+
+.group-list .unread-badge {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  background: var(--gl-accent);
+  color: #ffffff;
+  border: none;
+}
+
+.group-list .group-chip {
+  border: none;
+  border-radius: 8px;
+  background: var(--gl-surface);
+  color: var(--gl-text-secondary);
+}
+
+.member-badge {
   font-size: 9px;
   line-height: 1.25;
 }

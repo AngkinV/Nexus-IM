@@ -235,12 +235,10 @@ const handleUploadError = (error) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 7px 10px;
   margin-bottom: 8px;
-  background: var(--nx-chat-pinned-bg, var(--nx-surface-deep));
-  border: 1px solid var(--nx-chat-border, transparent);
-  border-left: 2px solid var(--nx-chat-accent, var(--nx-primary));
-  border-radius: 3px;
+  background: var(--nx-surface-raised);
+  border-radius: 10px;
 }
 
 .replying-body {
@@ -273,11 +271,11 @@ const handleUploadError = (error) => {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: var(--nx-text-subtle);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .replying-close .material-symbols-outlined {
@@ -289,24 +287,33 @@ const handleUploadError = (error) => {
   color: var(--nx-text-strong);
 }
 
+.replying-close:focus-visible {
+  outline: none;
+  background: var(--nx-tint-2);
+  box-shadow: 0 0 10px 2px var(--nx-focus-glow);
+}
+
 /* ── Composer ───────────────────────────────────────────── */
 .composer {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 6px;
-  background: var(--field-bg);
-  border-radius: 22px;
-  box-shadow: 0 0 0 1px var(--field-ring) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
-  transition: box-shadow var(--field-ease);
+  padding: 6px 8px;
+  background: var(--nx-surface-raised);
+  border: none;
+  border-radius: 16px;
+  box-shadow: none;
+  transition: background-color var(--field-ease), box-shadow var(--field-ease);
 }
 
 .composer:hover {
-  box-shadow: 0 0 0 1px var(--field-ring-hover) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
+  background: var(--nx-surface-hover);
+  box-shadow: none;
 }
 
 .composer:focus-within {
-  box-shadow: 0 0 0 1px var(--field-ring-focus) inset, var(--nx-chat-input-shadow, 0 0 0 0 transparent);
+  background: var(--field-bg);
+  box-shadow: 0 0 12px 2px var(--nx-focus-glow);
 }
 
 .composer-tools {
@@ -318,15 +325,15 @@ const handleUploadError = (error) => {
 .tool-btn,
 .send-btn {
   flex-shrink: 0;
-  width: var(--field-btn);
-  height: var(--field-btn);
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
   border-radius: 50%;
   cursor: pointer;
-  transition: background-color var(--field-ease), color var(--field-ease), transform 0.1s ease;
+  transition: background-color var(--field-ease), color var(--field-ease), box-shadow var(--field-ease), transform 0.1s ease;
 }
 
 .tool-btn {
@@ -360,8 +367,14 @@ const handleUploadError = (error) => {
 
 .tool-btn:focus-visible,
 .send-btn:focus-visible {
-  outline: 2px solid var(--nx-primary);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 10px 2px var(--nx-focus-glow);
+}
+
+.tool-btn:disabled,
+.send-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .input-field {
@@ -369,7 +382,7 @@ const handleUploadError = (error) => {
   min-width: 0;
 }
 
-/* The capsule owns the outline, so the textarea inside it is bare. */
+/* The composer card owns the tonal surface, so the textarea inside it is bare. */
 .custom-textarea :deep(.el-textarea__inner) {
   min-height: 32px !important;
   max-height: 132px;
@@ -387,6 +400,7 @@ const handleUploadError = (error) => {
 
 .custom-textarea :deep(.el-textarea__inner):hover,
 .custom-textarea :deep(.el-textarea__inner):focus {
+  outline: none;
   box-shadow: none;
 }
 
@@ -395,17 +409,18 @@ const handleUploadError = (error) => {
 }
 
 .send-btn {
-  background: var(--nx-chat-send-bg, var(--nx-primary));
-  color: var(--nx-chat-send-text, var(--nx-on-primary));
+  background: var(--nx-primary);
+  color: var(--nx-on-primary);
 }
 
 .send-btn:hover {
-  background: var(--nx-chat-send-hover, var(--nx-primary-hover));
+  background: var(--nx-primary-hover);
+  color: var(--nx-on-primary);
 }
 
 @media (max-width: 768px), (pointer: coarse) {
   .composer {
-    border-radius: 28px;
+    border-radius: 16px;
   }
 
   .tool-btn,
@@ -432,7 +447,7 @@ const handleUploadError = (error) => {
     gap: 4px;
     padding: 6px;
     min-height: 56px;
-    border-radius: 28px;
+    border-radius: 16px;
   }
   .input-field { grid-column: 2; grid-row: 1; align-self: center; }
   .phone-compose-more { grid-column: 1; grid-row: 1; }

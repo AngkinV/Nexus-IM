@@ -36,7 +36,7 @@ const mainNames = [
   'activeView', 'compactWorkbench', 'NAV_COLLAPSE_KEY', 'LIST_COLLAPSE_KEY', 'paneFold',
   'navCollapsed', 'listCollapsed', 'toggleNav', 'toggleList', 'toggleCinematic',
   'showRightPanel', 'mobileRoleChatOpen', 'viewBeforeTavern', 'chatBeforeTavern',
-  'displayTarget', 'navigationGeneration', 'isAiChat', 'isRoleConversation', 'mobileMiddleVisible', 'returnToMobileList'
+  'displayTarget', 'navigationGeneration', 'contentPending', 'agentCreation', 'isAiChat', 'isRoleConversation', 'mobileMiddleVisible', 'returnToMobileList'
 ]
 const mainCode = productionCode('src/views/Main.vue', mainNames)
 const assistantCode = productionCode('src/stores/agent.js', ['AI_ASSISTANT_CHAT_ID'])
@@ -252,7 +252,7 @@ test('reselecting the active mobile navigation tab returns to its list without c
   const click = new Function('isMobile', 'activeView', 'item', 'returnToMobileList', 'setActiveView', expression)
   const back = () => calls.push('list'), navigate = view => calls.push(view)
   click(true, 'chats', { key: 'chats' }, back, navigate)
-  assert.deepEqual(calls, ['list', 'chats'])
+  assert.deepEqual(calls, ['list'])
   calls.length = 0
   click(true, 'chats', { key: 'companion' }, back, navigate)
   assert.deepEqual(calls, ['companion'])

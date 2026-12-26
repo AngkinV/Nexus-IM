@@ -1970,11 +1970,35 @@ const handleReactMessage = async (msg, emoji) => {
   box-shadow: var(--mp-focus-ring);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px),
+  (max-width: 1024px) and (max-height: 480px) and (pointer: coarse) {
   .middle-panel .chat-header {
-    height: 56px;
-    min-height: 56px;
-    padding: 0 14px;
+    height: auto;
+    min-height: 0;
+    flex-shrink: 1;
+    overflow-y: auto;
+    padding: 4px 8px;
+  }
+
+  .middle-panel .input-area {
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .middle-panel .header-actions {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    justify-content: flex-start;
+  }
+
+  .middle-panel .header-actions > * {
+    flex: none;
+  }
+
+  .middle-panel .header-actions .action-btn,
+  .middle-panel .header-actions .el-button {
+    min-height: 44px;
   }
 }
 </style>

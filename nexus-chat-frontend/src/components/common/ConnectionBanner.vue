@@ -6,13 +6,19 @@
       role="status"
       aria-live="polite"
     >
-      <span class="conn-spinner" aria-hidden="true"></span>
+      <ParticleSphereLoader
+        size="sm"
+        :visible="connectionStore.showReconnecting"
+        :active="connectionStore.showReconnecting"
+        decorative
+      />
       <span class="conn-text">{{ $t('common.reconnecting') }}</span>
     </div>
   </Transition>
 </template>
 
 <script setup>
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { useConnectionStore } from '@/stores/connection'
 
 const connectionStore = useConnectionStore()
@@ -35,20 +41,6 @@ const connectionStore = useConnectionStore()
   font-size: 13px;
   font-weight: 600;
   border-bottom: 1px solid rgba(68, 71, 72, 0.4);
-}
-
-.conn-spinner {
-  width: 13px;
-  height: 13px;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  border-top-color: #e4e1e6;
-  border-radius: 50%;
-  animation: conn-spin 0.8s linear infinite;
-  flex-shrink: 0;
-}
-
-@keyframes conn-spin {
-  to { transform: rotate(360deg); }
 }
 
 .conn-banner-enter-active,

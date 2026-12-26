@@ -2,54 +2,54 @@
    prism.css imports after this file and refines the active Prism monochrome skin. */
 :root,
 [data-theme="dark"] {
-    --site-bg: #131316;
-    --site-fg: #e4e1e6;
+    --site-bg: #161618;
+    --site-fg: #f5f5f7;
     --site-accent: #ffffff;
-    --site-on-accent: #2f3131;
-    --site-surface: #1b1b1e;
-    --site-muted: #8e9192;
-    --site-border: #2c2c30;
-    --site-font: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --site-on-accent: #131315;
+    --site-surface: #262629;
+    --site-muted: #8e8e93;
+    --site-border: rgba(255, 255, 255, 0.08);
+    --site-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --site-radius: 14px;
     --site-space: 1;
     --site-type: 1;
     --site-motion: 1;
 
     --tg-primary: var(--site-accent);
-    --tg-primary-dark: #e2e2e2;
-    --tg-secondary: #c4c7c8;
+    --tg-primary-dark: #e5e5ea;
+    --tg-secondary: #8e8e93;
     --tg-background: var(--site-bg);
     --tg-surface: var(--site-surface);
-    --tg-surface-hover: #2a2a2d;
-    --tg-background-chat: #131316;
+    --tg-surface-hover: #2f2f33;
+    --tg-background-chat: #1e1e20;
     --tg-divider: var(--site-border);
     --tg-text-primary: var(--site-fg);
-    --tg-text-secondary: #c4c7c8;
+    --tg-text-secondary: #8e8e93;
     --tg-text-tertiary: var(--site-muted);
 
-    /* Legacy accent ramp — neutralised for monochrome palette */
-    --teal-50: #1f1f22;
-    --teal-100: #222225;
-    --teal-200: #2a2a2d;
+    /* Legacy accent ramp — neutralised for macOS dark palette */
+    --teal-50: #1e1e20;
+    --teal-100: #262629;
+    --teal-200: #2f2f33;
     --teal-300: #c4c7c8;
     --teal-400: #c4c7c8;
     --teal-500: #ffffff;
-    --teal-600: #e2e2e2;
-    --teal-700: #d4d4d4;
+    --teal-600: #e5e5ea;
+    --teal-700: #d1d1d6;
     --cyan-400: #c4c7c8;
     --cyan-500: #ffffff;
-    --cyan-600: #e2e2e2;
-    --emerald-500: #c4c7c8;
+    --cyan-600: #e5e5ea;
+    --emerald-500: #30d158;
 
     /* Message bubble colors */
     --tg-message-out: #ffffff;
-    --tg-message-out-text: #18181b;
-    --tg-message-in: #1f1f22;
-    --tg-message-in-text: #e4e1e6;
+    --tg-message-out-text: #131315;
+    --tg-message-in: #262629;
+    --tg-message-in-text: #f5f5f7;
 
     /* Status colors */
-    --tg-online: #22c55e;
-    --tg-offline: #8e9192;
+    --tg-online: #30d158;
+    --tg-offline: #8e8e93;
     --tg-unread: #ffffff;
 
     /* Border radius */
@@ -68,12 +68,12 @@
 
     /* Shadows */
     --tg-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-    --tg-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
+    --tg-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.32);
     --tg-shadow-lg: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
     --tg-shadow-glow: none;
     --tg-shadow-soft: 0 24px 48px -24px rgba(0, 0, 0, 0.8);
 
-    /* Gradients (flat monochrome) */
+    /* Gradients (flat) */
     --gradient-primary: #ffffff;
     --gradient-accent: #ffffff;
 
@@ -100,91 +100,91 @@
 
     /* AI Assistant surface tokens */
     --ai-coral: #ffffff;
-    --ai-coral-deep: #e2e2e2;
+    --ai-coral-deep: #e5e5ea;
     --ai-coral-grad: #ffffff;
     --ai-coral-soft: rgba(255, 255, 255, 0.08);
     --ai-coral-soft-hover: rgba(255, 255, 255, 0.14);
-    --ai-coral-border: rgba(255, 255, 255, 0.18);
+    --ai-coral-border: rgba(255, 255, 255, 0.14);
     --ai-coral-shadow: none;
     --ai-hero-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0) 100%);
-    --ai-card-bg: #1f1f22;
-    --ai-card-border: #2c2c30;
+    --ai-card-bg: #262629;
+    --ai-card-border: rgba(255, 255, 255, 0.08);
 
     color-scheme: dark;
 }
 
-/* Light monochrome palette (paper & ink — DESIGN.md) */
+/* Light macOS native palette */
 [data-theme="light"] {
-    --site-bg: #f4f4f6;
-    --site-fg: #1c1c21;
-    --site-accent: #1c1c21;
+    --site-bg: #f6f6f8;
+    --site-fg: #1d1d1f;
+    --site-accent: #007aff;
     --site-on-accent: #ffffff;
     --site-surface: #ffffff;
-    --site-muted: #6b6d75;
-    --site-border: #e2e3e8;
+    --site-muted: #86868b;
+    --site-border: rgba(0, 0, 0, 0.06);
 
     --tg-primary: var(--site-accent);
-    --tg-primary-dark: #32333a;
-    --tg-secondary: #45474e;
+    --tg-primary-dark: #0066d6;
+    --tg-secondary: #86868b;
     --tg-background: var(--site-bg);
     --tg-surface: var(--site-surface);
-    --tg-surface-hover: #eceef2;
+    --tg-surface-hover: #ebebef;
     --tg-background-chat: #ffffff;
     --tg-divider: var(--site-border);
     --tg-text-primary: var(--site-fg);
-    --tg-text-secondary: #45474e;
-    --tg-text-tertiary: #71717a;
+    --tg-text-secondary: #86868b;
+    --tg-text-tertiary: #86868b;
 
-    --teal-50: #f7f8fa;
-    --teal-100: #f1f1f4;
-    --teal-200: #e8e9ee;
-    --teal-300: #45474e;
-    --teal-400: #45474e;
-    --teal-500: #1c1c21;
-    --teal-600: #32333a;
-    --teal-700: #09090b;
-    --cyan-400: #45474e;
-    --cyan-500: #1c1c21;
-    --cyan-600: #32333a;
-    --emerald-500: #45474e;
+    --teal-50: #f6f6f8;
+    --teal-100: #f4f4f6;
+    --teal-200: #ebebef;
+    --teal-300: #86868b;
+    --teal-400: #86868b;
+    --teal-500: #007aff;
+    --teal-600: #0066d6;
+    --teal-700: #0056b3;
+    --cyan-400: #86868b;
+    --cyan-500: #007aff;
+    --cyan-600: #0066d6;
+    --emerald-500: #34c759;
 
-    --tg-message-out: #1c1c21;
+    --tg-message-out: #007aff;
     --tg-message-out-text: #ffffff;
     --tg-message-in: #f4f4f6;
-    --tg-message-in-text: #1c1c21;
+    --tg-message-in-text: #1d1d1f;
 
-    --tg-online: #22c55e;
-    --tg-offline: #85858d;
-    --tg-unread: #1c1c21;
+    --tg-online: #34c759;
+    --tg-offline: #86868b;
+    --tg-unread: #007aff;
 
-    --tg-shadow-sm: 0 1px 2px rgba(28, 28, 33, 0.05);
-    --tg-shadow-md: 0 4px 12px rgba(28, 28, 33, 0.08);
-    --tg-shadow-lg: 0 12px 32px -12px rgba(28, 28, 33, 0.14);
+    --tg-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
+    --tg-shadow-md: 0 4px 20px rgba(0, 0, 0, 0.05);
+    --tg-shadow-lg: 0 12px 32px -12px rgba(0, 0, 0, 0.12);
     --tg-shadow-glow: none;
-    --tg-shadow-soft: 0 8px 24px rgba(28, 28, 33, 0.08);
+    --tg-shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.06);
 
-    --gradient-primary: #1c1c21;
-    --gradient-accent: #1c1c21;
+    --gradient-primary: #007aff;
+    --gradient-accent: #007aff;
 
     --tg-dialog-bg: var(--tg-surface);
     --tg-dialog-border: var(--tg-divider);
-    --tg-dialog-shadow: 0 16px 40px -16px rgba(28, 28, 33, 0.18);
+    --tg-dialog-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.16);
     --tg-dialog-close-bg: transparent;
     --tg-dialog-close-color: var(--tg-text-tertiary);
     --tg-dialog-close-hover-bg: var(--tg-surface-hover);
     --tg-dialog-close-hover-color: var(--tg-primary);
-    --tg-dialog-scrim: rgba(28, 28, 33, 0.36);
+    --tg-dialog-scrim: rgba(29, 29, 31, 0.32);
 
-    --ai-coral: #1c1c21;
-    --ai-coral-deep: #09090b;
-    --ai-coral-grad: #1c1c21;
-    --ai-coral-soft: rgba(28, 28, 33, 0.06);
-    --ai-coral-soft-hover: rgba(28, 28, 33, 0.1);
-    --ai-coral-border: rgba(28, 28, 33, 0.14);
+    --ai-coral: #007aff;
+    --ai-coral-deep: #0066d6;
+    --ai-coral-grad: #007aff;
+    --ai-coral-soft: #e8f2ff;
+    --ai-coral-soft-hover: rgba(0, 122, 255, 0.14);
+    --ai-coral-border: rgba(0, 122, 255, 0.2);
     --ai-coral-shadow: none;
-    --ai-hero-bg: linear-gradient(180deg, rgba(28, 28, 33, 0.03) 0%, rgba(28, 28, 33, 0) 100%);
+    --ai-hero-bg: linear-gradient(180deg, rgba(0, 0, 0, 0.02) 0%, rgba(0, 0, 0, 0) 100%);
     --ai-card-bg: #ffffff;
-    --ai-card-border: #e2e3e8;
+    --ai-card-border: rgba(0, 0, 0, 0.06);
 
     color-scheme: light;
 }
@@ -202,11 +202,18 @@ body {
     font-family: var(--site-font);
 }
 
-/* Global keyboard focus indicator. :focus-visible only triggers for keyboard /
-   assistive-tech navigation, so mouse users never see the ring. */
-:focus-visible {
-    outline: 2px solid var(--tg-primary);
-    outline-offset: 2px;
+/* Global keyboard focus indicator via soft diffused shadow (no outline / 0-blur ring). */
+:focus-visible:not(:where(
+    .nx-field,
+    .el-input__inner,
+    .el-select__input,
+    .nx-field-shell > input,
+    .palette-input,
+    .wb-session-search input,
+    .role-input-area
+)) {
+    outline: none;
+    box-shadow: 0 0 10px 2px var(--nx-focus-glow, rgba(0, 122, 255, 0.28));
 }
 
 /* Scrollbar styling */
@@ -532,8 +539,8 @@ body {
 }
 
 .el-dialog__headerbtn:focus-visible {
-    outline: 2px solid var(--tg-primary);
-    outline-offset: 2px;
+    outline: none;
+    box-shadow: 0 0 10px 2px var(--nx-focus-glow, rgba(0, 122, 255, 0.28));
 }
 
 .el-dialog__headerbtn .el-dialog__close {

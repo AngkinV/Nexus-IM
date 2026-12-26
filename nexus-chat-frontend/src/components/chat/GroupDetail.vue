@@ -5,22 +5,22 @@
        files, activity chart, announcement history) are left out. -->
   <div class="group-detail flex-1 flex flex-col bg-surface-container-lowest overflow-hidden relative min-h-0">
     <!-- Header -->
-    <div class="group-detail-head shrink-0 p-space-lg pb-space-md border-b border-outline-variant/20 bg-surface-container-low/40 flex flex-col gap-space-md">
+    <div class="group-detail-head shrink-0 p-space-lg pb-space-md bg-surface-container-lowest flex flex-col gap-space-md">
       <div class="flex items-start justify-between flex-wrap gap-space-sm">
         <div class="flex items-center gap-space-md min-w-0">
-          <div class="relative w-14 h-14 shrink-0 rounded bg-surface-container-high p-1 flex items-center justify-center border border-outline-variant/40">
-            <IdentityAvatar :src="group.avatarUrl || group.avatar" :entity-id="group.id" :label="group.name" kind="group" class="w-full h-full rounded object-cover" />
-            <span class="absolute -bottom-1 -right-1 px-1 rounded bg-surface-container-highest border border-outline-variant/30 text-on-surface-variant font-code text-[9px] leading-tight">
+          <div class="relative w-14 h-14 shrink-0 rounded-xl bg-surface-container-high p-0.5 flex items-center justify-center">
+            <IdentityAvatar :src="group.avatarUrl || group.avatar" :entity-id="group.id" :label="group.name" kind="group" class="w-full h-full rounded-[10px] object-cover" />
+            <span class="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-lg bg-surface-container-highest text-on-surface-variant text-[10px] leading-tight tabular-nums">
               {{ memberTotal }}
             </span>
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-space-sm flex-wrap">
               <h2 class="m-0 font-headline-lg text-headline-lg tracking-tight text-primary font-semibold truncate">{{ group.name }}</h2>
-              <span class="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface font-label-sm text-label-sm border border-outline-variant/40">
+              <span class="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface font-label-sm text-label-sm">
                 {{ group.isPrivate ? $t('group.privateGroup') : $t('group.publicGroup') }}
               </span>
-              <span class="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant font-code text-code">ID: {{ group.id }}</span>
+              <span class="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant font-label-sm text-label-sm">ID: <code class="font-code text-code">{{ group.id }}</code></span>
             </div>
             <p class="m-0 font-body-md text-body-md text-on-surface-variant mt-0.5 flex items-center gap-space-sm flex-wrap">
               <template v-if="owner">
@@ -38,14 +38,19 @@
 
         <div class="flex items-center gap-space-xs shrink-0">
           <button
-            class="flex items-center gap-space-xs px-4 py-2 rounded border-0 bg-primary text-on-primary font-label-md text-label-md font-medium hover:bg-primary-container transition-all active:scale-95 shadow-sm cursor-pointer"
+            class="flex items-center gap-space-xs px-4 py-2 rounded-xl border-0 bg-primary text-on-primary font-label-md text-label-md font-medium hover:bg-primary-container transition-all active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_rgba(0,122,255,0.24)]"
             type="button"
             @click="$emit('enter', group)"
           >
             <span class="material-symbols-outlined text-[18px]">chat</span>
             <span>{{ $t('group.enterChat') }}</span>
           </button>
-          <button :class="iconBtn" :title="$t('common.close')" type="button" @click="$emit('close')">
+          <button
+            class="flex items-center justify-center w-8 h-8 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary transition-colors border-0 cursor-pointer focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_rgba(0,122,255,0.24)]"
+            :title="$t('common.close')"
+            type="button"
+            @click="$emit('close')"
+          >
             <span class="material-symbols-outlined text-[18px]">close</span>
           </button>
         </div>
@@ -54,9 +59,9 @@
       <!-- Group description (the export's pinned-notice strip) -->
       <div
         v-if="description"
-        class="rounded bg-surface-container-low border border-outline-variant/30 p-space-sm px-space-md flex items-center gap-space-sm min-w-0"
+        class="rounded-2xl bg-surface-container-low p-space-sm px-space-md flex items-center gap-space-sm min-w-0"
       >
-        <div class="w-8 h-8 rounded bg-surface-container-high border border-outline-variant/40 flex items-center justify-center text-primary shrink-0">
+        <div class="w-8 h-8 rounded-xl bg-surface-container-high flex items-center justify-center text-primary shrink-0">
           <span class="material-symbols-outlined text-[18px]">campaign</span>
         </div>
         <div class="min-w-0">
@@ -72,7 +77,7 @@
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-space-xs">
             <span class="font-headline-md text-headline-md text-primary font-medium">{{ $t('group.memberList') }}</span>
-            <span class="font-code text-label-sm px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant border border-outline-variant/30">
+            <span class="font-label-sm text-label-sm tabular-nums px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant">
               {{ memberTotal }}
             </span>
           </div>
@@ -84,12 +89,12 @@
           <div
             v-for="m in sortedMembers"
             :key="m.id"
-            class="flex flex-col items-center text-center p-space-sm rounded bg-surface-container-low border border-outline-variant/20 hover:border-outline-variant/60 transition-colors relative cursor-pointer min-h-[96px] min-w-0"
+            class="flex flex-col items-center text-center p-space-sm rounded-xl bg-surface-container-low hover:bg-surface-container transition-colors relative cursor-pointer min-h-[96px] min-w-0 focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_rgba(0,122,255,0.24)]"
             @click="openMember(m)"
           >
             <span
               v-if="m.role === 'owner' || m.role === 'admin'"
-              class="absolute top-1.5 right-1.5 px-1.5 rounded bg-surface-container-highest border border-outline-variant/40 font-code text-[9px] font-medium z-10"
+              class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-lg bg-surface-container-highest text-[10px] font-medium z-10"
               :class="m.role === 'owner' ? 'text-primary' : 'text-on-surface-variant'"
             >{{ m.role === 'owner' ? $t('group.owner') : $t('group.admin') }}</span>
             <div class="relative w-10 h-10 shrink-0">
