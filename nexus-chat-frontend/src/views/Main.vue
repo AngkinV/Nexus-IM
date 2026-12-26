@@ -343,6 +343,7 @@ async function resolveMainTarget(ticket, hint = null) {
       const revision = chatStore.captureChatRevision(), identity = contactStore.captureIdentityRevision()
       const chat = (await chatAPI.getChatById(target.id, ticket.account.owner)).data
       if (!current() || !chat || String(chat.id) !== String(target.id) || chat.id === AI_ASSISTANT_CHAT_ID || chat.type === 'AI') return false
+      chatStore.unhideChat(chat.id)
       chatStore.mergeChats([chat], ticket.account.owner, revision, identity)
       chatStore.setActiveChat(chatStore.chats.find(c => String(c.id) === String(target.id)) || chat)
       return showTarget(target, ticket)

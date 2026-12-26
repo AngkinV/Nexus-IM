@@ -139,6 +139,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
+import { isGroup } from '@/components/identity/presentation.mjs'
 import { sameAccountSession } from '@/router/navigation'
 import { canonicalZone, lastDay, utcToWall, wallRange, weekToDate } from './scopeTime.mjs'
 
@@ -296,11 +297,16 @@ async function enterGroup(item) {
   const chatId = item.chatId ?? item.id
   let group = groupChatOf(chatId)
   if (!group) {
-    try { await chatStore.fetchChats(account.owner) } catch (error) { if (current() && sid === agent.sessionId) groupError.value = messageOf(error) }
-    if (!current() || sid !== agent.sessionId) return
-    group = groupChatOf(chatId)
+    try {
+      const snapshot = await chatStore.fetchChats(account.owner)
+      if (!current() || sid !== agent.sessionId) return
+      // A locally hidden group still appears in the server's membership list.
+      group = groupChatOf(chatId) ?? snapshot?.find(chat => String(chat.id) === String(chatId) && isGroup(chat.type))
+    } catch (error) {
+      if (current() && sid === agent.sessionId) groupError.value = messageOf(error)
+      return
+    }
   }
-  if (!current() || sid !== agent.sessionId) return
   if (!group) { groupError.value = t('agentScope.groupUnavailable'); return }
   close()
   // Resolving the real group is not selecting, confirming or saving read authority.

@@ -46,7 +46,7 @@ export const useChatStore = defineStore('chat', () => {
     const pinnedChats = ref(new Set(JSON.parse(localStorage.getItem('pinnedChats') || '[]')))
     // hiddenChats: chats the user deleted from the recent-list. They remain on the
     // server but are filtered out of every local data path (fetch / cache / delta /
-    // websocket) until a new message arrives, which auto-resurrects them.
+    // websocket) until a new message arrives or the user reopens the chat.
     // Stored as a Map<id, type> so we can report e.g. "how many hidden chats are
     // groups" without re-querying anything — needed to keep the profile page's
     // group count in sync with the visible group list.
@@ -330,6 +330,7 @@ export const useChatStore = defineStore('chat', () => {
                 }
             }
             mergeChats(list, userId, token, identityToken)
+            return list
         } catch (error) {
             if (ledger.valid(token)) loadError.value = true
             throw error
@@ -455,6 +456,11 @@ export const useChatStore = defineStore('chat', () => {
         if (existing) { if (select) setActiveChat(existing); return existing }
         const response = await chatAPI.createDirectChat(userId, contact.userId ?? contact.id)
         if (!ledger.valid(token)) throw new Error('Account changed')
+        if (isChatHidden(response.data.id)) {
+            // Main verifies the destination before restoring it to the recent list.
+            if (!select) return response.data
+            unhideChat(response.data.id)
+        }
         mergeChats([response.data], userId, token, identityToken)
         const chat = chats.value.find(c => sameId(c.id, response.data.id))
         if (select) setActiveChat(chat)
