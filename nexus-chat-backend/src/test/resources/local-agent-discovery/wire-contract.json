@@ -1,0 +1,357 @@
+{
+  "setup": {
+    "status": "ready",
+    "accountId": "41",
+    "authorized": true,
+    "bridgeRequired": true,
+    "observationOnly": true,
+    "authorizationEpoch": "55555555-5555-4555-8555-555555555555",
+    "message": "Local metadata-only observation; Claude hooks require native confirmation"
+  },
+  "ready": {
+    "status": "ready",
+    "message": "Local hook-backed session snapshot; observation only",
+    "processes": [
+      {
+        "id": "120@1000.123000",
+        "agentKind": "claude-code",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      },
+      {
+        "id": "121@1000.123000",
+        "agentKind": "pi-cli",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      }
+    ],
+    "sessions": [
+      {
+        "id": "7ff82b8ddbb50f783fc13e09363ec2b3e67a61033df27e7b05dc6b6a10e2c7d6",
+        "agentKind": "claude-code",
+        "sessionId": "fixture-claude-session",
+        "lifecycle": "live",
+        "source": "claude-hook",
+        "instanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "lifecycleGeneration": 7,
+        "processId": "120@1000.123000",
+        "processAlive": true,
+        "event": "SessionStart",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true
+      },
+      {
+        "id": "c1a197b8efda58bfc6d99cbfc7604cfd437572f5285b12ae18b02d65e1850b7a",
+        "agentKind": "pi-cli",
+        "sessionId": "fixture-pi-session",
+        "lifecycle": "live",
+        "source": "pi-monitor",
+        "instanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "lifecycleGeneration": 13,
+        "processId": "121@1000.123000",
+        "processAlive": true,
+        "event": "agent_start",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "running",
+        "capabilities": [],
+        "observationOnly": true
+      }
+    ],
+    "observationErrors": []
+  },
+  "ended": {
+    "status": "ready",
+    "message": "Local hook-backed session snapshot; observation only",
+    "processes": [
+      {
+        "id": "120@1000.123000",
+        "agentKind": "claude-code",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      },
+      {
+        "id": "121@1000.123000",
+        "agentKind": "pi-cli",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      }
+    ],
+    "sessions": [
+      {
+        "id": "7ff82b8ddbb50f783fc13e09363ec2b3e67a61033df27e7b05dc6b6a10e2c7d6",
+        "agentKind": "claude-code",
+        "sessionId": null,
+        "lifecycle": "ended",
+        "source": "claude-hook",
+        "instanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "lifecycleGeneration": 7,
+        "processId": null,
+        "processAlive": false,
+        "event": "SessionEnd",
+        "startSource": "end",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true
+      },
+      {
+        "id": "c1a197b8efda58bfc6d99cbfc7604cfd437572f5285b12ae18b02d65e1850b7a",
+        "agentKind": "pi-cli",
+        "sessionId": null,
+        "lifecycle": "ended",
+        "source": "pi-monitor",
+        "instanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "lifecycleGeneration": 13,
+        "processId": "121@1000.123000",
+        "processAlive": true,
+        "event": "session_shutdown",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "ended",
+        "capabilities": [],
+        "observationOnly": true
+      }
+    ],
+    "observationErrors": []
+  },
+  "piUnavailable": {
+    "status": "degraded",
+    "message": "Local hook-backed session snapshot; observation only",
+    "processes": [
+      {
+        "id": "120@1000.123000",
+        "agentKind": "claude-code",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      }
+    ],
+    "sessions": [
+      {
+        "id": "7ff82b8ddbb50f783fc13e09363ec2b3e67a61033df27e7b05dc6b6a10e2c7d6",
+        "agentKind": "claude-code",
+        "sessionId": "fixture-claude-session",
+        "lifecycle": "live",
+        "source": "claude-hook",
+        "instanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "lifecycleGeneration": 7,
+        "processId": "120@1000.123000",
+        "processAlive": true,
+        "event": "SessionStart",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true
+      }
+    ],
+    "observationErrors": [
+      {
+        "agentKind": "pi-cli",
+        "code": "LOCAL_PI_REGISTRY_UNAVAILABLE"
+      }
+    ]
+  },
+  "codexMixed": {
+    "status": "ready",
+    "message": "Local hook-backed session snapshot; observation only",
+    "processes": [
+      {
+        "id": "120@1000.123000",
+        "agentKind": "claude-code",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      },
+      {
+        "id": "121@1000.123000",
+        "agentKind": "pi-cli",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      }
+    ],
+    "sessions": [
+      {
+        "id": "7ff82b8ddbb50f783fc13e09363ec2b3e67a61033df27e7b05dc6b6a10e2c7d6",
+        "agentKind": "claude-code",
+        "sessionId": "fixture-claude-session",
+        "lifecycle": "live",
+        "source": "claude-hook",
+        "instanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "lifecycleGeneration": 7,
+        "processId": "120@1000.123000",
+        "processAlive": true,
+        "event": "SessionStart",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true
+      },
+      {
+        "id": "c1a197b8efda58bfc6d99cbfc7604cfd437572f5285b12ae18b02d65e1850b7a",
+        "agentKind": "pi-cli",
+        "sessionId": "fixture-pi-session",
+        "lifecycle": "live",
+        "source": "pi-monitor",
+        "instanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "lifecycleGeneration": 13,
+        "processId": "121@1000.123000",
+        "processAlive": true,
+        "event": "agent_start",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "running",
+        "capabilities": [],
+        "observationOnly": true
+      },
+      {
+        "id": "fe07cc49fccd136a9062e648688b1e4030973d9e1d64c9b8b4ed47f6c0f3d69b",
+        "agentKind": "codex",
+        "sessionId": null,
+        "lifecycle": "unmatched",
+        "source": "codex-hook",
+        "instanceId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "lifecycleGeneration": 17,
+        "processId": null,
+        "processAlive": false,
+        "event": "SessionEnd",
+        "startSource": null,
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true,
+        "authorizationEpoch": "55555555-5555-4555-8555-555555555555"
+      }
+    ],
+    "observationErrors": [],
+    "authorizationEpoch": "55555555-5555-4555-8555-555555555555"
+  },
+  "codexUnavailable": {
+    "status": "degraded",
+    "message": "Local hook-backed session snapshot; observation only",
+    "processes": [
+      {
+        "id": "120@1000.123000",
+        "agentKind": "claude-code",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      },
+      {
+        "id": "121@1000.123000",
+        "agentKind": "pi-cli",
+        "status": "online",
+        "taskState": "unknown",
+        "sessionId": null,
+        "capabilities": [],
+        "processAlive": true
+      }
+    ],
+    "sessions": [
+      {
+        "id": "7ff82b8ddbb50f783fc13e09363ec2b3e67a61033df27e7b05dc6b6a10e2c7d6",
+        "agentKind": "claude-code",
+        "sessionId": "fixture-claude-session",
+        "lifecycle": "live",
+        "source": "claude-hook",
+        "instanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "lifecycleGeneration": 7,
+        "processId": "120@1000.123000",
+        "processAlive": true,
+        "event": "SessionStart",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "unknown",
+        "capabilities": [],
+        "observationOnly": true
+      },
+      {
+        "id": "c1a197b8efda58bfc6d99cbfc7604cfd437572f5285b12ae18b02d65e1850b7a",
+        "agentKind": "pi-cli",
+        "sessionId": "fixture-pi-session",
+        "lifecycle": "live",
+        "source": "pi-monitor",
+        "instanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "lifecycleGeneration": 13,
+        "processId": "121@1000.123000",
+        "processAlive": true,
+        "event": "agent_start",
+        "startSource": "startup",
+        "startedAt": "1970-01-01T00:16:40.100Z",
+        "observedAt": "1970-01-01T00:16:40.200Z",
+        "taskState": "running",
+        "capabilities": [],
+        "observationOnly": true
+      }
+    ],
+    "observationErrors": [
+      {
+        "agentKind": "codex",
+        "code": "LOCAL_CODEX_REGISTRY_UNAVAILABLE"
+      }
+    ],
+    "authorizationEpoch": "55555555-5555-4555-8555-555555555555"
+  },
+  "codexMetadata": {
+    "version": 1,
+    "accountId": "41",
+    "authorizationEpoch": "55555555-5555-4555-8555-555555555555",
+    "records": [
+      {
+        "version": 1,
+        "agentKind": "codex",
+        "accountId": "41",
+        "authorizationEpoch": "55555555-5555-4555-8555-555555555555",
+        "sessionId": "79425939354836ac415fa8208ac978d3183c7f3052b7e38bd256b712accd842d",
+        "instanceId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "generation": 17,
+        "event": "SessionEnd",
+        "source": "codex-hook",
+        "startSource": null,
+        "reason": "other",
+        "lifecycle": "unmatched",
+        "processId": null,
+        "taskState": "unknown",
+        "firstSeenAtMs": 1000100,
+        "observedAtMs": 1000200,
+        "observationOnly": true,
+        "capabilities": []
+      }
+    ]
+  }
+}

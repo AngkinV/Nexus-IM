@@ -132,7 +132,7 @@ public class LocalPiSessionRegistry {
                 !positiveInt(node, "sequence") || !text(node, "authorizationEpoch").matches(UUID) ||
                 !EVENTS.contains(text(node, "event")) || !(START_REASONS.contains(text(node, "startReason")) ||
                 "session_shutdown".equals(text(node, "event")) && "unobserved".equals(text(node, "startReason")))) return false;
-        if (node.path("firstSeenAtMs").longValue() <= node.path("processStartEpochSeconds").longValue() * 1000L) return false;
+        if (node.path("firstSeenAtMs").longValue() <= Math.multiplyExact(node.path("processStartEpochSeconds").longValue(), 1000L)) return false;
 
         String event = text(node, "event");
         String reason = nullableText(node.path("reason"));
@@ -193,5 +193,12 @@ public class LocalPiSessionRegistry {
 
     public record Record(String id, String sessionId, long pid, long processStartEpochSeconds, long processStartNanos, String instanceId,
                          long generation, long firstSeenAtMs, long observedAtMs, String event, String startReason,
-                         String reason, String taskState, long sequence, String cwd, String sessionFile, String controllingTty) {}
+                         String reason, String taskState, long sequence, String cwd, String sessionFile, String controllingTty) {
+        public Record(String id, String sessionId, long pid, long processStartEpochSeconds, String instanceId,
+                      long generation, long firstSeenAtMs, long observedAtMs, String event, String startReason,
+                      String reason, String taskState, long sequence) {
+            this(id, sessionId, pid, processStartEpochSeconds, -1, instanceId, generation, firstSeenAtMs, observedAtMs,
+                    event, startReason, reason, taskState, sequence, null, null, null);
+        }
+    }
 }

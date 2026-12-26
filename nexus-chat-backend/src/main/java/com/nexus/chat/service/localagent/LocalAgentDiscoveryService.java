@@ -50,7 +50,12 @@ public class LocalAgentDiscoveryService {
                 Clock.systemUTC(), ProcessHandle::of, ProcessHandle::of, ProcessHandle::of, files::inspectProcess);
     }
 
-    /** Retained for existing callers and focused tests; Spring uses the explicit two-registry constructor above. */
+    public LocalAgentDiscoveryService(LocalClaudeSessionRegistry registry, LocalPiSessionRegistry piRegistry) {
+        this(true, ProcessHandle::allProcesses, LocalAgentDiscoveryService::currentProcessUser, registry, piRegistry, null,
+                Clock.systemUTC(), ProcessHandle::of, ProcessHandle::of, pid -> Optional.empty());
+    }
+
+    /** Existing callers without a native probe remain observation-only and cannot verify a running instance. */
     public LocalAgentDiscoveryService(LocalClaudeSessionRegistry registry) {
         this(true, ProcessHandle::allProcesses, LocalAgentDiscoveryService::currentProcessUser, registry, null, null,
                 Clock.systemUTC(), ProcessHandle::of, pid -> Optional.empty(), pid -> Optional.empty());
@@ -83,6 +88,15 @@ public class LocalAgentDiscoveryService {
                                Supplier<String> currentOsUser, LocalClaudeSessionRegistry registry,
                                LocalPiSessionRegistry piRegistry, LocalCodexSessionRegistry codexRegistry, Clock clock,
                                java.util.function.LongFunction<Optional<ProcessHandle>> hookProcessLookup,
+                               java.util.function.LongFunction<Optional<ProcessHandle>> piProcessLookup) {
+        this(enabled, processInventory, currentOsUser, registry, piRegistry, codexRegistry, clock,
+                hookProcessLookup, piProcessLookup, pid -> Optional.empty());
+    }
+
+    LocalAgentDiscoveryService(boolean enabled, Supplier<Stream<ProcessHandle>> processInventory,
+                               Supplier<String> currentOsUser, LocalClaudeSessionRegistry registry,
+                               LocalPiSessionRegistry piRegistry, LocalCodexSessionRegistry codexRegistry, Clock clock,
+                               java.util.function.LongFunction<Optional<ProcessHandle>> hookProcessLookup,
                                java.util.function.LongFunction<Optional<ProcessHandle>> piProcessLookup,
                                java.util.function.LongFunction<Optional<ProcessHandle>> codexProcessLookup) {
         this(enabled, processInventory, currentOsUser, registry, piRegistry, codexRegistry, clock,
@@ -103,7 +117,21 @@ public class LocalAgentDiscoveryService {
     }
 
     /** Called only AFTER JWT + local device proof + account/device grant checks. */
+    private static final List<String> OBSERVATION_PRODUCTS = List.of("claude-code", "pi-cli", "codex");
+    public static List<String> normalizeObservationProducts(List<String> products) {
+        if (products == null || products.isEmpty() || products.size() > OBSERVATION_PRODUCTS.size() ||
+                products.stream().anyMatch(kind -> kind == null || !OBSERVATION_PRODUCTS.contains(kind)) ||
+                new java.util.HashSet<>(products).size() != products.size()) {
+            throw new IllegalArgumentException("LOCAL_DISCOVERY_INVALID_PRODUCTS");
+        }
+        return OBSERVATION_PRODUCTS.stream().filter(products::contains).toList();
+    }
+
     public DiscoveryResponse discoverAuthorized(String authorizationEpoch) {
+        return discoverAuthorized(authorizationEpoch, OBSERVATION_PRODUCTS);
+    }
+
+    public DiscoveryResponse discoverAuthorized(String authorizationEpoch, List<String> products) {
         if (!enabled) return new DiscoveryResponse("disabled", DISABLED_MESSAGE, List.of());
         if (authorizationEpoch == null || (registry == null && piRegistry == null && codexRegistry == null)) {
             return new DiscoveryResponse("unavailable", UNAVAILABLE_MESSAGE, List.of());
@@ -114,7 +142,7 @@ public class LocalAgentDiscoveryService {
         List<LocalPiSessionRegistry.Record> piRecords = List.of();
         List<LocalCodexSessionRegistry.Record> codexRecords = List.of();
         List<ObservationErrorDto> observationErrors = new ArrayList<>();
-        if (registry != null) {
+        if (products.contains("claude-code") && registry != null) {
             try {
                 if (registry.isAuthorizedForEpoch(authorizationEpoch)) {
                     try {
@@ -130,7 +158,7 @@ public class LocalAgentDiscoveryService {
                 records = List.of();
             }
         }
-        if (piRegistry != null) {
+        if (products.contains("pi-cli") && piRegistry != null) {
             try {
                 if (piRegistry.isAuthorizedForEpoch(authorizationEpoch)) {
                     piRecords = piRegistry.read(authorizationEpoch);
@@ -142,7 +170,7 @@ public class LocalAgentDiscoveryService {
                 piRecords = List.of();
             }
         }
-        if (codexRegistry != null) {
+        if (products.contains("codex") && codexRegistry != null) {
             try {
                 if (codexRegistry.consentForEpoch(authorizationEpoch).isPresent()) {
                     codexRecords = codexRegistry.read(authorizationEpoch);
@@ -201,6 +229,13 @@ public class LocalAgentDiscoveryService {
                     record.taskState(), List.of(), true, record.cwd(), record.sessionFile(), record.controllingTty()));
         }
         if (authorizedKinds.contains("codex")) for (var record : codexRecords) {
+            if (record.pid() == 0) {
+                sessions.add(new SessionDto(record.id(), "codex", null, "unmatched", "codex-hook", record.instanceId(),
+                        record.generation(), null, false, record.event(), record.source(),
+                        Instant.ofEpochMilli(record.firstSeenAtMs()).toString(), Instant.ofEpochMilli(record.observedAtMs()).toString(),
+                        "unknown", List.of(), true, null, null, null, record.authorizationEpoch()));
+                continue;
+            }
             ProcessDto matched = verifiedRuntime(record.pid(), record.processStartEpochSeconds(), record.processStartNanos(),
                     record.firstSeenAtMs(), record.observedAtMs(), "codex", codexProcessLookup);
             if (matched != null) verifiedProcesses.add(matched);
@@ -211,7 +246,7 @@ public class LocalAgentDiscoveryService {
             sessions.add(new SessionDto(id, "codex", record.sessionId(), lifecycle, "codex-hook", record.instanceId(),
                     record.generation(), alive ? matched.id() : null, alive, record.event(), record.source(),
                     Instant.ofEpochMilli(record.firstSeenAtMs()).toString(), Instant.ofEpochMilli(record.observedAtMs()).toString(),
-                    "unknown", List.of(), true, record.cwd(), null, record.controllingTty()));
+                    "unknown", List.of(), true, record.cwd(), null, record.controllingTty(), authorizationEpoch));
         }
 
         // Recheck saved product state after process and registry reads so a concurrent product revoke
@@ -292,21 +327,22 @@ public class LocalAgentDiscoveryService {
         sessions.sort(Comparator.comparing(SessionDto::id));
         verifiedProcesses.sort(Comparator.comparing(ProcessDto::id));
         return new DiscoveryResponse(observationErrors.isEmpty() ? inventory.status() : "degraded",
-                "Local hook-backed session snapshot; observation only", verifiedProcesses, sessions, observationErrors);
+                "Local hook-backed session snapshot; observation only", verifiedProcesses, sessions, observationErrors,
+                !codexRecords.isEmpty() || observationErrors.stream().anyMatch(error -> error.agentKind().equals("codex")) ? authorizationEpoch : null);
     }
 
     private static SessionDto withoutWorkspace(SessionDto session) {
         return new SessionDto(session.id(), session.agentKind(), session.sessionId(), session.lifecycle(), session.source(),
                 session.instanceId(), session.lifecycleGeneration(), session.processId(), session.processAlive(), session.event(),
                 session.startSource(), session.startedAt(), session.observedAt(), session.taskState(), session.capabilities(),
-                session.observationOnly(), null, null, session.controllingTty());
+                session.observationOnly(), null, null, session.controllingTty(), session.authorizationEpoch());
     }
 
     private static SessionDto withoutTerminal(SessionDto session) {
         return new SessionDto(session.id(), session.agentKind(), session.sessionId(), session.lifecycle(), session.source(),
                 session.instanceId(), session.lifecycleGeneration(), session.processId(), session.processAlive(), session.event(),
                 session.startSource(), session.startedAt(), session.observedAt(), session.taskState(), session.capabilities(),
-                session.observationOnly(), session.cwd(), session.sessionFile(), null);
+                session.observationOnly(), session.cwd(), session.sessionFile(), null, session.authorizationEpoch());
     }
 
     private ProcessDto verifiedRuntime(long pid, long seconds, long nanos, long firstSeenAtMs, long observedAtMs,

@@ -1,6 +1,21 @@
 package com.nexus.chat.service.localagent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.ProcessDto;
+import org.mockito.Mockito;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.ProductConsent;
+import static org.mockito.ArgumentMatchers.anyString;
 import com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.DiscoveryResponse;
 import com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.NativeProcessMetadata;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +65,11 @@ class LocalAgentDiscoveryServiceTest {
         privateDirectory(home.resolve(".nexus/local-agent-discovery/codex"));
         privateDirectory(home.resolve(".nexus/local-agent-discovery/codex/sessions"));
         files = new LocalDiscoveryFiles(home, osUser);
+        Map<String, Object> grant = new LinkedHashMap<>();
+        grant.put("version", 1); grant.put("serverInstanceId", UUID.randomUUID().toString());
+        grant.put("secret", "0".repeat(64)); grant.put("apiPrefix", "/api/local-agent-discovery");
+        grant.put("owner", "7"); grant.put("device", UUID.randomUUID().toString()); grant.put("authorizationEpoch", epoch);
+        writePrivate(home.resolve(".nexus/local-agent-discovery/server.json"), mapper.writeValueAsBytes(grant));
     }
 
     @Test
@@ -501,5 +521,278 @@ class LocalAgentDiscoveryServiceTest {
     private static void writePrivate(Path path, byte[] bytes) throws IOException {
         Files.write(path, bytes);
         Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+    }
+
+    private static final String CURRENT_USER = "alma-test-user";
+    private static final Instant STARTED_AT = Instant.parse("2026-12-16T06:00:00.123456Z");
+
+    @Test
+    void recognizesOnlyKnownExecutablesOwnedByCurrentOsUserAndNeverReadsArguments() {
+        ProcessHandle claude = process(3101, true, CURRENT_USER, "/opt/tools/claude", STARTED_AT);
+        ProcessHandle codex = process(3102, true, CURRENT_USER, "/opt/tools/codex", STARTED_AT);
+        ProcessHandle nodeCodex = process(3103, true, CURRENT_USER, "/usr/local/bin/node", STARTED_AT);
+        ProcessHandle otherUser = process(3104, true, "someone-else", "/opt/tools/claude", STARTED_AT);
+        ProcessHandle noStartTime = process(3105, true, CURRENT_USER, "/opt/tools/codex", null);
+        ProcessHandle ended = process(3106, false, CURRENT_USER, "/opt/tools/claude", STARTED_AT);
+
+        DiscoveryResponse result = enabled(claude, codex, nodeCodex, otherUser, noStartTime, ended).discover();
+
+        assertEquals("degraded", result.status());
+        assertEquals(2, result.processes().size());
+        assertEquals(List.of("claude-code", "codex"), result.processes().stream().map(ProcessDto::agentKind).sorted().toList());
+        assertTrue(result.processes().stream().allMatch(process -> process.status().equals("online")));
+        assertTrue(result.processes().stream().allMatch(ProcessDto::processAlive));
+        assertTrue(result.processes().stream().allMatch(process -> process.taskState().equals("unknown")));
+        assertTrue(result.processes().stream().allMatch(process -> process.sessionId() == null));
+        assertTrue(result.processes().stream().allMatch(process -> process.capabilities().isEmpty()));
+        assertFalse(result.processes().stream().anyMatch(process -> process.id().contains("/")));
+
+        for (ProcessHandle process : List.of(claude, codex, nodeCodex, otherUser, noStartTime, ended)) {
+            ProcessHandle.Info info = process.info();
+            verify(info, never()).arguments();
+            verify(info, never()).commandLine();
+        }
+        verify(otherUser.info(), never()).command();
+    }
+
+    @Test
+    void ephemeralIdIsStableForTheSamePidAndStartInstantAndDuplicatesCollapse() {
+        ProcessHandle first = process(42, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+        ProcessHandle duplicate = process(42, true, CURRENT_USER, "/another/path/claude", STARTED_AT);
+
+        DiscoveryResponse result = enabled(first, duplicate).discover();
+
+        assertEquals("ready", result.status());
+        assertEquals(1, result.processes().size());
+        assertEquals("42@" + STARTED_AT.getEpochSecond() + "." + STARTED_AT.getNano(), result.processes().get(0).id());
+        assertEquals("claude-code", result.processes().get(0).agentKind());
+    }
+
+    @Test
+    void disabledByDefaultDoesNotEnumerateProcesses() {
+        @SuppressWarnings("unchecked")
+        java.util.function.Supplier<Stream<ProcessHandle>> inventory = mock(java.util.function.Supplier.class);
+        LocalAgentDiscoveryService service = legacyService(false, inventory, () -> CURRENT_USER);
+
+        DiscoveryResponse result = service.discover();
+
+        assertEquals("disabled", result.status());
+        assertEquals("Local agent discovery is disabled", result.message());
+        assertTrue(result.processes().isEmpty());
+        verify(inventory, never()).get();
+    }
+
+    @Test
+    void missingCurrentOsIdentityFailsClosed() {
+        ProcessHandle claude = process(51, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+        LocalAgentDiscoveryService service = legacyService(true, () -> Stream.of(claude), () -> null);
+
+        DiscoveryResponse result = service.discover();
+
+        assertEquals("unavailable", result.status());
+        assertTrue(result.processes().isEmpty());
+        assertNull(result.processes().stream().findFirst().orElse(null));
+        verify(claude, never()).info();
+    }
+
+    @Test
+    void genuineHookSessionMatchesLiveSameUserProcessButNeverBecomesAControlTarget() throws Exception {
+        ProcessHandle claude = process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+        LocalClaudeSessionRegistry registry = mock(LocalClaudeSessionRegistry.class);
+        var record = hook("SessionStart", STARTED_AT.toEpochMilli() + 10);
+        when(registry.read("fixture-epoch")).thenReturn(List.of(record));
+        var service = legacyService(true, () -> Stream.of(claude), () -> CURRENT_USER, registry,
+                java.time.Clock.fixed(STARTED_AT.plusSeconds(60), java.time.ZoneOffset.UTC));
+        var result = service.discoverAuthorized("fixture-epoch");
+        assertEquals(1, result.sessions().size());
+        var session = result.sessions().get(0);
+        assertEquals("real-fixture-session", session.sessionId()); assertEquals("live", session.lifecycle());
+        assertEquals("claude-hook", session.source()); assertTrue(session.observationOnly());
+        assertEquals(record.instanceId(), session.instanceId()); assertEquals(record.generation(), session.lifecycleGeneration());
+        assertEquals(result.processes().get(0).id(), session.processId());
+        assertEquals("unknown", session.taskState()); assertTrue(session.capabilities().isEmpty());
+        assertTrue(result.processes().stream().allMatch(p -> p.sessionId() == null));
+        verify(claude.info(), never()).arguments(); verify(claude.info(), never()).commandLine();
+    }
+
+    @Test
+    void crashEndAndPidReuseIncludingWithinOneSecondCloseTheLiveSessionIdentity() throws Exception {
+        for (var candidate : List.of(process(120, false, CURRENT_USER, "/bin/claude", STARTED_AT),
+                process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT.plusSeconds(1)),
+                process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT.plusMillis(50)))) {
+            LocalClaudeSessionRegistry registry = mock(LocalClaudeSessionRegistry.class);
+            when(registry.read("fixture-epoch")).thenReturn(List.of(hook("SessionStart", STARTED_AT.toEpochMilli() + 10)));
+            var service = legacyService(true, () -> Stream.of(candidate), () -> CURRENT_USER, registry,
+                    java.time.Clock.fixed(STARTED_AT.plusSeconds(60), java.time.ZoneOffset.UTC));
+            var session = service.discoverAuthorized("fixture-epoch").sessions().get(0);
+            assertEquals("live", session.lifecycle()); assertEquals("real-fixture-session", session.sessionId());
+            assertFalse(session.processAlive()); assertNull(session.processId()); assertTrue(session.capabilities().isEmpty());
+        }
+        var registry = mock(LocalClaudeSessionRegistry.class);
+        when(registry.read("fixture-epoch")).thenReturn(List.of(hook("SessionEnd", STARTED_AT.toEpochMilli() + 10)));
+        var live = process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+        var ended = legacyService(true, () -> Stream.of(live), () -> CURRENT_USER, registry,
+                java.time.Clock.fixed(STARTED_AT.plusSeconds(60), java.time.ZoneOffset.UTC)).discoverAuthorized("fixture-epoch").sessions().get(0);
+        assertEquals("ended", ended.lifecycle()); assertEquals("real-fixture-session", ended.sessionId()); assertTrue(ended.capabilities().isEmpty());
+        assertTrue(ended.processAlive());
+    }
+
+    @Test
+    void missingOrRevokedHookSetupCannotFallBackToAProcessOnlineCompletion() throws Exception {
+        @SuppressWarnings("unchecked")
+        java.util.function.Supplier<Stream<ProcessHandle>> inventory = mock(java.util.function.Supplier.class);
+        LocalClaudeSessionRegistry registry = mock(LocalClaudeSessionRegistry.class);
+        when(registry.read("fixture-epoch")).thenThrow(new LocalClaudeSessionRegistry.SetupRequired());
+        var result = legacyService(true, inventory, () -> CURRENT_USER, registry, java.time.Clock.systemUTC()).discoverAuthorized("fixture-epoch");
+        assertEquals("setup_required", result.status()); assertTrue(result.processes().isEmpty()); assertTrue(result.sessions().isEmpty());
+        verify(inventory, never()).get();
+    }
+
+    @Test
+    void invalidOptionalPiRegistryIsReportedWithoutSuppressingClaudeOrConfirmedProcesses() throws Exception {
+        for (Exception failure : List.of(new java.io.IOException("fixture-private-path"),
+                new IllegalStateException("fixture-private-content"))) {
+            ProcessHandle claude = process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+            var registry = mock(LocalClaudeSessionRegistry.class);
+            var piRegistry = mock(LocalPiSessionRegistry.class);
+            when(registry.read("fixture-epoch")).thenReturn(List.of(hook("SessionStart", STARTED_AT.toEpochMilli() + 10)));
+            when(piRegistry.read("fixture-epoch")).thenThrow(failure);
+            var service = legacyService(true, () -> Stream.of(claude), () -> CURRENT_USER,
+                    registry, piRegistry, java.time.Clock.fixed(STARTED_AT.plusSeconds(60), java.time.ZoneOffset.UTC),
+                    pid -> Optional.empty(), pid -> { throw new AssertionError("Invalid Pi records must not bind a process"); });
+
+            var result = service.discoverAuthorized("fixture-epoch");
+
+            assertEquals("degraded", result.status());
+            assertEquals(1, result.processes().size());
+            assertEquals(1, result.sessions().size());
+            assertEquals("claude-code", result.sessions().get(0).agentKind());
+            assertEquals("live", result.sessions().get(0).lifecycle());
+            assertEquals(List.of(new com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.ObservationErrorDto(
+                    "pi-cli", "LOCAL_PI_REGISTRY_UNAVAILABLE")), result.observationErrors());
+            assertFalse(result.message().contains("fixture-private"));
+            assertTrue(result.sessions().get(0).observationOnly());
+            assertTrue(result.sessions().get(0).capabilities().isEmpty());
+        }
+    }
+
+    @Test
+    void invalidCodexIsIsolatedWithoutClearingValidClaudePiOrVerifiedProcesses() throws Exception {
+        for (Exception failure : List.of(new java.io.IOException("synthetic-private-path"),
+                new IllegalStateException("synthetic-private-content"))) {
+            var claude = process(120, true, CURRENT_USER, "/bin/claude", STARTED_AT);
+            var pi = process(121, true, CURRENT_USER, "/bin/node", STARTED_AT);
+            var registry = mock(LocalClaudeSessionRegistry.class);
+            var piRegistry = mock(LocalPiSessionRegistry.class);
+            var codexRegistry = mock(LocalCodexSessionRegistry.class);
+            when(registry.read("fixture-epoch")).thenReturn(List.of(hook("SessionStart", STARTED_AT.toEpochMilli() + 10)));
+            when(piRegistry.read("fixture-epoch")).thenReturn(List.of(new LocalPiSessionRegistry.Record(
+                    "b".repeat(64), "synthetic-pi-session", 121, STARTED_AT.getEpochSecond(), STARTED_AT.getNano(),
+                    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 13, STARTED_AT.toEpochMilli() + 10,
+                    STARTED_AT.toEpochMilli() + 20, "agent_start", "startup", null, "running", 2, null, null, null)));
+            when(codexRegistry.read("fixture-epoch")).thenThrow(failure);
+            var service = legacyService(true, () -> Stream.of(claude), () -> CURRENT_USER,
+                    registry, piRegistry, codexRegistry, java.time.Clock.fixed(STARTED_AT.plusSeconds(60), java.time.ZoneOffset.UTC),
+                    pid -> Optional.empty(), pid -> pid == 121 ? Optional.of(pi) : Optional.empty());
+            var result = service.discoverAuthorized("fixture-epoch");
+            assertEquals("degraded", result.status()); assertEquals(2, result.processes().size());
+            assertEquals(List.of("claude-code", "pi-cli"), result.sessions().stream().map(row -> row.agentKind()).sorted().toList());
+            assertTrue(result.sessions().stream().allMatch(row -> row.lifecycle().equals("live")));
+            assertEquals(List.of(new com.nexus.chat.dto.localagent.LocalAgentDiscoveryDtos.ObservationErrorDto(
+                    "codex", "LOCAL_CODEX_REGISTRY_UNAVAILABLE")), result.observationErrors());
+            assertFalse(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result).contains("synthetic-private"));
+            verify(claude.info(), never()).arguments(); verify(claude.info(), never()).commandLine();
+            verify(pi.info(), never()).arguments(); verify(pi.info(), never()).commandLine();
+        }
+    }
+
+    @Test
+    void claudeFailureDoesNotReadUnconsentedOptionalRegistriesOrProcessInventory() throws Exception {
+        var registry = mock(LocalClaudeSessionRegistry.class);
+        var piRegistry = mock(LocalPiSessionRegistry.class);
+        var codexRegistry = mock(LocalCodexSessionRegistry.class);
+        @SuppressWarnings("unchecked")
+        java.util.function.Supplier<Stream<ProcessHandle>> inventory = mock(java.util.function.Supplier.class);
+        when(registry.read("fixture-epoch")).thenThrow(new java.io.IOException("synthetic-private-content"));
+        var service = legacyService(true, inventory, () -> CURRENT_USER, registry, piRegistry, codexRegistry,
+                java.time.Clock.systemUTC(), pid -> Optional.empty(), pid -> Optional.empty());
+        assertEquals("degraded", service.discoverAuthorized("fixture-epoch").status());
+        verify(piRegistry, never()).read(anyString()); verify(codexRegistry, never()).read(anyString());
+        verify(inventory, never()).get();
+    }
+
+    private static LocalClaudeSessionRegistry.Record hook(String event, long firstSeen) {
+        return new LocalClaudeSessionRegistry.Record("a".repeat(64), "real-fixture-session", 120,
+                STARTED_AT.getEpochSecond(), STARTED_AT.getNano(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 7, firstSeen, firstSeen + 1,
+                event, event.equals("SessionEnd") ? "end" : "startup", null, null);
+    }
+
+    private static LocalAgentDiscoveryService enabled(ProcessHandle... processes) {
+        return legacyService(true, () -> Stream.of(processes), () -> CURRENT_USER);
+    }
+
+    private static ProcessHandle process(long pid, boolean alive, String user, String command, Instant start) {
+        ProcessHandle process = mock(ProcessHandle.class);
+        ProcessHandle.Info info = mock(ProcessHandle.Info.class);
+        when(process.pid()).thenReturn(pid);
+        when(process.isAlive()).thenReturn(alive);
+        when(process.info()).thenReturn(info);
+        when(info.user()).thenReturn(Optional.ofNullable(user));
+        when(info.command()).thenReturn(Optional.ofNullable(command));
+        when(info.startInstant()).thenReturn(Optional.ofNullable(start));
+        return process;
+    }
+    private static LocalAgentDiscoveryService legacyService(boolean enabled, Supplier<Stream<ProcessHandle>> inventory,
+            Supplier<String> user) {
+        return new LocalAgentDiscoveryService(enabled, inventory, user);
+    }
+
+    private static LocalAgentDiscoveryService legacyService(boolean enabled, Supplier<Stream<ProcessHandle>> inventory,
+            Supplier<String> user, LocalClaudeSessionRegistry claude, Clock clock) throws IOException {
+        return legacyService(enabled, inventory, user, claude, clock, pid -> Optional.empty());
+    }
+
+    private static LocalAgentDiscoveryService legacyService(boolean enabled, Supplier<Stream<ProcessHandle>> inventory,
+            Supplier<String> user, LocalClaudeSessionRegistry claude, Clock clock,
+            LongFunction<Optional<ProcessHandle>> claudeLookup) throws IOException {
+        return legacyService(enabled, inventory, user, claude, null, null, clock, claudeLookup, pid -> Optional.empty());
+    }
+
+    private static LocalAgentDiscoveryService legacyService(boolean enabled, Supplier<Stream<ProcessHandle>> inventory,
+            Supplier<String> user, LocalClaudeSessionRegistry claude, LocalPiSessionRegistry pi, Clock clock,
+            LongFunction<Optional<ProcessHandle>> claudeLookup, LongFunction<Optional<ProcessHandle>> piLookup) throws IOException {
+        return legacyService(enabled, inventory, user, claude, pi, null, clock, claudeLookup, piLookup);
+    }
+
+    private static LocalAgentDiscoveryService legacyService(boolean enabled, Supplier<Stream<ProcessHandle>> inventory,
+            Supplier<String> user, LocalClaudeSessionRegistry claude, LocalPiSessionRegistry pi, LocalCodexSessionRegistry codex,
+            Clock clock, LongFunction<Optional<ProcessHandle>> claudeLookup, LongFunction<Optional<ProcessHandle>> piLookup) throws IOException {
+        if (claude != null) {
+            when(claude.isAuthorizedForEpoch(anyString())).thenReturn(true);
+            when(claude.consentForEpoch(anyString())).thenReturn(Optional.of(new ProductConsent(false, false)));
+        }
+        if (pi != null) {
+            boolean consented = mockingDetails(pi).getStubbings().stream().anyMatch(stub -> stub.getInvocation().getMethod().getName().equals("read"));
+            when(pi.isAuthorizedForEpoch(anyString())).thenReturn(consented);
+            when(pi.consentForEpoch(anyString())).thenReturn(consented ? Optional.of(new ProductConsent(false, false)) : Optional.empty());
+        }
+        if (codex != null) {
+            boolean consented = mockingDetails(codex).getStubbings().stream().anyMatch(stub -> stub.getInvocation().getMethod().getName().equals("read"));
+            when(codex.consentForEpoch(anyString())).thenReturn(consented ? Optional.of(new ProductConsent(false, false)) : Optional.empty());
+        }
+        LongFunction<Optional<ProcessHandle>> runtime = pid -> {
+            try (Stream<ProcessHandle> snapshot = inventory.get()) {
+                Optional<ProcessHandle> candidate = snapshot.filter(process -> process.pid() == pid).findFirst();
+                if (candidate.isPresent()) return candidate;
+            }
+            return claudeLookup.apply(pid).or(() -> piLookup.apply(pid));
+        };
+        return new LocalAgentDiscoveryService(enabled, inventory, user, claude, pi, codex, clock,
+                runtime, runtime, pid -> Optional.empty(), pid -> runtime.apply(pid).map(process -> {
+                    ProcessHandle.Info info = process.info(); Instant start = info.startInstant().orElseThrow();
+                    String command = info.command().orElseThrow();
+                    return new NativeProcessMetadata(pid, 0, start.getEpochSecond(), start.getNano(),
+                            command.substring(command.lastIndexOf('/') + 1), command);
+                }));
     }
 }

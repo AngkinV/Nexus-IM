@@ -1,5 +1,6 @@
 package com.nexus.chat.dto.localagent;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 
 public final class LocalAgentDiscoveryDtos {
@@ -7,11 +8,16 @@ public final class LocalAgentDiscoveryDtos {
     }
 
     public record DiscoveryResponse(String status, String message, List<ProcessDto> processes, List<SessionDto> sessions,
-                                    List<ObservationErrorDto> observationErrors) {
+                                    List<ObservationErrorDto> observationErrors,
+                                    @JsonInclude(JsonInclude.Include.NON_NULL) String authorizationEpoch) {
         public DiscoveryResponse {
             processes = List.copyOf(processes);
             sessions = List.copyOf(sessions);
             observationErrors = List.copyOf(observationErrors);
+        }
+        public DiscoveryResponse(String status, String message, List<ProcessDto> processes, List<SessionDto> sessions,
+                                 List<ObservationErrorDto> observationErrors) {
+            this(status, message, processes, sessions, observationErrors, null);
         }
         public DiscoveryResponse(String status, String message, List<ProcessDto> processes, List<SessionDto> sessions) {
             this(status, message, processes, sessions, List.of());
@@ -34,8 +40,24 @@ public final class LocalAgentDiscoveryDtos {
                              String instanceId, long lifecycleGeneration, String processId, boolean processAlive,
                              String event, String startSource, String startedAt, String observedAt,
                              String taskState, List<String> capabilities, boolean observationOnly,
-                             String cwd, String sessionFile, String controllingTty) {
+                             String cwd, String sessionFile, String controllingTty,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String authorizationEpoch) {
         public SessionDto { capabilities = List.copyOf(capabilities); }
+        public SessionDto(String id, String agentKind, String sessionId, String lifecycle, String source,
+                          String instanceId, long lifecycleGeneration, String processId, boolean processAlive,
+                          String event, String startSource, String startedAt, String observedAt,
+                          String taskState, List<String> capabilities, boolean observationOnly,
+                          String cwd, String sessionFile, String controllingTty) {
+            this(id, agentKind, sessionId, lifecycle, source, instanceId, lifecycleGeneration, processId, processAlive,
+                    event, startSource, startedAt, observedAt, taskState, capabilities, observationOnly, cwd, sessionFile, controllingTty, null);
+        }
+        public SessionDto(String id, String agentKind, String sessionId, String lifecycle, String source,
+                          String instanceId, long lifecycleGeneration, String processId, boolean processAlive,
+                          String event, String startSource, String startedAt, String observedAt,
+                          String taskState, List<String> capabilities, boolean observationOnly, String authorizationEpoch) {
+            this(id, agentKind, sessionId, lifecycle, source, instanceId, lifecycleGeneration, processId, processAlive,
+                    event, startSource, startedAt, observedAt, taskState, capabilities, observationOnly, null, null, null, authorizationEpoch);
+        }
         public SessionDto(String id, String agentKind, String sessionId, String lifecycle, String source,
                           String instanceId, long lifecycleGeneration, String processId, boolean processAlive,
                           String event, String startSource, String startedAt, String observedAt,

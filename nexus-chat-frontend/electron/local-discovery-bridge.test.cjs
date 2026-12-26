@@ -554,12 +554,12 @@ test('Codex lifecycle profile accepts only its verified released version and dro
   for (const version of ['codex-cli 0.124.0', 'codex-cli 0.174.0', 'codex-cli 0.173.0-dev', 'unknown']) {
     assert.equal(D.supportedVersion(version), false)
   }
-  const input = CH.parseInput(Buffer.from(JSON.stringify({ session_id: 'codex-test', hook_event_name: 'SessionStart', source: 'startup',
+  const input = CH.parseNativeInput(Buffer.from(JSON.stringify({ session_id: 'codex-test', hook_event_name: 'SessionStart', source: 'startup',
     cwd: '/workspace', transcript_path: '/never-opened', prompt: 'never-retained', input_messages: ['never-retained'] })))
   assert.deepEqual(input, { sessionId: 'codex-test', event: 'SessionStart', source: 'startup', cwd: '/workspace' })
-  assert.deepEqual(CH.parseInput(Buffer.from('{"session_id":"codex-test","hook_event_name":"SessionEnd","reason":"other"}')),
+  assert.deepEqual(CH.parseNativeInput(Buffer.from('{"session_id":"codex-test","hook_event_name":"SessionEnd","reason":"other"}')),
     { sessionId: 'codex-test', event: 'SessionEnd', source: 'end' })
-  assert.throws(() => CH.parseInput(Buffer.from('{"session_id":"codex-test","type":"agent-turn-complete"}')), /SCHEMA_UNSUPPORTED/)
+  assert.throws(() => CH.parseNativeInput(Buffer.from('{"session_id":"codex-test","type":"agent-turn-complete"}')), /SCHEMA_UNSUPPORTED/)
   const original = { description: 'user hooks', hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'user-hook' }] }],
     SessionEnd: [{ hooks: [{ type: 'command', command: 'nexus-owned' }, { type: 'command', command: 'user-end' }] }] }, trust: 'user-value' }
   assert.deepEqual(D.strip(D.hooksConfig(Buffer.from(JSON.stringify(original))), 'nexus-owned'), { ...original,
