@@ -88,7 +88,7 @@ function clearOwnedRecords(p) {
   const owned = names.map(name => {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new Error('CODEX_HOOK_INVALID_REGISTRY')
     const file = path.join(p.codexSessions, name), bytes = F.readBytes(file, 16384), row = JSON.parse(bytes.toString('utf8'))
-    if (!H.validRecord(row) || name !== F.sessionKey(row.sessionId, row.pid, row.processStartEpochSeconds, row.processStartNanos) + '.json') {
+    if (!H.validNativeRecord(row) || name !== F.sessionKey(row.sessionId, row.pid, row.processStartEpochSeconds, row.processStartNanos) + '.json') {
       throw new Error('CODEX_HOOK_INVALID_REGISTRY')
     }
     return { file, hash: F.digest(bytes) }

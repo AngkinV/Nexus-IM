@@ -41,6 +41,9 @@ beforeEach(() => {
   storage.set('token', 'terminal-test-token')
   storage.set('user', JSON.stringify({ id: 7, nickname: 'Tester' }))
   setActivePinia(createPinia())
+  const user = useUserStore()
+  user.token = storage.get('token')
+  user.currentUser = { id: 7, nickname: 'Tester' }
 })
 
 afterEach(() => {
@@ -136,6 +139,30 @@ test('local lists display only live authorized session identities and reject acc
   await store.refreshLocalProcesses()
   assert.equal(store.liveLocalSessions.length, 0)
   assert.equal(store.localDiscovery.status, 'forbidden')
+})
+
+test('independent native reads remain usable after connector inventory fails without hiding its error', async () => {
+  const store = useExternalTerminalStore()
+  const failure = Object.assign(new Error('connector inventory unavailable'), { status: 503 })
+  terminalAPI.hosts = async () => { throw failure }
+  terminalAPI.list = async () => { throw failure }
+  let nativeSetupReads = 0, nativeSessionReads = 0
+  terminalAPI.localDiscoverySetup = async () => { nativeSetupReads++; return localSetupFixture() }
+  const session = localSessionFixture('claude-code')
+  terminalAPI.localProcesses = async () => { nativeSessionReads++; return localSnapshotFixture([session]) }
+  assert.equal((await store.refresh()).ok, false)
+  assert.equal(nativeSetupReads, 0)
+  assert.equal(nativeSessionReads, 0)
+  await store.refreshLocalSetup()
+  await store.refreshLocalProcesses()
+  assert.equal(nativeSetupReads, 1)
+  assert.equal(nativeSessionReads, 1)
+  assert.equal(store.localDiscovery.status, 'ready')
+  assert.equal(store.localLiveSessionCount, 1)
+  assert.equal(store.liveLocalSessions[0].sessionId, session.sessionId)
+  assert.equal(store.serviceState, 'disabled')
+  assert.equal(store.error, failure.message)
+  assert.equal(store.targets.length, 0)
 })
 
 test('focus IPC forwards exact reported identity with owner and epoch, never remote commands', async () => {
@@ -256,11 +283,12 @@ test('initial state reports zero online terminals and switches stay off', () => 
 })
 
 test('disabled (503) and unauthorized (401/403) backend states keep switches off and report truthfully', async () => {
-  const disabledError = Object.assign(new Error('Terminal disabled'), {
-    response: { status: 503, data: { code: 'TERMINAL_DISABLED', message: 'Terminal observation is disabled' } }
+  const disabledError = Object.assign(new Error('Terminal observation is disabled'), {
+    status: 503,
+    code: 'TERMINAL_DISABLED'
   })
-  terminalAPI.listHosts = async () => { throw disabledError }
-  terminalAPI.listTargets = async () => { throw disabledError }
+  terminalAPI.hosts = async () => { throw disabledError }
+  terminalAPI.list = async () => { throw disabledError }
 
   const store = useExternalTerminalStore()
   await store.refresh()
@@ -270,40 +298,28 @@ test('disabled (503) and unauthorized (401/403) backend states keep switches off
   assert.equal(store.localConnected, false)
   assert.equal(store.remoteConnected, false)
 
-  const authError = Object.assign(new Error('Unauthorized'), {
-    response: { status: 403, data: { message: 'Forbidden' } }
-  })
-  terminalAPI.listHosts = async () => { throw authError }
-  terminalAPI.listTargets = async () => { throw authError }
+  const authError = Object.assign(new Error('Forbidden'), { status: 403, code: 'HTTP_403' })
+  terminalAPI.hosts = async () => { throw authError }
+  terminalAPI.list = async () => { throw authError }
   await store.refresh()
   assert.equal(store.serviceState, 'unauthorized')
 })
 
 test('groups dynamic arbitrary-count targets strictly by Java location (local vs remote) and rejects unsupported faking', async () => {
-  terminalAPI.listHosts = async () => ({
-    data: {
-      code: 'OK',
-      data: {
-        hosts: [
-          { hostId: 'h-local', name: 'macbook', location: 'local', connectionState: 'connected', hostEpoch: 'ep-L1', registered: true },
-          { hostId: 'h-remote', name: 'build-box', location: 'remote', connectionState: 'connected', hostEpoch: 'ep-R1', registered: true }
-        ]
-      }
-    }
+  terminalAPI.hosts = async () => ({
+    hosts: [
+      { hostId: 'h-local', name: 'macbook', location: 'local', connectionState: 'connected', hostEpoch: 'ep-L1', registered: true },
+      { hostId: 'h-remote', name: 'build-box', location: 'remote', connectionState: 'connected', hostEpoch: 'ep-R1', registered: true }
+    ]
   })
-  terminalAPI.listTargets = async () => ({
-    data: {
-      code: 'OK',
-      data: {
-        targets: [
-          { targetId: 't-1', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'claude_code', name: 'Claude CLI', connectionState: 'disconnected', taskState: 'unsupported', unsupportedReason: 'Plain Claude Code CLI does not expose attach control' },
-          { targetId: 't-2', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'codex', name: 'Codex #1', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-L1', instanceId: 'i-2', targetGeneration: 1 },
-          { targetId: 't-3', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'gemini', name: 'Gemini #1', connectionState: 'connected', taskState: 'idle', hostEpoch: 'ep-L1', instanceId: 'i-3', targetGeneration: 1 },
-          { targetId: 't-4', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'opencode', name: 'OpenCode #1', connectionState: 'connected', taskState: 'idle', hostEpoch: 'ep-L1', instanceId: 'i-4', targetGeneration: 1 },
-          { targetId: 't-5', hostId: 'h-remote', hostName: 'build-box', location: 'remote', kind: 'codex', name: 'Remote Codex', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-R1', instanceId: 'i-5', targetGeneration: 2 }
-        ]
-      }
-    }
+  terminalAPI.list = async () => ({
+    targets: [
+      { targetId: 't-1', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'claude_code', name: 'Claude CLI', connectionState: 'disconnected', taskState: 'unsupported', unsupportedReason: 'Plain Claude Code CLI does not expose attach control' },
+      { targetId: 't-2', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'codex', name: 'Codex #1', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-L1', instanceId: 'i-2', targetGeneration: 1 },
+      { targetId: 't-3', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'gemini', name: 'Gemini #1', connectionState: 'connected', taskState: 'idle', hostEpoch: 'ep-L1', instanceId: 'i-3', targetGeneration: 1 },
+      { targetId: 't-4', hostId: 'h-local', hostName: 'macbook', location: 'local', kind: 'opencode', name: 'OpenCode #1', connectionState: 'connected', taskState: 'idle', hostEpoch: 'ep-L1', instanceId: 'i-4', targetGeneration: 1 },
+      { targetId: 't-5', hostId: 'h-remote', hostName: 'build-box', location: 'remote', kind: 'codex', name: 'Remote Codex', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-R1', instanceId: 'i-5', targetGeneration: 2 }
+    ]
   })
 
   const store = useExternalTerminalStore()
@@ -324,27 +340,58 @@ test('groups dynamic arbitrary-count targets strictly by Java location (local vs
   assert.equal(store.groupedOnlineCli.reduce((n, group) => n + group.targets.length, 0), 4)
 })
 
+test('missing target binding records a fixed error while clearing selection and retaining the cached draft', async () => {
+  const store = useExternalTerminalStore()
+  const target = { targetId: 'binding-target', hostId: 'remote-host', location: 'remote', kind: 'codex',
+    hostEpoch: 'host-epoch', instanceId: 'binding-instance', targetGeneration: 1 }
+  store.targets = [target]
+  terminalAPI.detail = async () => assert.fail('Unbound targets must not read detail')
+  terminalAPI.events = async () => assert.fail('Unbound targets must not read events')
+  for (const field of ['targetId', 'instanceId', 'hostEpoch', 'targetGeneration']) {
+    assert.equal(store.selectTarget(target), target.targetId)
+    const cached = store.pane
+    cached.draft = 'preserved unsent draft'
+    assert.equal(await store.loadTargetEvents({ ...target, [field]: null }), false)
+    assert.equal(store.selectedTargetId, null)
+    assert.equal(store.error, 'TERMINAL_TARGET_BINDING_REQUIRED')
+    assert.equal(cached.draft, 'preserved unsent draft')
+  }
+  terminalAPI.detail = async () => target
+  terminalAPI.events = async () => ({ targetId: target.targetId, hostEpoch: target.hostEpoch,
+    instanceId: target.instanceId, targetGeneration: target.targetGeneration,
+    cursor: 0, firstCursor: 0, gap: false, hasMore: false, nextCursor: '', events: [] })
+  terminalAPI.receipts = async () => ({ receipts: [] })
+  assert.equal(await store.loadTargetEvents(target), true)
+  assert.equal(store.error, '')
+  assert.equal(store.pane.draft, 'preserved unsent draft')
+})
+
 test('switching targets clears prior events immediately and guards against late responses, targetGeneration bumps, and account switches', async () => {
   const targetA = { targetId: 't-a', hostId: 'h-remote', location: 'remote', kind: 'codex', name: 'Target A', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-1', instanceId: 'inst-a', targetGeneration: 1 }
   const targetB = { targetId: 't-b', hostId: 'h-remote', location: 'remote', kind: 'codex', name: 'Target B', connectionState: 'connected', taskState: 'running', hostEpoch: 'ep-1', instanceId: 'inst-b', targetGeneration: 4 }
+  let reportedB = targetB
 
-  terminalAPI.listHosts = async () => ({ data: { code: 'OK', data: { hosts: [{ hostId: 'h-remote', location: 'remote', connectionState: 'connected', hostEpoch: 'ep-1', registered: true }] } } })
-  terminalAPI.listTargets = async () => ({ data: { code: 'OK', data: { targets: [targetA, targetB] } } })
+  terminalAPI.hosts = async () => ({
+    hosts: [{ hostId: 'h-remote', location: 'remote', connectionState: 'connected', hostEpoch: 'ep-1', registered: true }]
+  })
+  terminalAPI.list = async () => ({ targets: [targetA, targetB] })
+  terminalAPI.detail = async targetId => targetId === targetA.targetId ? targetA : reportedB
+  terminalAPI.receipts = async () => ({ receipts: [] })
 
   const pendingA = Promise.withResolvers()
-  terminalAPI.getTargetEvents = async (targetId, params) => {
+  terminalAPI.events = async (targetId, _hostEpoch, _instanceId, targetGeneration) => {
     if (targetId === 't-a') return pendingA.promise
     assert.equal(targetId, 't-b')
-    assert.equal(params.targetGeneration, 4)
+    assert.equal(targetGeneration, reportedB.targetGeneration)
+    if (targetGeneration === 5) return {
+      targetId: 't-b', hostEpoch: 'ep-1', instanceId: 'inst-b', targetGeneration: 5,
+      cursor: 0, firstCursor: 0, gap: false, hasMore: false, nextCursor: '', events: []
+    }
     return {
-      data: {
-        code: 'OK',
-        data: {
-          targetId: 't-b', hostEpoch: 'ep-1', instanceId: 'inst-b', targetGeneration: 4,
-          gap: false, hasMore: false, nextCursor: 'cur-b',
-          events: [{ cursor: 20, sequence: 20, instanceId: 'inst-b', type: 'output', text: 'from B' }]
-        }
-      }
+      targetId: 't-b', hostEpoch: 'ep-1', instanceId: 'inst-b', targetGeneration: 4,
+      cursor: 20, firstCursor: 20,
+      gap: false, hasMore: false, nextCursor: 'cur-b',
+      events: [{ cursor: 20, sequence: 20, instanceId: 'inst-b', type: 'output', text: 'from B' }]
     }
   }
 
@@ -352,6 +399,7 @@ test('switching targets clears prior events immediately and guards against late 
   await store.refresh()
 
   const loadA = store.loadTargetEvents(targetA)
+  await nextTick()
   // Switch to B while A is still in flight; old content must clear and late A result must be ignored.
   const okB = await store.loadTargetEvents(targetB)
   assert.equal(okB, true)
@@ -359,14 +407,10 @@ test('switching targets clears prior events immediately and guards against late 
   assert.deepEqual(store.targetEvents.map(e => e.text), ['from B'])
 
   pendingA.resolve({
-    data: {
-      code: 'OK',
-      data: {
-        targetId: 't-a', hostEpoch: 'ep-1', instanceId: 'inst-a', targetGeneration: 1,
-        gap: true, hasMore: false,
-        events: [{ cursor: 1, sequence: 1, instanceId: 'inst-a', type: 'output', text: 'stale from A' }]
-      }
-    }
+    targetId: 't-a', hostEpoch: 'ep-1', instanceId: 'inst-a', targetGeneration: 1,
+    cursor: 1, firstCursor: 1,
+    gap: true, hasMore: false,
+    events: [{ cursor: 1, sequence: 1, instanceId: 'inst-a', type: 'output', text: 'stale from A' }]
   })
   const okA = await loadA
   assert.equal(okA, false)
@@ -374,16 +418,15 @@ test('switching targets clears prior events immediately and guards against late 
   assert.deepEqual(store.targetEvents.map(e => e.text), ['from B'])
 
   // If refresh reports a newer targetGeneration for t-b, stale events must be purged.
-  terminalAPI.listTargets = async () => ({
-    data: { code: 'OK', data: { targets: [{ ...targetB, targetGeneration: 5 }] } }
-  })
+  reportedB = { ...targetB, targetGeneration: 5 }
+  terminalAPI.list = async () => ({ targets: [reportedB] })
   await store.refresh()
   assert.equal(store.targetEvents.length, 0)
   assert.equal(store.eventsCursor, '')
 
   // Account switch clears all hosts, targets, selection, and events synchronously.
   const user = useUserStore()
-  user.setUser({ id: 99, nickname: 'Other User' })
+  user.currentUser = { id: 99, nickname: 'Other User' }
   await nextTick()
   assert.equal(store.targets.length, 0)
   assert.equal(store.hosts.length, 0)
