@@ -35,7 +35,7 @@ from .artifacts import ArtifactError, extract_artifacts
 from .checkpoint import ModelLifecycleError, ModelRuntimeOwner, RunRecord, RunStore, WorkbenchModelInput, WorkbenchSystemInput, WorkbenchRunOwner, WorkbenchModelResult, WorkbenchRegistryError, open_run_store, thread_id_for
 from .efficiency.budgets import AdmissionController, BudgetLimits, RunBudget, resolve_model_budget
 from .efficiency.context import ContextBudget
-from .efficiency.jcs import jcs_sha256
+from .efficiency.jcs import jcs_bytes, jcs_sha256
 from .efficiency.results import BudgetLimited
 from .efficiency.workbench_transport import WorkbenchTransport, WorkbenchTransportError
 from .collaboration import run_collaboration
@@ -1946,12 +1946,12 @@ async def _workbench_source_boundary(
         result = await graph.ainvoke(execution.initial_state())
         for event in published:
             yield event
-        answer = "\n".join(node["text"] for node in result["nodes"].values() if node["text"].strip())
-        if answer:
-            yield Event("delta", {"text": answer})
+        output = result["output"]
+        answer = jcs_bytes(output["payload"]).decode() if output["kind"] == "WorkbenchCacheHit" else output["text"]
+        yield Event("delta", {"text": answer})
         run_usage = await store.workbench_run_usage(owner)
         yield Event("usage", {"usageScope": "run", **run_usage})
-        yield Event("done", {"finishReason": "stop", "resumable": retained})
+        yield Event("done", {"finishReason": "stop", "resumable": False})
     except (WorkbenchTransportError, WorkbenchRegistryError, ModelLifecycleError, NotReady) as error:
         reason = getattr(error, "reason", str(error))
         yield Event("stage", {"stage": "workbench_graph_execution", "status": "blocked",

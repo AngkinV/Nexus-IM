@@ -73,7 +73,7 @@ public final class WorkbenchRuntimePorts {
         /** Confirm all required logical results/ordinary final answer from the
          * actual registered RunStore and durable budget outcome, without
          * forcing a plain ModelResponse into SummaryResultRef or inventing done. */
-        void requireJobCompletion(WorkbenchResourceGuard.Context caller,ObjectNode ownedLogicalPlan);
+        ObjectNode requireJobCompletion(WorkbenchResourceGuard.Context caller,ObjectNode ownedLogicalPlan);
         /** Read only the existing authenticated durable completion mirror; no
          * RPC/model/SDK while a Java source/manifest transaction is open. */
         boolean jobCompletionObserved(WorkbenchResourceGuard.Context caller,ObjectNode ownedLogicalPlan);

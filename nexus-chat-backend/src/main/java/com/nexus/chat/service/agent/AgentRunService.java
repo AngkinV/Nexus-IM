@@ -11,6 +11,7 @@ import com.nexus.chat.service.agent.workbench.WorkbenchJson;
 import com.nexus.chat.dto.agent.AgentSessionAndChatDtos;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
+import com.nexus.chat.model.AgentSessionActorBinding;
 import com.nexus.chat.model.agent.AgentRunRecord;
 import com.nexus.chat.repository.agent.AgentRunRecordRepository;
 import com.nexus.chat.repository.agent.AgentSessionRepository;
@@ -214,6 +215,8 @@ public class AgentRunService {
                     AgentRunRecord record=owned(actor,session,run);
                     Map<String,Object> payload=workingCopy(run,record);
                     payload.put("workbenchRun",mapper.convertValue(accepted.run(),Map.class));
+                    var publication = captureWorkbenchAuthor(actor, session, run, request);
+                    if (publication != null) payload.put("workbenchMessageContext", publication);
                     if(request.getProviderId()!=null)payload.put("providerRef",Map.of("providerId",request.getProviderId()));
                     payload.put("workbenchControl",mapper.convertValue(accepted.control(),Map.class));
                     payload.put("workbenchTaskRequest",mapper.convertValue(accepted.task(),Map.class));
@@ -783,13 +786,37 @@ public class AgentRunService {
         var provider = messageProviders.resolveForRequest(owner, binding.providerId()).orElseThrow(AgentRunService::replyDenied);
         if (!binding.providerId().equals(provider.id()) || !binding.modelName().equals(provider.defaultModel())
                 || provider.provider() == null || provider.provider().isBlank()) throw replyDenied();
+        return messageContext(owner, session, run, binding, provider, scope, references);
+    }
+
+    private Map<String,Object> captureWorkbenchAuthor(Long owner, String session, String run,
+            AgentSessionAndChatDtos.SessionChatRequest request) {
+        if (participantSchema == null || !participantSchema.enabled()
+                || request.getOperationType() != com.nexus.chat.dto.agent.AgentEnums.OperationType.CHAT_SUMMARY
+                || !request.getWorkbench().goals().equals(List.of("summary"))) return null;
+        var binding = messageActors.lockStoredSessionActorBinding(session, owner).orElse(null);
+        var scope = request.getAuthorizedScope();
+        if (binding == null
+                || !binding.targetChatId().equals(ownedSession(owner, session).getBoundChatId())
+                || !scope.chatIds().contains(binding.targetChatId())
+                || messageActors.findActiveActor(binding.agentId()).isEmpty()
+                || !messageActors.isParticipant(binding.targetChatId(), binding.agentId())) return null;
+        var provider = messageProviders.resolveForRequest(owner, request.getProviderId()).orElse(null);
+        if (provider == null || !binding.providerId().equals(provider.id()) || !binding.modelName().equals(provider.defaultModel())) return null;
+        var context = messageContext(owner, session, run, binding, provider, scope, null);
+        context.put("providerRevision", provider.revision());
+        return context;
+    }
+
+    private Map<String,Object> messageContext(Long owner, String session, String run, AgentSessionActorBinding binding,
+            AgentProviderService.ResolvedProvider provider, ScopeDtos.AuthorizedScope scope, ReplyReferences references) {
         Long source = references == null ? null : references.sourceMessageId();
         Long reply = references == null ? null : references.replyToMessageId();
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("schemaVersion", 1); context.put("ownerUserId", owner);
         context.put("sessionId", session); context.put("runId", run);
-        context.put("targetChatId", binding.targetChatId()); context.put("actorType", actor.author().type().name());
-        context.put("actorId", actor.id()); context.put("actorBindingVersion", binding.bindingVersion());
+        context.put("targetChatId", binding.targetChatId()); context.put("actorType", "AGENT");
+        context.put("actorId", binding.agentId()); context.put("actorBindingVersion", binding.bindingVersion());
         context.put("bindingCreatedAt", binding.createdAt().toString());
         context.put("providerId", binding.providerId()); context.put("modelName", binding.modelName());
         context.put("providerAdapter", provider.provider());
@@ -1138,6 +1165,7 @@ public class AgentRunService {
             out.put("validatedLogicalPlan", payload.get("workbenchPlan"));
             out.put("retryConfirmation", payload.get("workbenchRetryConfirmation"));
             out.put("registeredSystemNodes", wb.getOrDefault("registeredSystemNodes", List.of()));
+            out.put("nodeBindingsHash", wb.get("nodeBindingsHash"));
             out.put("nodeScopes", wb.getOrDefault("nodeScopes", Map.of()));
             return mapper.valueToTree(out);
         }
@@ -1457,6 +1485,14 @@ public class AgentRunService {
                 for (String field : List.of("version", "executionMode", "goals", "historyMode", "mediaPolicy", "roleProfileIds"))
                     request.put(field, workbench.get(field));
                 view.put("workbench", request);
+                if (payload.get("workbenchMessageContext") instanceof Map<?, ?> context
+                        && "done".equals(record.getStatus()) && record.getFinishedAt() != null
+                        && participantSchema != null && participantSchema.enabled()) {
+                    var snapshots = mapper.valueToTree(workbench.get("snapshots"));
+                    view.put("workbenchPublication", Map.of("actorId",context.get("actorId"),
+                            "targetChatId",context.get("targetChatId"), "chatIds",mapper.valueToTree(payload.get("scope")).get("chatIds"),
+                            "timeRange",snapshots.get(0).get("boundaryTimeRange")));
+                }
             }
             view.put("attachmentRefs", payload.get("attachmentRefs"));
             view.put("traceId", payload.get("traceId") != null ? payload.get("traceId") : payload.get("resumeTraceId"));
@@ -1475,8 +1511,8 @@ public class AgentRunService {
         }
     }
 
-    private void ownedSession(Long userId, String sessionId) {
-        sessions.findBySessionIdAndUserId(sessionId, userId)
+    private com.nexus.chat.model.agent.AgentSession ownedSession(Long userId, String sessionId) {
+        return sessions.findBySessionIdAndUserId(sessionId, userId)
                 .orElseThrow(() -> new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "No permission for this session"));
     }
 

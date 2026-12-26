@@ -338,7 +338,7 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
     }
 
     @Override
-    public void requireJobCompletion(WorkbenchResourceGuard.Context caller, ObjectNode ownedLogicalPlan) {
+    public ObjectNode requireJobCompletion(WorkbenchResourceGuard.Context caller, ObjectNode ownedLogicalPlan) {
         outsideTransaction();
         // A previous mirror locates a real owned step; it is never completion
         // authority. Fetch a fresh fixed signed query before entering owner TX.
@@ -353,7 +353,9 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
         ObjectNode route = WorkbenchJson.parse(db.mapper(), raw(previous.get("unitRouteRaw")));
         ObjectNode step = WorkbenchJson.object(previous.get("stepContext"), "input_proof_mismatch");
         requireApprovedRouteStep(caller, route, step);
-        if (!jobCompletionObserved(caller, ownedLogicalPlan)) throw unavailable("workbench_job_completion_not_provided");
+        ObjectNode verified = verifiedCompletion(caller, ownedLogicalPlan);
+        if (verified == null) throw unavailable("workbench_job_completion_not_provided");
+        return verified;
     }
 
     private void requireJobUnit(WorkbenchResourceGuard.Context caller, String nodeId, ObjectNode unit, long observedAt) {
@@ -381,13 +383,15 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
                 "coverage","logicalInputCoverage","producerAttemptId","committerAttemptId"})
             WorkbenchJson.same(receipt.get(key),unit.get(key),"summary_result_invalid");
         WorkbenchJson.same(receipt.get("callFingerprint"),unit.get("inputFingerprint"),"summary_result_invalid");
-        WorkbenchJson.same(receipt.get("producerCallId"),unit.get("runtimeCallId"),"summary_result_invalid");
+        boolean cached = "cache_hit".equals(receipt.path("producerKind").asText());
+        if (!receipt.path("producerKind").asText().equals(unit.path("producerKind").asText("model_call")))
+            throw WorkbenchException.fail("summary_result_invalid");
         WorkbenchJson.same(receipt.get("inputVerificationId"),unit.get("inputVerificationId"),"summary_result_invalid");
         WorkbenchJson.same(receipt.get("stableSourceRefsHash"),unit.get("sourceRefsHash"),"summary_result_invalid");
         WorkbenchJson.same(receipt.get("stableSourceRefsCount"),unit.get("sourceRefsCount"),"summary_result_invalid");
         WorkbenchJson.integer(unit.get("sourceRefsCount"),0,32768,"summary_result_invalid");
         for (String key : new String[]{"receiptDigest","semanticPayloadSha256","sourceRefsHash","inputFingerprint",
-                "modelResultHash","finishResponseSHA256"}) WorkbenchJson.hash(unit.get(key));
+                "finishResponseSHA256"}) WorkbenchJson.hash(unit.get(key));
         ObjectNode completion = WorkbenchJson.object(receipt.get("completionVerification"),"summary_result_invalid");
         crypto.verifySigned("WBCV1",completion,"permitSignature");
         var originalRow = db.row("SELECT receipt_json FROM agent_workbench_input_verification WHERE verification_id=? AND actor_user_id=? "
@@ -400,6 +404,27 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
         WorkbenchJson.same(original.get("stepId"),step.get("stepId"),"input_proof_mismatch");
         WorkbenchJson.same(original.get("jobStepSeq"),step.get("jobStepSeq"),"input_proof_mismatch");
         WorkbenchJson.same(original.get("attemptId"),unit.get("producerAttemptId"),"input_proof_mismatch");
+        JsonNode logical = saved.get("logical_output_json") == null ? db.mapper().nullNode() : db.tree(saved.get("logical_output_json"));
+        WorkbenchJson.same(logical,unit.get("logicalOutput"),"summary_result_invalid");
+        if (cached) {
+            for (String key : new String[]{"cacheHitReceiptId", "completionVerificationId"}) {
+                WorkbenchJson.same(receipt.get(key), unit.get(key), "summary_result_invalid");
+                WorkbenchJson.same(receipt.get(key), completion.get(key), "summary_result_invalid");
+            }
+            var proof = db.row("SELECT response_json FROM agent_workbench_operation_receipt "
+                    + "WHERE actor_user_id=? AND run_id=? AND operation_kind='cache.hit' AND operation_id=?",
+                    caller.caller().actorUserId(), caller.caller().runId(), WorkbenchJson.id(unit.get("cacheHitReceiptId")));
+            if (proof == null) throw WorkbenchException.fail("summary_result_invalid");
+            ObjectNode hit = db.tree(proof.get("response_json"));
+            crypto.verifySigned("WBCH1", hit, "receiptSignature");
+            if (!CanonicalJsonV3.hash(hit).equals(WorkbenchJson.hash(unit.get("cacheHitReceiptDigest"))))
+                throw WorkbenchException.fail("summary_result_invalid");
+            for (String key : new String[]{"cacheHitReceiptId", "actorUserId", "runId", "inputVerificationId",
+                    "semanticPayloadSha256", "summaryNodeId", "unitRouteHash", "stableSourceRefsHash"})
+                WorkbenchJson.same(receipt.get(key), hit.get(key), "summary_result_invalid");
+            return;
+        }
+        WorkbenchJson.same(receipt.get("producerCallId"),unit.get("runtimeCallId"),"summary_result_invalid");
         long issued = WorkbenchJson.integer(original.get("issuedAt"),1,Long.MAX_VALUE-1,"input_proof_mismatch");
         long expiry = WorkbenchJson.integer(original.get("expiresAt"),issued+1,Long.MAX_VALUE,"input_proof_mismatch");
         long claimed = WorkbenchJson.integer(unit.get("modelClaimedAt"),issued,expiry-1,"input_proof_mismatch");
@@ -419,12 +444,14 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
                 || !closure.path("cleanup_failed").isBoolean() || closure.path("cleanup_failed").asBoolean()
                 || !"eof".equals(unit.path("endKind").asText()) || !"stop".equals(unit.path("finishReason").asText())
                 || !unit.path("errorCode").isNull()) throw unavailable("workbench_job_model_not_closed");
-        JsonNode logical = saved.get("logical_output_json") == null ? db.mapper().nullNode() : db.tree(saved.get("logical_output_json"));
-        WorkbenchJson.same(logical,unit.get("logicalOutput"),"summary_result_invalid");
     }
 
     @Override
     public boolean jobCompletionObserved(WorkbenchResourceGuard.Context caller, ObjectNode ownedLogicalPlan) {
+        return verifiedCompletion(caller, ownedLogicalPlan) != null;
+    }
+
+    private ObjectNode verifiedCompletion(WorkbenchResourceGuard.Context caller, ObjectNode ownedLogicalPlan) {
         String owner = ownerKey(caller), planHash = CanonicalJsonV3.hash(ownedLogicalPlan);
         java.util.List<Mirror> snapshots;
         synchronized (mirrors) { snapshots = java.util.List.copyOf(mirrors.values()); }
@@ -450,7 +477,8 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
             JsonNode route = caller.authority().path("workbenchRun").path("acceptedLedgerRoute");
             WorkbenchJson.same(route.get("storeIdentity"),job.get("storeIdentity"),"summary_result_invalid");
             WorkbenchJson.same(route.get("ledgerOwnerId"),job.get("ledgerOwnerId"),"summary_result_invalid");
-            Set<String> expected = new TreeSet<>(), actual = new TreeSet<>();
+            var expected = new TreeSet<String>();
+            var actual = new TreeSet<String>();
             for (JsonNode node : ownedLogicalPlan.path("nodes")) if (node.path("required").asBoolean()) expected.add(node.path("nodeId").asText());
             var required = WorkbenchJson.array(job.get("requiredNodes"),512,"input_proof_mismatch");
             for (JsonNode node : required) if (!actual.add(WorkbenchJson.id(node))) throw WorkbenchException.fail("input_proof_mismatch");
@@ -476,6 +504,7 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
             for (String key : new String[]{"pending_call_reservations","cleanup_pending","quarantined_slots","cleanup_failed"})
                 WorkbenchJson.integer(budget.get(key),0,0,"input_proof_mismatch");
             Set<String> unitCalls=new java.util.HashSet<>();
+            ObjectNode terminal = null;
             for (String nodeId : expected) {
                 ObjectNode node=WorkbenchJson.object(nodes.get(nodeId),"input_proof_mismatch");
                 if (!"succeeded".equals(node.path("status").asText()) || !"stop".equals(node.path("finishReason").asText()))
@@ -483,32 +512,66 @@ public final class WorkbenchRegisteredStepEvidenceService implements WorkbenchRu
                 var units=WorkbenchJson.array(node.get("units"),512,"input_proof_mismatch");
                 var ids=WorkbenchJson.array(node.get("requiredUnits"),512,"input_proof_mismatch");
                 var callIds=WorkbenchJson.array(node.get("callIds"),512,"input_proof_mismatch");
-                if (units.isEmpty() || units.size()!=ids.size() || units.size()!=callIds.size()) throw unavailable("workbench_job_required_units_missing");
-                int terminals=0;
+                if (units.isEmpty() || units.size()!=ids.size()) throw unavailable("workbench_job_required_units_missing");
+                int terminals=0, modelIndex=0;
                 for (int i=0;i<units.size();i++) {
                     ObjectNode unit=WorkbenchJson.object(units.get(i),"input_proof_mismatch");
-                    WorkbenchJson.same(ids.get(i),unit.get("summaryNodeId"),"input_proof_mismatch");WorkbenchJson.same(callIds.get(i),unit.get("callId"),"input_proof_mismatch");
-                    String callId=WorkbenchJson.id(unit.get("callId"));if (!unitCalls.add(callId)) throw WorkbenchException.fail("input_proof_mismatch");
-                    JsonNode call=calls.get(callId);if (call==null || !"closed".equals(call.path("state").asText())) throw unavailable("workbench_job_claim_missing");
-                    for (String key : new String[]{"bindingId","runtimeCallId","inputFingerprint","modelResultHash"}) WorkbenchJson.same(call.get(key),unit.get(key),"input_proof_mismatch");
+                    WorkbenchJson.same(ids.get(i),unit.get("summaryNodeId"),"input_proof_mismatch");
                     requireJobUnit(caller,nodeId,unit,observed);
-                    if (!unit.path("logicalOutput").isNull()) { terminals++;WorkbenchJson.same(node.get("summaryResultRef"),unit.get("resultRef"),"summary_result_invalid"); }
+                    if (!unit.path("logicalOutput").isNull()) {
+                        terminals++;
+                        terminal = unit;
+                        WorkbenchJson.same(node.get("summaryResultRef"),unit.get("resultRef"),"summary_result_invalid");
+                        WorkbenchJson.same(node.get("bindingId"),unit.get("bindingId"),"input_proof_mismatch");
+                    }
+                    if ("cache_hit".equals(unit.path("producerKind").asText())) continue;
+                    WorkbenchJson.same(callIds.get(modelIndex++),unit.get("callId"),"input_proof_mismatch");
+                    String callId=WorkbenchJson.id(unit.get("callId"));
+                    if (!unitCalls.add(callId)) throw WorkbenchException.fail("input_proof_mismatch");
+                    JsonNode call=calls.get(callId);
+                    if (call==null || !nodeId.equals(call.path("nodeId").asText()) || !"closed".equals(call.path("state").asText()))
+                        throw unavailable("workbench_job_claim_missing");
+                    for (String key : new String[]{"bindingId","runtimeCallId","inputFingerprint","modelResultHash"})
+                        WorkbenchJson.same(call.get(key),unit.get(key),"input_proof_mismatch");
                 }
-                if (terminals!=1) throw unavailable("workbench_job_logical_finish_missing");
+                if (terminals!=1 || modelIndex != callIds.size()) throw unavailable("workbench_job_logical_finish_missing");
             }
-            ObjectNode finalEvidence=WorkbenchJson.object(job.get("ordinaryFinal"),"input_proof_mismatch"), result=WorkbenchJson.object(finalEvidence.get("response"),"input_proof_mismatch");
-            WorkbenchJson.exact(result,"kind","text","toolCalls","finishReason","errorCode","endKind");
-            if (!expected.contains(finalEvidence.path("nodeId").asText()) || !unitCalls.contains(finalEvidence.path("callId").asText())
-                    || !"ModelResponse".equals(result.path("kind").asText()) || !"stop".equals(result.path("finishReason").asText())
-                    || !"eof".equals(result.path("endKind").asText()) || !result.path("errorCode").isNull()
-                    || !WorkbenchJson.array(result.get("toolCalls"),0,"input_proof_mismatch").isEmpty()) throw unavailable("workbench_ordinary_final_not_provided");
-            WorkbenchJson.text(result.get("text"),32768,"input_proof_mismatch");
-            if (!CanonicalJsonV3.hash(result).equals(WorkbenchJson.hash(finalEvidence.get("modelResultHash")))) throw WorkbenchException.fail("input_proof_mismatch");
-            JsonNode finalCall=calls.get(finalEvidence.path("callId").asText());
-            for (String key : new String[]{"runtimeCallId","inputFingerprint","modelResultHash"}) WorkbenchJson.same(finalCall.get(key),finalEvidence.get(key),"input_proof_mismatch");
-            WorkbenchJson.integer(job.get("sourceClosureCount"),0,32768,"input_proof_mismatch");WorkbenchJson.hash(job.get("sourceClosureHash"));
-            return true;
+            WorkbenchJson.integer(job.get("sourceClosureCount"),0,32768,"input_proof_mismatch");
+            WorkbenchJson.hash(job.get("sourceClosureHash"));
+            boolean cached = "cache_hit".equals(terminal.path("producerKind").asText());
+            ObjectNode evidence = WorkbenchJson.object(job.get(cached ? "cacheHitFinal" : "ordinaryFinal"), "input_proof_mismatch");
+            if (!expected.last().equals(evidence.path("nodeId").asText()) || job.hasNonNull(cached ? "ordinaryFinal" : "cacheHitFinal"))
+                throw WorkbenchException.fail("summary_result_invalid");
+            if (cached) {
+                for (String key : new String[]{"resultRef", "receiptDigest", "cacheHitReceiptId", "cacheHitReceiptDigest",
+                        "completionVerificationId", "semanticPayloadSha256"})
+                    WorkbenchJson.same(terminal.get(key), evidence.get(key), "summary_result_invalid");
+            }
+            if (!cached) {
+                WorkbenchJson.same(terminal.get("callId"), evidence.get("callId"), "summary_result_invalid");
+                requireFinalResponse(evidence, calls);
+            }
+            ObjectNode seal = db.mapper().createObjectNode();
+            for (String key : new String[]{"attemptId", "producerAttemptId", "planHash", "graphVersion", "sourceClosureHash"})
+                seal.set(key, job.get(key));
+            for (String key : new String[]{"summaryNodeId", "bindingId", "resultRef", "receiptDigest", "semanticPayloadSha256"})
+                seal.set(key, terminal.get(key));
+            seal.put("nodeId", expected.last());
+            seal.put("producerKind", cached ? "cache_hit" : "model_call");
+            return seal;
         }
-        return false;
+        return null;
+    }
+
+    private static void requireFinalResponse(ObjectNode finalEvidence, ObjectNode calls) {
+        ObjectNode result=WorkbenchJson.object(finalEvidence.get("response"),"input_proof_mismatch");
+        WorkbenchJson.exact(result,"kind","text","toolCalls","finishReason","errorCode","endKind");
+        if (!"ModelResponse".equals(result.path("kind").asText()) || !"stop".equals(result.path("finishReason").asText())
+                || !"eof".equals(result.path("endKind").asText()) || !result.path("errorCode").isNull()
+                || !WorkbenchJson.array(result.get("toolCalls"),0,"input_proof_mismatch").isEmpty()) throw unavailable("workbench_ordinary_final_not_provided");
+        WorkbenchJson.text(result.get("text"),32768,"input_proof_mismatch");
+        if (!CanonicalJsonV3.hash(result).equals(WorkbenchJson.hash(finalEvidence.get("modelResultHash")))) throw WorkbenchException.fail("input_proof_mismatch");
+        JsonNode finalCall=calls.get(finalEvidence.path("callId").asText());
+        for (String key : new String[]{"runtimeCallId","inputFingerprint","modelResultHash"}) WorkbenchJson.same(finalCall.get(key),finalEvidence.get(key),"input_proof_mismatch");
     }
 }

@@ -73,7 +73,7 @@
               <p v-else-if="['interrupted','cancelled','limited','failed','partial','stop_requested'].includes(stateOfRun(msg))" class="diagnostic">{{ t('state.' + stateOfRun(msg)) }}<span v-if="msg.finishReason && stateOfRun(msg) !== 'stop_requested'"> · {{ msg.finishReason }}</span></p>
               <CompanionContextNote v-if="msg.scopeState !== 'unavailable'" :show-skills="false" :receipt="msg.trace?.findLast(s => s.kind === 'context') || null" />
               <div v-if="msg.artifacts?.length" class="reply-files"><button v-for="f in msg.artifacts" :key="f.id" type="button" @click="openArtifact(f)"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ f.name }}</button></div>
-              <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
+              <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><button v-if="isWorkbench && msg.status === 'done' && msg.workbenchPublication" type="button" :disabled="!!publicationBusy || agent.switching || !agent.sessionId || !msg.runId || !user.isLoggedIn || publicationSent.has(publicationKey(msg))" :aria-busy="publicationBusy === publicationKey(msg)" @click="sendPublication(msg)"><span class="material-symbols-outlined" aria-hidden="true">send</span>{{ t(publicationSent.has(publicationKey(msg)) ? 'publicationSent' : publicationBusy === publicationKey(msg) ? 'publicationSending' : 'publicationSend') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
             </div>
           </div>
         </template>
@@ -103,7 +103,7 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
@@ -113,7 +113,7 @@ import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useSettingsStore } from '@/stores/settings'
-import { agentOwnerId } from '@/services/agentApi'
+import { agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
 import { executeWorkbenchHandoff, isLivePendingAgentReply } from '@/components/chat/chatAi.mjs'
 import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { sameAccountSession, hasBlockingOverlay } from '@/router/navigation'
@@ -133,8 +133,8 @@ import { sameScopeSelection } from './scopeSelection.mjs'
 
 const { t: g } = useI18n({ useScope:'global' })
 const { t } = useI18n({ useScope:'local', messages: {
-  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',effort:'Reasoning effort',scopeNone:'No scope selected',scopePending:'Selected {n} · confirm scope',scopePendingAfterFail:'Selected {n} · scope unconfirmed',scopeConfirmed:'Selected {n} · confirmed',scopeLastFailedNote:'The previous request failed, not the chat selection. An unchanged confirmed scope can keep being used.',scopeAbout:'Confirm once for this conversation and reading scope; changes require confirmation.',board:'Execution board',hideBoard:'Hide execution board'},
-  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',effort:'推理档位',scopeNone:'未选读取范围',scopePending:'已选 {n} 个 · 范围待确认',scopePendingAfterFail:'已选 {n} 个 · 范围待确认',scopeConfirmed:'已选 {n} 个 · 范围已确认',scopeLastFailedNote:'本次请求失败不代表没有选择聊天；已确认的同一范围可继续使用。',scopeAbout:'确认当前聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。',board:'执行看板',hideBoard:'收起执行看板'}
+  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',effort:'Reasoning effort',scopeNone:'No scope selected',scopePending:'Selected {n} · confirm scope',scopePendingAfterFail:'Selected {n} · scope unconfirmed',scopeConfirmed:'Selected {n} · confirmed',scopeLastFailedNote:'The previous request failed, not the chat selection. An unchanged confirmed scope can keep being used.',scopeAbout:'Confirm once for this conversation and reading scope; changes require confirmation.',board:'Execution board',hideBoard:'Hide execution board',publicationSend:'Send to chat',publicationSending:'Sending…',publicationSent:'Sent to chat',publicationSources:'Source chats',publicationRange:'Time range (start included, end excluded)',publicationAnyStart:'No start limit',publicationAnyEnd:'No end limit',publicationRun:'Assistant session / run',publicationTarget:'Send to',publicationAuthor:'Sender',publicationContent:'Message to send',publicationInvalid:'Unable to verify the message or send receipt.',publicationUncertain:'No send receipt received. You can retry.'},
+  zh:{publicationSend:'发送到聊天',publicationSending:'发送中…',publicationSent:'已发送到聊天',publicationSources:'来源聊天',publicationRange:'时间范围（含起点，不含终点）',publicationAnyStart:'起点不限',publicationAnyEnd:'终点不限',publicationRun:'助手会话 / 本次回答',publicationTarget:'发送到',publicationAuthor:'发送者',publicationContent:'发送内容',publicationInvalid:'无法确认发送内容或发送结果。',publicationUncertain:'未收到发送回执，可重试。',state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',effort:'推理档位',scopeNone:'未选读取范围',scopePending:'已选 {n} 个 · 范围待确认',scopePendingAfterFail:'已选 {n} 个 · 范围待确认',scopeConfirmed:'已选 {n} 个 · 范围已确认',scopeLastFailedNote:'本次请求失败不代表没有选择聊天；已确认的同一范围可继续使用。',scopeAbout:'确认当前聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。',board:'执行看板',hideBoard:'收起执行看板'}
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
@@ -301,6 +301,66 @@ async function refresh() {
   finally { if (current()) refreshing.value = false }
 }
 async function copyAnswer(msg) { const current = viewContext(); if (!current()) return; try { await navigator.clipboard.writeText(msg.content); if (current()) ElMessage.success(g('agent.copied')) } catch(e) { if (current()) fail(e) } }
+const publicationBusy = ref(''), publicationDrafts = new Map(), publicationSent = reactive(new Set())
+const publicationKey = msg => JSON.stringify([user.currentUser?.id, user.captureSession().revision, agent.sessionId, msg.runId])
+const publicationId = id => ['string', 'number'].includes(typeof id) && String(id).trim() !== ''
+function publicationName(item, id) {
+  const name = item?.name || item?.title || item?.displayName || item?.nickname
+  return name ? `${name} (${id})` : String(id)
+}
+function publicationChat(id) {
+  const item = chat.chats.find(c => String(c.id) === String(id)) || (String(chat.activeChat?.id) === String(id) ? chat.activeChat : null)
+  return publicationName(item, id)
+}
+async function sendPublication(msg) {
+  const owned = viewContext(), sid = agent.sessionId, runId = msg.runId, token = user.token, scope = msg.workbenchPublication, key = publicationKey(msg)
+  const current = () => owned() && user.token === token && !agent.switching && agent.messages.includes(msg) && msg.status === 'done' && msg.runId === runId && msg.workbenchPublication === scope
+  if (!current() || !sid || !runId || !token || !scope || publicationBusy.value || publicationSent.has(key) || confirmationPending) return
+  publicationBusy.value = key
+  let sending = false, keepAuthorization = false, resolved
+  try {
+    resolved = publicationDrafts.get(key)
+    if (!resolved) resolved = agentData(await agentAPI.resolveMessageDraft(sid, runId, { token }))
+    if (!current()) return
+    const { authorizationId, draft } = resolved || {}, sameId = (a, b) => publicationId(a) && publicationId(b) && String(a) === String(b)
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(authorizationId || '') ||
+        !sameId(draft?.source?.agentSessionId, sid) || !sameId(draft?.source?.runId, runId) ||
+        !sameId(draft?.actor?.id, scope.actorId) || draft?.actor?.type !== 'AGENT' ||
+        !sameId(draft?.targetChatId, scope.targetChatId) || typeof draft?.content !== 'string' || !draft.content.trim() ||
+        !Array.isArray(scope.chatIds) || !scope.chatIds.length || !scope.chatIds.every(publicationId) ||
+        !scope.timeRange || typeof scope.timeRange !== 'object' || Array.isArray(scope.timeRange)) throw new Error(t('publicationInvalid'))
+    const lines = [
+      `${t('publicationSources')}: ${scope.chatIds.map(publicationChat).join(', ')}`,
+      `${t('publicationRange')}: [${scope.timeRange.fromInclusive || t('publicationAnyStart')}, ${scope.timeRange.toExclusive || t('publicationAnyEnd')})`,
+      `${t('publicationRun')}: ${publicationName(agent.activeSession, draft.source.agentSessionId)} / ${draft.source.runId}`,
+      `${t('publicationTarget')}: ${publicationChat(draft.targetChatId)}`,
+      `${t('publicationAuthor')}: ${publicationName(draft.actor, draft.actor.id)} · ${draft.actor.type}`,
+      '', `${t('publicationContent')}:`, draft.content
+    ]
+    const body = h('div', { tabindex: 0, style: { whiteSpace: 'pre-wrap', maxHeight: '50vh', overflowY: 'auto', overflowWrap: 'anywhere' } }, lines.join('\n'))
+    const action = await confirmOwned(body, t('publicationSend'), {
+      confirmButtonText: t('publicationSend'), cancelButtonText: g('common.cancel'),
+      autofocus: false, closeOnClickModal: false, dangerouslyUseHTMLString: false, distinguishCancelAndClose: true
+    })
+    if (action !== 'confirm' || !current() || publicationSent.has(key)) return
+    // A lost network receipt reuses this authorization and stable client message ID.
+    publicationDrafts.set(key, resolved)
+    const clientMsgId = authorizationId; sending = true
+    const response = await agentAPI.confirmMessageDraft(sid, runId, { authorizationId, clientMsgId }, { token })
+    sending = false
+    const receipt = agentData(response)
+    if (!publicationId(receipt?.messageId) || !sameId(receipt?.chatId, draft.targetChatId) || receipt?.clientMsgId !== clientMsgId) throw new Error(t('publicationInvalid'))
+    if (publicationDrafts.get(key) === resolved) publicationSent.add(key)
+    if (current()) ElMessage.success(t('publicationSent'))
+  } catch (error) {
+    keepAuthorization = sending && !error?.response && error?.code !== 'ERR_CANCELED' &&
+      (Boolean(error?.request) || ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code) || /^(?:Network\s*Error|Failed to fetch)$/i.test(error?.message || ''))
+    if (current()) { if (keepAuthorization) ElMessage.warning(t('publicationUncertain')); else fail(error) }
+  } finally {
+    if (!keepAuthorization && publicationDrafts.get(key) === resolved) publicationDrafts.delete(key)
+    if (publicationBusy.value === key) publicationBusy.value = ''
+  }
+}
 async function confirmOwned(...args) {
   const current = viewContext()
   if (!current() || confirmationPending) throw 'close'
@@ -365,6 +425,7 @@ watch(() => [navigationGeneration.value, activeView.value, user.currentUser?.id,
   ++viewEpoch; closeOwnedPanels(); refreshing.value = false
 }, { flush: 'sync' })
 watch(() => [user.currentUser?.id, user.currentUser, user.token], () => {
+  publicationDrafts.clear(); publicationSent.clear()
   restoringOptions = true
   try { Object.assign(options, defaultOptions); Object.assign(tuning, defaultOptions) } finally { restoringOptions = false }
 }, { flush: 'sync' })

@@ -32,7 +32,8 @@
         <section v-if="chatId != null" class="scope-part" aria-labelledby="agent-message-author-title">
           <h4 id="agent-message-author-title">助手消息作者</h4>
           <p class="scope-note">只使用已选中的会话与服务端列出的助手、对话通道；绑定不是发送授权。</p>
-          <p v-if="!messageAuthorContext && !messageAuthorLoading" class="scope-note" role="status">请先选择已绑定到本聊天的助手会话，再点击上方加载。不会自动新建或发送。</p>
+          <p v-if="!messageAuthorContext && !messageAuthorLoading" class="scope-note" role="status">可选择已绑定到本聊天的助手会话，再点击上方加载；也可在下方新建。新建不会确认读取范围或发送消息。</p>
+          <button v-if="!messageAuthorContext" type="button" class="scope-btn" :disabled="frozen" :aria-busy="creating" @click="createAuthorSession">为本聊天新建助手会话</button>
           <p v-if="messageAuthorLoading" class="scope-note" role="status">正在读取服务端绑定…</p>
           <p v-if="messageAuthorError" class="scope-error" role="alert">{{ messageAuthorError }}</p>
           <template v-if="messageAuthorContext">
@@ -211,9 +212,9 @@ const zones = [...new Set([Intl.DateTimeFormat().resolvedOptions().timeZone, 'UT
 
 // A load starts at the click. The store only reports the part after the session
 // exists, and creating that session is a request of its own.
-const saving = ref(false), loading = ref(false)
+const saving = ref(false), loading = ref(false), creating = ref(false)
 const running = computed(() => props.submitting || agent.streaming)
-const reading = computed(() => loading.value || workspace.scopeLoading || Boolean(workspace.scopeCandidates?.loading) || props.messageAuthorLoading)
+const reading = computed(() => creating.value || loading.value || workspace.scopeLoading || Boolean(workspace.scopeCandidates?.loading) || props.messageAuthorLoading)
 // A scope in flight cannot change under the request that carries it.
 const frozen = computed(() => running.value || agent.switching || reading.value || saving.value)
 const count = computed(() => workspace.scopeSelection.targets.length)
@@ -294,12 +295,35 @@ const loaded = computed(() => workspace.bindingVersion != null || Boolean(worksp
 const bindingError = computed(() => displayError(loadError.value || workspace.scopeCandidates?.error || (workspace.scopeError !== saveError.value ? workspace.scopeError : '')))
 // What a request reports belongs to the account and session it was made for. Each
 // change of either starts a new epoch; an answer from an earlier one is dropped.
-let epoch = 0
+let epoch = 0, authorCreation = null
 function scopeContext() {
   const mine = epoch, generation = navigationGeneration.value, account = user.captureSession(), view = activeView.value
   const target = props.chatId, sid = agent.sessionId
   return () => alive && mine === epoch && generation === navigationGeneration.value && view === expectedView.value && activeView.value === view
     && sameAccountSession(account, user.captureSession()) && (target == null || (String(target) === String(props.chatId) && sid === agent.sessionId))
+}
+async function createAuthorSession() {
+  const chatId = Number(props.chatId), account = user.captureSession(), generation = navigationGeneration.value
+  if (frozen.value || props.chatId == null || props.messageAuthorContext || !user.isLoggedIn || !Number.isSafeInteger(chatId) || chatId < 1) return
+  if (!authorCreation || authorCreation.chatId !== chatId || authorCreation.generation !== generation || !sameAccountSession(authorCreation.account, account)) {
+    authorCreation = { chatId, account, generation, title: t('agent.title'), creationRequestId: crypto.randomUUID() }
+  }
+  const request = authorCreation
+  // Creating must survive selecting the new sid; scopeContext captures the old one.
+  const current = () => alive && authorCreation === request && generation === navigationGeneration.value && activeView.value === 'chats'
+    && Number(props.chatId) === chatId && String(chatStore.activeChat?.id) === String(chatId) && sameAccountSession(account, user.captureSession())
+  if (!current()) return
+  creating.value = true; loadError.value = ''; saveError.value = ''
+  let selected = false
+  try {
+    const sid = await agent.newSession(request.title, current, { boundChatId: chatId, creationRequestId: request.creationRequestId })
+    if (!current() || !sid || sid !== agent.sessionId) return
+    selected = true
+    await load()
+  } catch (error) { if (current()) loadError.value = messageOf(error) }
+  finally {
+    if (authorCreation === request) { creating.value = false; if (selected || !current()) authorCreation = null }
+  }
 }
 async function load() {
   const current = scopeContext()
@@ -517,6 +541,10 @@ function changeZone(event, settled) {
   // its original click, custom entries keep their digits.
   commit(mode.value, picked.value.at)
 }
+// Retrying the same creation keeps its UUID, but account/navigation/chat changes retire it.
+watch(() => [user.currentUser, user.token, navigationGeneration.value, activeView.value, props.chatId, chatStore.activeChat?.id], () => {
+  authorCreation = null; creating.value = false
+}, { flush: 'sync' })
 // Synchronous, so the epoch has moved before any late answer can run. A session that
 // comes into being under a load or a send is the same conversation, not a new one.
 watch(() => [user.currentUser?.id, user.token, agent.sessionId], (now, was) => {

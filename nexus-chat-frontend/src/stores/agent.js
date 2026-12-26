@@ -244,6 +244,7 @@ function restoredRun(run, cached, binding) {
     }
     const msg = assistant({ ...cached, runId: run.runId, input: run.input ?? cached?.input,
         operationType: run.operationType ?? cached?.operationType, workbench: run.workbench ?? cached?.workbench,
+        workbenchPublication: run.workbenchPublication ?? null,
         providerId: run.providerRef?.providerId ?? run.providerId ?? cached?.providerId ?? null,
         scopeSelection: selection, expectedBindingVersion: run.expectedBindingVersion ?? cached?.expectedBindingVersion ?? null,
         options: run.options ?? cached?.options ?? null, linkedKbId: run.linkedKbId ?? cached?.linkedKbId ?? null,
@@ -478,12 +479,12 @@ export const useAgentStore = defineStore('agent', () => {
     function setActiveProviderId(id) {
         syncOwner(); activeProviderId.value = id || null; write('activeProviderId', id ? String(id) : null)
     }
-    async function createSession(title, version, callerCurrent = () => true, { parentSessionId = null, originRunId = null, creationRequestId, signal } = {}) {
+    async function createSession(title, version, callerCurrent = () => true, { boundChatId = null, parentSessionId = null, originRunId = null, creationRequestId, signal } = {}) {
         const account = auth.captureSession(), previousSid = sessionId.value
-        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title'), parentSessionId, originRunId, creationRequestId }, signal ? { signal } : undefined))
+        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title'), boundChatId, parentSessionId, originRunId, creationRequestId }, signal ? { signal } : undefined))
         if (!owned() || !sameAccountSession(account, auth.captureSession())) throw changed()
         if (!data?.sessionId || deletedSessionIds.has(data.sessionId)) throw changed()
-        if ((data.parentSessionId ?? null) !== parentSessionId || (data.originRunId ?? null) !== originRunId ||
+        if ((data.boundChatId ?? null) !== boundChatId || (data.parentSessionId ?? null) !== parentSessionId || (data.originRunId ?? null) !== originRunId ||
             (data.creationRequestId != null && data.creationRequestId !== creationRequestId)) {
             throw new Error('Invalid session hierarchy response')
         }
@@ -589,6 +590,7 @@ export const useAgentStore = defineStore('agent', () => {
             if (live.status !== 'done') closeOpenSteps(live, live.status)
             activeStream = null; streaming.value = false; cacheMessages()
             loadSessions().catch(() => {})
+            if (live.workbench && live.status === 'done') refreshActiveSession().catch(() => {})
         }).then(() => live)
     }
     function detachStream() {

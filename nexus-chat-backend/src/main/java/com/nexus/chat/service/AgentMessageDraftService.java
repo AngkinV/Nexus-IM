@@ -17,6 +17,8 @@ import com.nexus.chat.repository.MessageRepository;
 import com.nexus.chat.repository.MessageWriteAuthorizationRepository;
 import com.nexus.chat.security.CurrentUser;
 import com.nexus.chat.service.agent.AgentProviderService;
+import com.nexus.chat.service.agent.workbench.CanonicalJsonV3;
+import com.nexus.chat.service.agent.workbench.WorkbenchJson;
 import com.nexus.chat.service.agent.AgentSessionService;
 import com.nexus.chat.service.agent.scope.AgentScopeService;
 import com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope;
@@ -107,7 +109,9 @@ public class AgentMessageDraftService {
         OwnedRun run = lockRun(owner, session, runId);
         if (!"done".equals(run.status()) || run.finishedAt() == null) throw denied();
         ObjectNode payload = read(run.payload());
-        JsonNode context = payload.path("m3ReplyContext");
+        boolean workbench = payload.has("workbenchRun");
+        if (workbench == payload.has("m3ReplyContext")) throw denied();
+        JsonNode context = payload.path(workbench ? "workbenchMessageContext" : "m3ReplyContext");
         if (!context.isObject() || number(context, "schemaVersion") != 1
                 || number(context, "ownerUserId") != owner || !session.equals(text(context, "sessionId"))
                 || !runId.equals(text(context, "runId")) || !"AGENT".equals(text(context, "actorType"))
@@ -117,9 +121,9 @@ public class AgentMessageDraftService {
                 || !binding.createdAt().toString().equals(text(context, "bindingCreatedAt"))
                 || number(context, "providerId") != binding.providerId()
                 || !binding.modelName().equals(text(context, "modelName"))
-                || !runId.equals(text(payload, "runId")) || !"REPLY_SUGGEST".equals(text(payload, "operationType"))
+                || !runId.equals(text(payload, "runId")) || !(workbench ? "CHAT_SUMMARY" : "REPLY_SUGGEST").equals(text(payload, "operationType"))
                 || !"done".equals(text(payload, "status")) || !"stop".equals(text(payload, "finishReason"))) throw denied();
-        requireSuccessfulSources(payload);
+        if (!workbench) requireSuccessfulSources(payload);
         AuthorizedScope scope = scope(payload.get("scope"));
         if (!owner.equals(scope.actorUserId()) || !session.equals(scope.sessionId()) || !runId.equals(scope.runId())
                 || !scope.chatIds().contains(binding.targetChatId())
@@ -137,7 +141,9 @@ public class AgentMessageDraftService {
                 || !binding.modelName().equals(text(payload, "model"))
                 || number(payload.path("providerRef"), "providerId") != binding.providerId()) throw denied();
         Long source = nullableNumber(context, "sourceMessageId"), reply = nullableNumber(context, "replyToMessageId");
-        String output = generatedReply(text(payload, "answer"));
+        if (workbench && (!provider.revision().equals(text(context, "providerRevision")) || source != null || reply != null))
+            throw denied();
+        String output = workbench ? workbenchSummary(payload, scope) : generatedReply(text(payload, "answer"));
         if (output.isBlank()) throw denied();
         MessageValidationInterceptor.validateTextContent(output);
         String canonical = MessageValidationInterceptor.sanitizeContent(output);
@@ -157,6 +163,58 @@ public class AgentMessageDraftService {
             requireReference(reply, context.get("replyRevision"), binding.targetChatId(), scope);
         }
         return new ResolvedRun(run, payload, draft);
+    }
+
+    private String workbenchSummary(ObjectNode payload, AuthorizedScope scope) {
+        JsonNode run = payload.path("workbenchRun");
+        String manifest = text(run, "manifestId");
+        var rows = jdbc.queryForList("SELECT metadata_json FROM agent_workbench_manifest "
+                + "WHERE manifest_id=? AND actor_user_id=? AND session_id=? AND run_id=? AND state='sealed' "
+                + "AND job_status='complete' AND expires_at>NOW(3) FOR UPDATE", String.class,
+                manifest, scope.actorUserId(), scope.sessionId(), scope.runId());
+        if (rows.size() != 1) throw denied();
+        JsonNode metadata = read(rows.get(0));
+        JsonNode completion = metadata.path("verifiedCompletion");
+        String attempt = text(completion, "attemptId");
+        if (!attempt.equals(text(payload, "eventAttempt")) || !attempt.equals(text(payload, "answerAttempt"))
+                || !attempt.equals(text(payload, "terminalAttempt")) || payload.hasNonNull("error")
+                || !text(completion, "planHash").equals(CanonicalJsonV3.hash(payload.get("workbenchPlan")))
+                || !text(metadata, "nodeBindingsHash").equals(text(payload.path("workbenchAuthority"), "nodeBindingsHash"))
+                || !run.path("goals").equals(json.valueToTree(List.of("summary")))
+                || !"wb-summary".equals(text(completion, "nodeId"))) throw denied();
+
+        // Appends beyond the fixed watermark are allowed. Mutations invalidate the original evidence.
+        var snapshots = jdbc.query("SELECT s.chat_id, s.snapshot_id FROM agent_workbench_manifest_chat mc "
+                + "JOIN agent_workbench_snapshot s ON s.manifest_id=mc.manifest_id AND s.chat_id=mc.chat_id "
+                + "AND s.snapshot_seq=mc.latest_snapshot_seq JOIN agent_fact_chat_versions v ON v.chat_id=s.chat_id "
+                + "WHERE mc.manifest_id=? AND s.actor_user_id=? AND s.session_id=? AND s.run_id=? AND s.scope_key=? "
+                + "AND s.state='valid' AND s.expires_at>NOW(3) AND v.deleted=FALSE AND v.mutation_version=s.mutation_version "
+                + "ORDER BY s.chat_id FOR UPDATE", (rs, index) -> java.util.Map.entry(rs.getLong(1), rs.getString(2)),
+                manifest, scope.actorUserId(), scope.sessionId(), scope.runId(), scope.scopeKey());
+        if (!snapshots.stream().map(java.util.Map.Entry::getKey).toList().equals(scope.chatIds().stream().sorted().toList())
+                || !completion.path("snapshotIds").equals(json.valueToTree(snapshots.stream().map(java.util.Map.Entry::getValue).toList())))
+            throw denied();
+        ObjectNode result = WorkbenchJson.parse(json, text(payload, "answer").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (!text(completion, "semanticPayloadSha256").equals(CanonicalJsonV3.hash(result))
+                || !"wb-summary-1".equals(text(result, "outputSchemaVersion"))) throw denied();
+        var lines = new java.util.StringJoiner("\n");
+        for (String key : List.of("themes", "decisions", "risks", "todos", "unknowns")) {
+            if (result.path(key).isEmpty()) continue;
+            lines.add(switch (key) {
+                case "themes" -> "主题";
+                case "decisions" -> "决定";
+                case "risks" -> "风险";
+                case "todos" -> "待办";
+                default -> "待确认";
+            });
+            for (JsonNode item : result.get(key)) {
+                String line = text(item, key.equals("todos") ? "task" : "text");
+                if (item.hasNonNull("owner")) line += " · " + text(item, "owner");
+                if (item.hasNonNull("dueAt")) line += " · " + text(item, "dueAt");
+                lines.add("- " + line);
+            }
+        }
+        return lines.toString();
     }
 
     private AuthorizedDraft resolve(Long owner, String session, String runId) {

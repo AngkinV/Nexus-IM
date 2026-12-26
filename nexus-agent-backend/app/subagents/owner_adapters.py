@@ -387,6 +387,7 @@ class WorkbenchGraphExecution:
         self.stack = AsyncExitStack()
         self.nodes: dict[str, WorkbenchNodeRuntime] = {}
         self.units: dict[str, tuple[WorkbenchUnitRuntime, ...]] = {}
+        self.seal_inputs: dict[str, tuple[str, str]] = {}
         self.history_closures: dict[str, dict[str, object] | None] = {}
         self.inputs: dict[str, WorkbenchModelInput | WorkbenchSystemInput] = {}
         self.active_input: WorkbenchModelInput | WorkbenchSystemInput | None = None
@@ -674,6 +675,7 @@ class WorkbenchGraphExecution:
         self.nodes.clear()
         self.units.clear()
         self.history_closures.clear()
+        self.seal_inputs.clear()
         self.inputs.clear()
         self.lease = await self.transport.post("workbench/leases/acquire",
             {**self.control_envelope(), "kind": "execute", "holderId": "wg_" + uuid.uuid4().hex,
@@ -809,14 +811,14 @@ class WorkbenchGraphExecution:
         self.units[node["nodeId"]] = units
         node.update(phase="model", status="running")
 
-    async def read_sources(self, runtime: WorkbenchNodeRuntime) -> tuple[source_evidence.ReceivedFact, ...]:
+    async def read_sources(self, runtime: WorkbenchNodeRuntime) -> tuple[tuple[source_evidence.ReceivedFact, ...], str]:
         snapshots = {chat["chatId"]: chat["latestSnapshotId"] for chat in self.manifest.body["chats"]}
         received = []
         entries = []
         chat_ids = sorted(runtime.caller.caller_request["scope"]["chatIds"])
+        reader_id = "wr_" + uuid.uuid4().hex
         for chat in chat_ids:
             cursor = None
-            reader_id = "wr_" + uuid.uuid4().hex
             pages, states = [], []
             seen_cursors = set()
             while True:
@@ -837,9 +839,23 @@ class WorkbenchGraphExecution:
                 seen_cursors.add(cursor)
             if pages:
                 entries.append((pages[0].binding, tuple(pages), tuple(states)))
+            cursor = None
+            seen_cursors.clear()
+            while True:
+                if await self.cancellation():
+                    raise NotReady("workbench_job_cancelled_or_unconfirmed")
+                scan, _ = await runtime.executor.execute("get_chat_coverage", {
+                    "chat_id": chat, "snapshot_id": snapshots[chat], "reader_id": reader_id,
+                    "scan_cursor": cursor, "limit": 200})
+                cursor = scan["nextScanCursor"]
+                if scan["scanComplete"] and cursor is None:
+                    break
+                if scan["scanComplete"] or cursor is None or cursor in seen_cursors:
+                    raise NotReady("workbench_scan_not_closed")
+                seen_cursors.add(cursor)
         self.history_closures[runtime.caller.caller_request["nodeId"]] = (
             None if not entries else source_evidence.build_history_closure(entries, expected_chat_ids=chat_ids))
-        return tuple(received)
+        return tuple(received), reader_id
 
     def _semantic_tools(self, runtime: WorkbenchNodeRuntime) -> list[dict[str, object]]:
         names = ("get_chat_coverage", "get_chat_history_page", "get_chat_message_part")
@@ -851,7 +867,7 @@ class WorkbenchGraphExecution:
         raise NotReady("workbench_owned_tool_schema_not_supported")
 
     async def prepare_units(self, runtime: WorkbenchNodeRuntime, definition: dict[str, object]) -> tuple[WorkbenchUnitRuntime, ...]:
-        received = await self.read_sources(runtime)
+        received, reader_id = await self.read_sources(runtime)
         caller = runtime.caller.caller_request
         summary_identity = {"planHash": self.plan["planHash"], "nodeBindingsHash": self.roles.body["nodeBindingsHash"],
             "taskIdentity": {"userTaskSha256": hashlib.sha256(self.captured.request.input.text.encode()).hexdigest(),
@@ -866,6 +882,7 @@ class WorkbenchGraphExecution:
                     self.source._envelope(caller, self.owner.snapshot_ids[0], snapshot_ids=list(self.owner.snapshot_ids),
                         chatId=chat, cursor=cursor, limit=1, summaryIdentity=summary_identity),
                     actor_user_id=caller["actorUserId"], trace_id=caller["traceId"])
+                self.seal_inputs[caller["nodeId"]] = reader_id, response.body["summaryIdentityHash"]
                 catalogs.extend((chat, catalog) for catalog in response.body["chunks"])
                 cursor = response.body["nextCursor"]
                 if cursor is None:
@@ -1353,6 +1370,18 @@ class WorkbenchGraphExecution:
                     state["output"] = json.loads(terminal.provenance_json)["closed"]["modelResult"]
         await self.persist(state)
         await self.store.save_workbench_job(self.owner, self.roles, state, self.budget.snapshot())
+        if await self.cancellation():
+            raise NotReady("workbench_job_cancelled_or_unconfirmed")
+        final_node = required[-1]["nodeId"]
+        caller = self.nodes[final_node].caller.caller_request
+        reader, identity = self.seal_inputs[final_node]
+        sealed = await self.transport.post("workbench/manifest/seal",
+            self.source._envelope(caller, self.owner.snapshot_ids[0], snapshot_ids=list(self.owner.snapshot_ids),
+                readerId=reader, summaryIdentityHash=identity),
+            actor_user_id=caller["actorUserId"], trace_id=caller["traceId"],
+            response_audience="workbench-source-receipt")
+        if sealed.body["accepted"] is not True or sealed.body["coverage"]["complete"] is not True:
+            raise NotReady("workbench_job_completion_not_provided")
         await self._commit_verified_caches()
         return state
 

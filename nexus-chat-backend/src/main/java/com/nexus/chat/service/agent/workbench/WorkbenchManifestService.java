@@ -58,7 +58,42 @@ public final class WorkbenchManifestService {
     private long requiredChunkCount(WorkbenchResourceGuard.Context ctx,String identity){if(identity==null)return 1;return db.number("SELECT COUNT(DISTINCT r.catalog_id) FROM agent_manifest_chunk_ref r WHERE r.manifest_id=? AND NOT EXISTS(SELECT 1 FROM agent_workbench_summary_node n WHERE n.corpus_view_id=r.corpus_view_id AND n.summary_identity_hash=? AND n.state='complete' AND n.exports_catalog=TRUE AND JSON_CONTAINS(n.source_catalog_ids_json,JSON_QUOTE(r.catalog_id))) AND EXISTS(SELECT 1 FROM agent_workbench_projection_chunk_ref pr JOIN agent_workbench_node_projection p ON p.projection_id=pr.projection_id WHERE pr.catalog_id=r.catalog_id AND pr.projected_member_count>0 AND p.corpus_view_id=r.corpus_view_id AND JSON_UNQUOTE(JSON_EXTRACT(p.owned_node_json,'$.required'))='true')",manifest(ctx),identity);}
     private long requiredLogicalMissing(WorkbenchResourceGuard.Context ctx,String identity){if(identity==null)return 1;ObjectNode metadata=db.tree(owned(ctx,false).get("metadata_json"));java.util.Map<String,Boolean> required=new java.util.HashMap<>();Set<String> declared=new HashSet<>();for(var node:metadata.path("workbenchPlan").path("nodes")){required.put(node.path("nodeId").asText(),node.path("required").asBoolean());for(var input:node.path("inputRefs"))if("node_result".equals(input.path("kind").asText()))declared.add(input.path("nodeId").asText());}long missing=0;for(String node:declared)if(Boolean.TRUE.equals(required.get(node))&&db.number("SELECT COUNT(*) FROM agent_workbench_summary_node WHERE corpus_view_id=? AND summary_identity_hash=? AND runtime_node_id=? AND exports_logical=TRUE AND state='complete' AND logical_output_json IS NOT NULL",ctx.authority().path("workbenchRun").path("corpusViewId").asText(),identity,node)==0)missing++;return missing;}
     public ObjectNode seal(WorkbenchResourceGuard.Context ctx,String reader,String identity){
-        guard.recheck(ctx,"manifest.seal");ObjectNode metadata=db.tree(owned(ctx,false).get("metadata_json"));var runtime=steps.getIfAvailable();if(runtime==null)throw WorkbenchException.fail("caller_not_ready");runtime.requireJobCompletion(ctx,WorkbenchJson.object(metadata.get("workbenchPlan"),"bootstrap_incomplete"));
-        return tx.execute(status->{guard.recheck(ctx,"manifest.seal");owned(ctx,true);for(long chat:ctx.parent().chatIds().stream().sorted().toList())db.row("SELECT chat_id FROM agent_fact_chat_versions WHERE chat_id=? FOR UPDATE",chat);for(var snapshot:db.rows("SELECT s.snapshot_id,s.chat_id FROM agent_workbench_snapshot s JOIN agent_workbench_manifest_chat mc ON mc.manifest_id=s.manifest_id AND mc.chat_id=s.chat_id AND mc.latest_snapshot_seq=s.snapshot_seq WHERE s.manifest_id=?",manifest(ctx)))guard.boundary(ctx,(String)snapshot.get("snapshot_id"),WorkbenchResourceGuard.number(snapshot.get("chat_id")),false);ObjectNode coverage=coverage(ctx,reader,identity);if(!coverage.path("complete").asBoolean())throw WorkbenchException.fail("previous_result_incomplete");db.update("UPDATE agent_workbench_manifest SET state='sealed',job_status='complete',expires_at=TIMESTAMPADD(DAY,30,NOW(3)) WHERE manifest_id=? AND state='open'",manifest(ctx));ObjectNode out=object();out.put("accepted",true);out.set("coverage",coverage);return out;});
+        guard.recheck(ctx,"manifest.seal");
+        ObjectNode metadata = db.tree(owned(ctx,false).get("metadata_json"));
+        var runtime = steps.getIfAvailable();
+        if (runtime == null) throw WorkbenchException.fail("caller_not_ready");
+        var completion = runtime.requireJobCompletion(ctx, WorkbenchJson.object(metadata.get("workbenchPlan"),"bootstrap_incomplete"));
+        return tx.execute(status -> {
+            guard.recheck(ctx,"manifest.seal");
+            var row = owned(ctx,true);
+            ObjectNode locked = db.tree(row.get("metadata_json"));
+            WorkbenchJson.same(locked.get("planHash"), completion.get("planHash"), "task_params_mismatch");
+            WorkbenchJson.same(locked.get("nodeBindingsHash"), ctx.authority().get("nodeBindingsHash"), "model_bundle_conflict");
+            for (long chat : ctx.parent().chatIds().stream().sorted().toList())
+                db.row("SELECT chat_id FROM agent_fact_chat_versions WHERE chat_id=? FOR UPDATE",chat);
+            var snapshots = db.rows("SELECT s.snapshot_id,s.chat_id FROM agent_workbench_snapshot s "
+                    + "JOIN agent_workbench_manifest_chat mc ON mc.manifest_id=s.manifest_id AND mc.chat_id=s.chat_id "
+                    + "AND mc.latest_snapshot_seq=s.snapshot_seq WHERE s.manifest_id=? ORDER BY s.chat_id", manifest(ctx));
+            if (!snapshots.stream().map(s -> WorkbenchResourceGuard.number(s.get("chat_id"))).toList()
+                    .equals(ctx.parent().chatIds().stream().sorted().toList())) throw WorkbenchException.fail("snapshot_not_usable");
+            for (var snapshot : snapshots)
+                guard.boundary(ctx,(String)snapshot.get("snapshot_id"),WorkbenchResourceGuard.number(snapshot.get("chat_id")),false);
+            ObjectNode coverage = coverage(ctx,reader,identity);
+            if (!coverage.path("complete").asBoolean()) throw WorkbenchException.fail("previous_result_incomplete");
+            completion.put("summaryIdentityHash", identity);
+            completion.set("snapshotIds",db.mapper().valueToTree(snapshots.stream().map(s -> s.get("snapshot_id")).toList()));
+            if ("sealed".equals(row.get("state"))) {
+                WorkbenchJson.same(locked.get("verifiedCompletion"), completion, "summary_result_invalid");
+            } else {
+                locked.set("verifiedCompletion",completion);
+                if (db.update("UPDATE agent_workbench_manifest SET state='sealed',job_status='complete',metadata_json=?,"
+                        + "expires_at=TIMESTAMPADD(DAY,30,NOW(3)) WHERE manifest_id=? AND state='open'",
+                        db.encode(locked),manifest(ctx)) != 1) throw WorkbenchException.fail("previous_result_incomplete");
+            }
+            ObjectNode out=object();
+            out.put("accepted",true);
+            out.set("coverage",coverage);
+            return out;
+        });
     }
 }
