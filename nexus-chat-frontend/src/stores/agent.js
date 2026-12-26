@@ -335,12 +335,28 @@ function reconcile(cached, runs, binding) {
 export const useAgentStore = defineStore('agent', () => {
     const sessionId = ref(null), activeProviderId = ref(null), messages = ref([]), messagesBySessionId = ref({})
     const streaming = ref(false), lastError = ref(null), switching = ref(false), switchingSessionId = ref(null)
-    const sessions = ref([]), sessionsLoading = ref(false)
+    const sessions = ref([]), sessionsLoading = ref(false), deletingSessionIds = ref({})
+    const deletions = new Map(), deletedSessionIds = new Set()
+    const isDeletingSession = sid => !!deletingSessionIds.value[sid]
     const activeSession = computed(() => sessions.value.find(s => s.sessionId === sessionId.value) || null)
     const hasMessages = computed(() => messages.value.length > 0)
     let owner, selection = 0, streamVersion = 0, historyVersion = 0, listVersion = 0
-    let activeStream = null, creation = null
+    let activeStream = null, creation = null, activeSessionCreation = null
     const clearing = new Map()
+    function retireSessionCreation() {
+        const ticket = activeSessionCreation
+        if (!ticket) return
+        ticket.signal?.removeEventListener('abort', ticket.onAbort)
+        activeSessionCreation = null
+    }
+    function settleSessionCreation(ticket, invalidate = false) {
+        ticket.signal?.removeEventListener('abort', ticket.onAbort)
+        if (activeSessionCreation !== ticket) return
+        activeSessionCreation = null
+        if (ticket.version !== selection) return
+        if (invalidate) { ++selection; creation = null }
+        switching.value = false; switchingSessionId.value = null
+    }
     // Unsent input is memory-only, scoped to the current account revision and sid.
     // Navigation may unmount all interactive/pixel resources without persisting secrets.
     const composerStateBySessionId = ref({})
@@ -419,9 +435,11 @@ export const useAgentStore = defineStore('agent', () => {
         const next = agentOwnerId()
         if (next === owner) return
         ++selection; ++historyVersion; ++listVersion
+        retireSessionCreation()
         leaveStream()
         owner = next
         creation = null; clearing.clear(); composerStateBySessionId.value = {}
+        deletions.clear(); deletedSessionIds.clear(); deletingSessionIds.value = {}
         lastError.value = null; switching.value = sessionsLoading.value = false; switchingSessionId.value = null; sessions.value = []
         let cached
         try { cached = JSON.parse(read('sessionMessages')) } catch { /* malformed/obsolete browser data */ }
@@ -439,7 +457,9 @@ export const useAgentStore = defineStore('agent', () => {
             // A new account revision/token is still a boundary when the numeric
             // owner returns to the same value. This is not a navigation reset.
             ++selection; ++historyVersion; ++listVersion; leaveStream()
+            retireSessionCreation()
             creation = null; clearing.clear(); switching.value = sessionsLoading.value = false; switchingSessionId.value = null
+            deletions.clear(); deletedSessionIds.clear(); deletingSessionIds.value = {}
         }
         composerStateBySessionId.value = {}
     }, { flush: 'sync' })
@@ -449,13 +469,18 @@ export const useAgentStore = defineStore('agent', () => {
     function setActiveProviderId(id) {
         syncOwner(); activeProviderId.value = id || null; write('activeProviderId', id ? String(id) : null)
     }
-    async function createSession(title, version, callerCurrent = () => true) {
+    async function createSession(title, version, callerCurrent = () => true, { parentSessionId = null, originRunId = null, creationRequestId, signal } = {}) {
         const account = auth.captureSession(), previousSid = sessionId.value
-        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title') }))
+        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title'), parentSessionId, originRunId, creationRequestId }, signal ? { signal } : undefined))
         if (!owned() || !sameAccountSession(account, auth.captureSession())) throw changed()
-        if (!data?.sessionId) throw new Error('Failed to create agent session')
-        if (!sessions.value.some(s => s.sessionId === data.sessionId)) sessions.value.push({ sessionId: data.sessionId, title: data.title || title || i18n.global.t('agent.title') })
-        const maySelect = version === selection && callerCurrent()
+        if (!data?.sessionId || deletedSessionIds.has(data.sessionId)) throw changed()
+        if ((data.parentSessionId ?? null) !== parentSessionId || (data.originRunId ?? null) !== originRunId ||
+            (data.creationRequestId != null && data.creationRequestId !== creationRequestId)) {
+            throw new Error('Invalid session hierarchy response')
+        }
+        ++listVersion; sessionsLoading.value = false
+        if (!sessions.value.some(s => s.sessionId === data.sessionId)) sessions.value.push({ ...data, parentSessionId, originRunId, title: data.title || title || i18n.global.t('agent.title') })
+        const maySelect = version === selection && !signal?.aborted && callerCurrent()
         if (maySelect && !previousSid) {
             const emptyKey = composerKey(null), state = composerStateBySessionId.value[emptyKey]
             if (state) { composerStateBySessionId.value[composerKey(data.sessionId)] = state; delete composerStateBySessionId.value[emptyKey] }
@@ -463,26 +488,38 @@ export const useAgentStore = defineStore('agent', () => {
         if (maySelect) selectSession(data.sessionId)
         return data.sessionId
     }
+    let firstCreation
     async function ensureSession() {
         syncOwner()
-        if (sessionId.value) return sessionId.value
+        if (sessionId.value) { if (isDeletingSession(sessionId.value)) throw changed(); return sessionId.value }
         if (!creation) {
             const version = selection
-            const request = createSession(null, version).finally(() => { if (creation === request) creation = null })
+            if (firstCreation?.version !== version) {
+                firstCreation = { version, creationRequestId: uid('cr'), title: i18n.global.t('agent.title') }
+            }
+            const request = createSession(firstCreation.title, version, undefined, firstCreation).finally(() => {
+                if (creation === request) creation = null
+            })
             creation = request
         }
         return creation
     }
-    async function newSession(title, callerCurrent = () => true) {
-        syncOwner(); leaveStream(); cacheMessages()
+    async function newSession(title, callerCurrent = () => true, hierarchy = {}) {
+        syncOwner()
+        const signal = hierarchy?.signal
+        if (signal?.aborted) throw changed()
+        leaveStream(); cacheMessages(); retireSessionCreation()
         const version = ++selection
         ++historyVersion; creation = null
         switching.value = true; switchingSessionId.value = null
+        const ticket = { version, signal, onAbort: null }
+        ticket.onAbort = () => settleSessionCreation(ticket, true)
+        activeSessionCreation = ticket
+        signal?.addEventListener('abort', ticket.onAbort, { once: true })
+        if (signal?.aborted) { settleSessionCreation(ticket, true); throw changed() }
         try {
-            const sid = await createSession(title, version, callerCurrent)
-            await loadSessions()
-            return sid
-        } finally { if (version === selection) switching.value = false }
+            return await createSession(title, version, callerCurrent, hierarchy)
+        } finally { settleSessionCreation(ticket) }
     }
 
     function executeStream(sid, live, start, user) {
@@ -610,7 +647,7 @@ export const useAgentStore = defineStore('agent', () => {
     async function sendMessage(text, options = {}) {
         syncOwner()
         const input = (text || '').trim()
-        if (!input || streaming.value || switching.value || clearing.has(sessionId.value)) return
+        if (!input || streaming.value || switching.value || clearing.has(sessionId.value) || isDeletingSession(sessionId.value)) return
         if (input.length > 4000) throw new RangeError('Agent input exceeds 4000 characters')
         const workspace = useAgentWorkspaceStore()
         const initialSid = sessionId.value, account = auth.captureSession(), startOwner = owner, startSelection = selection
@@ -727,7 +764,13 @@ export const useAgentStore = defineStore('agent', () => {
         sessionsLoading.value = true
         try {
             const list = agentData(await agentAPI.listSessions())
-            if (current()) sessions.value = list
+            if (!Array.isArray(list)) throw new Error('Invalid session list response')
+            if (current()) {
+                const next = list.filter(s => s?.sessionId && !deletedSessionIds.has(s.sessionId))
+                // Pending DELETE has not confirmed success: even an overlapping list cannot erase its row.
+                for (const s of sessions.value) if (isDeletingSession(s.sessionId) && !next.some(row => row.sessionId === s.sessionId)) next.push(s)
+                sessions.value = next
+            }
         } catch (err) {
             if (current()) lastError.value = { code: 'SESSIONS', message: err.message }
             throw err
@@ -809,7 +852,8 @@ export const useAgentStore = defineStore('agent', () => {
     }
     async function switchSession(sid) {
         syncOwner()
-        if (!sid || sid === sessionId.value) return
+        if (!sid || sid === sessionId.value || isDeletingSession(sid) || deletedSessionIds.has(sid)) return
+        retireSessionCreation()
         leaveStream(); cacheMessages()
         const version = ++selection
         switching.value = true; switchingSessionId.value = sid; lastError.value = null
@@ -847,22 +891,46 @@ export const useAgentStore = defineStore('agent', () => {
         if (owned() && version === selection) { composerStateBySessionId.value = {}; ++selection; selectSession(null) }
     }
     async function renameSession(sid, title) {
-        syncOwner(); const account = owner
+        syncOwner(); const account = auth.captureSession()
+        if (isDeletingSession(sid)) throw changed()
         agentData(await agentAPI.renameSession(sid, title))
-        if (owned() && owner === account) await loadSessions()
+        if (owned() && sameAccountSession(account, auth.captureSession())) await loadSessions()
     }
-    async function deleteSession(sid) {
-        syncOwner(); const account = owner
-        agentData(await agentAPI.deleteSession(sid))
-        if (!owned() || owner !== account) return
-        if (sid === sessionId.value) {
-            leaveStream(); ++selection; ++historyVersion; switching.value = false; switchingSessionId.value = null
-            selectSession(null)
-        }
-        forget(sid); await loadSessions()
+    function deleteSession(sid) {
+        syncOwner()
+        if (!sid || deletedSessionIds.has(sid)) return Promise.resolve(false)
+        if (deletions.has(sid)) return deletions.get(sid).promise
+        const account = auth.captureSession(), task = {}
+        const current = () => owned() && sameAccountSession(account, auth.captureSession()) && deletions.get(sid) === task
+        deletions.set(sid, task); deletingSessionIds.value[sid] = true
+        ++listVersion; sessionsLoading.value = false
+        task.promise = (async () => {
+            try {
+                const result = agentData(await agentAPI.deleteSession(sid))
+                if (result?.deleted !== true) throw new Error(i18n.global.t('agent.history.deleteUnconfirmed'))
+                if (!current()) return false
+                deletedSessionIds.add(sid); ++listVersion; sessionsLoading.value = false
+                sessions.value = sessions.value.filter(s => s.sessionId !== sid)
+                if (sid === sessionId.value) {
+                    const creatingNext = switching.value && switchingSessionId.value == null
+                    leaveStream(); ++historyVersion
+                    // A newer create owns selection; deleting its previous sid cannot cancel that intent.
+                    if (!creatingNext) { ++selection; switching.value = false; switchingSessionId.value = null }
+                    selectSession(null)
+                }
+                forget(sid)
+                const workspace = useAgentWorkspaceStore()
+                if (workspace.sessionId === sid) workspace.select(null)
+                workspace.clearChatSyncRecordsForSession?.(sid)
+                return true
+            } finally {
+                if (deletions.get(sid) === task) { deletions.delete(sid); delete deletingSessionIds.value[sid] }
+            }
+        })()
+        return task.promise
     }
     return { sessionId, activeProviderId, messages, streaming, lastError, switching, switchingSessionId, sessions, sessionsLoading,
-        messagesBySessionId, activeSession, hasMessages, ensureSession, sendMessage, retryMessage, resumeMessage, loadPendingRuns,
+        messagesBySessionId, activeSession, hasMessages, deletingSessionIds, isDeletingSession, ensureSession, sendMessage, retryMessage, resumeMessage, loadPendingRuns,
         cancelStream, clearConversation, resetAll, setActiveProviderId, loadSessions, switchSession, hydrateActiveSession,
         refreshActiveSession, newSession, renameSession, deleteSession, composerStateBySessionId, getComposerState, saveComposerState, forgetComposerState, settleComposerSend }
 })

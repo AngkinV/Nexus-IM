@@ -632,6 +632,16 @@ CREATE TABLE IF NOT EXISTS agent_session_summary (
     INDEX idx_user_session (user_id, session_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
+-- Keep the owner/request mapping after deletion so a late retry cannot recreate a session.
+CREATE TABLE IF NOT EXISTS agent_session_creation_ledger (
+    owner_user_id BIGINT NOT NULL,
+    creation_request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    snapshot_hash CHAR(64) NOT NULL,
+    session_id VARCHAR(64) NULL,
+    PRIMARY KEY (owner_user_id, creation_request_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS agent_session (
     id          BIGINT PRIMARY KEY AUTO_INCREMENT,
     user_id     BIGINT       NOT NULL,
@@ -640,6 +650,9 @@ CREATE TABLE IF NOT EXISTS agent_session (
     created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_agent_session_sid (session_id),
+    parent_session_id VARCHAR(64) NULL,
+    origin_run_id VARCHAR(64) NULL,
+    INDEX idx_agent_session_owner_parent (user_id, parent_session_id),
     INDEX idx_agent_session_user_updated (user_id, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

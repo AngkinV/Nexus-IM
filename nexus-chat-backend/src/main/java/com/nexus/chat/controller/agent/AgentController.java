@@ -120,17 +120,18 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeService.update(requireUserId(http), sessionId, update)));
     }
 
-    /** Existing owner role directory; this does not authorize reads or invoke a model. */
+    /** Owned role directory only: no session binding, snapshot or read grant. */
     @GetMapping("/presets")
     public ResponseEntity<AgentCommonResponse<List<AgentSessionService.PresetCatalogItem>>> listPresets(
-            HttpServletRequest httpRequest) {
+            HttpServletRequest httpRequest
+    ) {
         Long userId = requireUserId(httpRequest);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
                 agentSessionService.listPresetsForUser(userId)));
     }
 
     @PostMapping("/sessions")
-    @org.springframework.transaction.annotation.Transactional
+    @org.springframework.transaction.annotation.Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createSession(
             @Valid @RequestBody AgentSessionAndChatDtos.CreateSessionRequest request,
             HttpServletRequest httpRequest
@@ -138,14 +139,21 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var selection=scopeService.checkedSelection(userId,scopeResources.selectionForChat(userId,request.getBoundChatId()));
-        AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
-                request.getPresetId(), request.getExpectedPresetVersion(), request.getBoundChatId(), selection);
+        if (request.getParentSessionId() != null && request.getBoundChatId() != null) {
+            var parentScope = scopeService.get(userId, request.getParentSessionId());
+            selection = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(selection.targets(), parentScope.selection().timeRange());
+        }
+        var initialScope = request.getParentSessionId() != null && request.getBoundChatId() == null ? null : selection;
+        var created = agentSessionService.createRequestedSession(userId, request, initialScope);
 
         Map<String, Object> data = new LinkedHashMap<>();
+        if (request.getCreationRequestId() != null) data.put("creationRequestId", request.getCreationRequestId());
         data.put("sessionId", created.getSessionId());
         data.put("entryMode", request.getEntryMode().name());
         data.put("title", created.getTitle());
         data.put("boundChatId", request.getBoundChatId());
+        data.put("parentSessionId", created.getParentSessionId());
+        data.put("originRunId", created.getOriginRunId());
         data.put("scope", created.getScope());
         data.put("createdAt", created.getCreatedAt());
         data.put("updatedAt", created.getUpdatedAt());
@@ -235,9 +243,29 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         var sessions = agentSessionService.listForUser(userId);
-        sessions.forEach(s -> s.setScope(readSessionBinding(userId, s.getSessionId(),
-                s.getPresetSnapshot(), s.getScopeContractVersion())));
+        for (var session : sessions) {
+            try {
+                session.setScope(session.getParentSessionId() == null
+                        ? readSessionBinding(userId, session.getSessionId(), session.getPresetSnapshot(), session.getScopeContractVersion())
+                        : scopeService.get(userId, session.getSessionId()));
+            } catch (org.springframework.web.server.ResponseStatusException unavailable) {
+                if (unavailable.getStatusCode().is5xxServerError()) throw unavailable;
+                boolean pending = scopeService.isDeletePending(userId, session.getSessionId());
+                if (unavailable instanceof com.nexus.chat.service.agent.scope.AgentScopeService.MissingScopeBindingException
+                        && (session.getPresetSnapshot() != null || session.getScopeContractVersion() != null) && !pending)
+                    throw unavailable; // A marked/bound session is not silently downgraded to legacy.
+                session.setScope(null); session.setScopeUnavailable(true); session.setDeletePending(pending);
+            }
+        }
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), sessions));
+    }
+
+    @GetMapping("/sessions/{sessionId}/children")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> childSessions(@PathVariable String sessionId, HttpServletRequest http) {
+        Long actor = requireUserId(http);
+        var children = agentSessionService.childrenForUser(actor, sessionId);
+        children.forEach(child -> child.setScope(scopeService.get(actor, child.getSessionId())));
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), children));
     }
 
     /** Only the explicit NULL lifecycle fact plus NULL persona permits an absent historical binding. */
@@ -255,9 +283,11 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> getSession(@PathVariable String sessionId,HttpServletRequest http) {
         Long actor=requireUserId(http);var entity=agentSessionService.mustOwn(actor,sessionId);
         Map<String,Object> data=new LinkedHashMap<>();data.put("sessionId",sessionId);data.put("title",entity.getTitle());
-        data.put("boundChatId",entity.getBoundChatId());
+        data.put("boundChatId",entity.getBoundChatId());data.put("parentSessionId",entity.getParentSessionId());
+        data.put("originRunId",entity.getOriginRunId());
         var preset = agentSessionService.presetSnapshotForUser(actor, sessionId);
-        data.put("scope",readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()));
+        data.put("scope",entity.getParentSessionId() == null
+                ? readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()) : scopeService.get(actor,sessionId));
         if (preset != null) data.put("presetSnapshot", preset);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),data));
     }
@@ -280,7 +310,9 @@ public class AgentController {
     ) {
         Long userId = requireUserId(httpRequest);
         agentSessionService.mustOwn(userId, sessionId);
-        revokeScopeIfPresent(userId, sessionId, true);
+        requireScopeAuthority();
+        // This transaction ends before the RPC: failed purge must not resurrect old grants.
+        agentSessionService.prepareDelete(userId, sessionId);
         purgeDerived(userId, sessionId, ensureRequestId(httpRequest));
         agentSessionService.delete(userId, sessionId);
         String prefix = userId + ":";

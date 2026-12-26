@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, afterEach, before, test } from 'node:test'
+import { isAbsolute, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import axios from 'axios'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import en from '../../locales/en.json' with { type: 'json' }
 import { createPinia } from 'pinia'
@@ -12,25 +14,57 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const components = /\/(Main|LeftPanel|AgentSessionList|CommandPalette)\.vue$/
 const storage = new Map()
+const prevAxiosAdapter = axios.defaults.adapter
+const prevFetch = globalThis.fetch
 let vite, Main, i18n, agentAPI, useAgentStore, useChatStore, useKnowledgeStore, dialogs, app, body, createAuthNavigationGuard
 const load = path => vite.ssrLoadModule(path)
+
+function requireIsolatedDir(envKey) {
+  const raw = process.env[envKey]?.trim()
+  if (!raw) throw new Error(`${envKey} must be set to an isolated owned directory`)
+  const resolved = resolve(raw)
+  const rel = relative(root, resolved)
+  if (!rel || (!rel.startsWith('..') && !isAbsolute(rel))) {
+    throw new Error(`${envKey} must stay outside ${root}, got ${resolved}`)
+  }
+  return resolved
+}
+
 before(async () => {
+  const testEnvDir = requireIsolatedDir('NEXUS_TEST_ENV_DIR')
+  const testCacheDir = requireIsolatedDir('NEXUS_TEST_CACHE_DIR')
+  const testOutDir = requireIsolatedDir('NEXUS_TEST_OUT_DIR')
+  axios.defaults.adapter = async config => {
+    throw Object.assign(new Error(`Unexpected HTTP request in sessionNavigation unit test: ${(config.method || 'GET').toUpperCase()} ${config.url}`), { code: 'ERR_NETWORK_BLOCKED' })
+  }
+  globalThis.fetch = async input => {
+    const url = typeof input === 'string' ? input : input?.url ?? String(input)
+    throw Object.assign(new Error(`Unexpected fetch in sessionNavigation unit test: ${url}`), { code: 'ERR_NETWORK_BLOCKED' })
+  }
   globalThis.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }
   globalThis.navigationFixtureSettings = reactive({ ready: true, resolvedTheme: 'light', petVisible: false, soundEnabled: false, format: value => value || '', switchUser: async () => {} })
-  vite = await createServer({ cacheDir: process.env.NEXUS_TEST_CACHE_DIR,
-    root, configFile: false, logLevel: 'error', optimizeDeps: { noDiscovery: true }, ssr: { noExternal: ['element-plus'] },
+  vite = await createServer({
+    root,
+    envDir: testEnvDir,
+    cacheDir: testCacheDir,
+    build: { outDir: testOutDir },
+    configFile: false, logLevel: 'error', optimizeDeps: { noDiscovery: true }, ssr: { noExternal: ['element-plus'] },
     server: { ws: false, middlewareMode: true, hmr: false, watch: null }, resolve: { alias: { '@': `${root}src` } },
     plugins: [{
       name: 'session-navigation-test', enforce: 'pre',
       resolveId(id) {
         if (id === 'element-plus') return '\0navigation-dialogs'
+        if (/\.css(?:\?.*)?$/.test(id)) return '\0navigation-css'
         if (/(?:@\/|\/src\/)stores\/settings(?:\.js)?$/.test(id)) return '\0navigation-settings'
+        if (/(?:^|\/)runtimeConfig(?:\.js)?$/.test(id)) return '\0navigation-runtimeConfig'
         const service = id.match(/(?:@\/|\/src\/)services\/(websocket|offlineStore|syncService|db)(?:\.js)?$/)?.[1]
         if (service) return `\0navigation-${service}`
       },
       load(id) {
-        if (id === '\0navigation-dialogs') return 'export const ElMessage = {success() {}, error() {}}; export const ElMessageBox = {close() {}}'
+        if (id === '\0navigation-dialogs') return 'export const ElMessage = {success() {}, error() {}, warning() {}, info() {}}; export const ElMessageBox = {close() {}}'
+        if (id === '\0navigation-css') return ''
         if (id === '\0navigation-settings') return 'export const useSettingsStore=()=>globalThis.navigationFixtureSettings'
+        if (id === '\0navigation-runtimeConfig') return 'export const API_BASE_URL="https://synthetic.invalid/api",WS_URL="wss://synthetic.invalid/ws",SERVER_BASE_URL="https://synthetic.invalid"'
         if (id === '\0navigation-websocket') return 'export default {connect(){},disconnect(){},subscribeToChat(){},isConnected:()=>false}'
         if (id === '\0navigation-offlineStore') return 'export default new Proxy({}, {get:(_,key)=>key==="isAvailable"?()=>false:async()=>[]})'
         if (id === '\0navigation-syncService') return 'export default {performDeltaSync:async()=>{},flushPendingMessages:async()=>{}}'
@@ -38,6 +72,9 @@ before(async () => {
       },
       transform(source, id) {
         if (!id.endsWith('.vue')) return
+        if (id.endsWith('/MiddlePanel.vue')) {
+          return 'export default { setup(_, { expose }) { expose({ waitForAgentReady: async () => true, openWorkbenchAction: () => false, prepareAgentHandoff: async () => false }); return () => null } }'
+        }
         if (!components.test(id)) return 'export default {render: () => null}'
         return compileScript(parse(source).descriptor, { id, inlineTemplate: true }).content
       }
@@ -52,7 +89,11 @@ before(async () => {
   ;({ ElMessageBox: dialogs } = await load('element-plus'))
   ;({ createAuthNavigationGuard } = await load('/src/router/navigation.js'))
 })
-after(() => vite?.close())
+after(async () => {
+  axios.defaults.adapter = prevAxiosAdapter
+  globalThis.fetch = prevFetch
+  await vite?.close()
+})
 afterEach(() => app?.unmount())
 
 // Minimal Vue host: native click/input listeners, template-ref focus and Teleport targets.
@@ -99,6 +140,13 @@ const all = (el, predicate) => el ? [...(predicate(el) ? [el] : []), ...el.child
 const text = el => [el.text, ...el.children.map(text)].join(' ')
 const click = async el => { assert.ok(el, 'control exists'); el.dispatchEvent(new Event('click')); await settle() }
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick() }
+async function waitUntil(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+    await nextTick()
+  }
+}
 async function key(key, modifiers = { ctrlKey: true }, claimed = false) {
   const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...modifiers })
   if (claimed) event.preventDefault() // e.g. the artifact drawer at document capture
@@ -154,7 +202,8 @@ async function mount(width = 1440) {
 // box, and a loose match found that one instead: the assertion then compared the
 // wrong control and the failure surfaced as a hang rather than a diff.
 const search = () => all(body, el => el.tag === 'input' && (el.props['aria-label'] === en.agent.history.search || el.props.placeholder === en.agent.history.search))[0]
-const rows = () => all(body, el => el.tag === 'li')
+// Root sessions render as div.wb-root-group[data-root-session-id]; li elements are child sessions only.
+const rows = () => all(body, el => el.tag === 'div' && el.props['data-root-session-id'] != null)
 const rowTitles = () => rows().map(el => text(el).match(/Early task|Later task/)?.[0])
 
 test('a cached transcript preview is searchable; clearing and selecting retain history order', async () => {
@@ -163,16 +212,15 @@ test('a cached transcript preview is searchable; clearing and selecting retain h
   input.value = ' cHeCkLiSt '; input.dispatchEvent(new Event('input')); await nextTick()
   assert.deepEqual(rowTitles(), ['Later task'])
   input.value = ''; input.dispatchEvent(new Event('input')); await nextTick()
-  // The new sidebar separates its current-session card from ordered recent rows.
-  // Keep both same-sid and different-sid clicks, without requiring the retired list.
-  assert.deepEqual(rowTitles(), ['Later task'])
-  for (const [title, id, recent] of [['Early task', 'a', ['Later task']], ['Later task', 'b', ['Early task']]]) {
+  // Hierarchy root groups stay sorted by updatedAt descending regardless of selection.
+  assert.deepEqual(rowTitles(), ['Later task', 'Early task'])
+  for (const [title, id] of [['Early task', 'a'], ['Later task', 'b']]) {
     chat.clearActiveChat()
-    const button = all(body, el => el.tag === 'button' && text(el).includes(title) && el.props.onClick)[0]
+    const button = all(body, el => el.tag === 'button' && String(el.props.class || '').includes('wb-active-select') && text(el).includes(title) && el.props.onClick)[0]
     await click(button)
     assert.equal(chat.activeChat?.id, 'ai-assistant')
     assert.equal(agent.sessionId, id)
-    assert.deepEqual(rowTitles(), recent)
+    assert.deepEqual(rowTitles(), ['Later task', 'Early task'])
     assert.equal(all(button, el => el !== button && el.tag === 'button').length, 0)
   }
 })
@@ -210,7 +258,8 @@ test('a mobile selection opens the cached chat immediately and a late read canno
   const { chat } = await mount(390)
   const read = Promise.withResolvers()
   agentAPI.sessionMessages = () => read.promise
-  await click(all(rows()[0], el => el.tag === 'button' && text(el).includes('Later task'))[0])
+  const laterCard = rows().find(el => el.props['data-root-session-id'] === 'b')
+  await click(all(laterCard, el => el.tag === 'button' && String(el.props.class || '').includes('wb-active-select') && text(el).includes('Later task'))[0])
   assert.equal(chat.activeChat?.id, 'ai-assistant')
   chat.clearActiveChat(); read.resolve(reply({ messages: [] })); await settle()
   assert.equal(chat.activeChat, null)
@@ -223,9 +272,14 @@ test('new-session shortcut preserves busy sessions and opens the virtual chat on
   }
   const create = agentAPI.createSession
   agentAPI.createSession = async () => { throw new Error('offline') }
-  await key('n'); assert.equal(agent.sessionId, 'a'); assert.equal(chat.activeChat, null)
+  await key('n')
+  await waitUntil(() => !all(body, el => el.props['data-creating-root'] != null).length)
+  await settle()
+  assert.equal(agent.sessionId, 'a'); assert.equal(chat.activeChat, null)
   agentAPI.createSession = create
-  await key('n', { metaKey: true }); assert.equal(agent.sessionId, 'new'); assert.equal(chat.activeChat?.id, 'ai-assistant')
+  await key('n', { metaKey: true })
+  await waitUntil(() => agent.sessionId === 'new' && chat.activeChat?.id === 'ai-assistant')
+  assert.equal(agent.sessionId, 'new'); assert.equal(chat.activeChat?.id, 'ai-assistant')
 })
 
 test('the active summary shows measured model data, not tool/run time or invented usage', async () => {
@@ -263,7 +317,7 @@ test('reported truncation, partial input usage and a restored KB belong to this 
 
 test('rename and delete are independent native actions and cancellation or failure retains the row', async () => {
   await mount()
-  const target = () => rows().find(el => text(el).includes('Later task'))
+  const target = () => rows().find(el => el.props['data-root-session-id'] === 'b' && text(el).includes('Later task'))
   const action = label => all(target(), el => el.tag === 'button' && (el.props.title || '').startsWith(label))[0]
   let renamed, deleted
   agentAPI.renameSession = async (id, title) => { renamed = [id, title]; return reply({}) }

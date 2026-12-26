@@ -43,6 +43,13 @@ export function agentOwnerId() {
     } catch { return null }
 }
 
+// Pin identity before Axios schedules its interceptor; CRUD cannot migrate to another login.
+function accountAuth(signal) {
+    const token = localStorage.getItem('token')
+    if (!token) throw Object.assign(new Error('Agent sign-in required'), { code: 'AUTH' })
+    return { headers: { Authorization: `Bearer ${token}` }, ...(signal ? { signal } : {}) }
+}
+
 function mcpAuth() {
     // Capture identity before Axios's async interceptor; switching accounts cannot retarget a secret write.
     const token = localStorage.getItem('token')
@@ -65,26 +72,27 @@ export const agentAPI = {
     mcpServerStatus: id => apiClient.get(`/agent/mcp/servers/${encodeURIComponent(id)}/status`, mcpAuth()),
 
     /** Create a new Agent session (Mode A: AI 助手会话). */
-    createSession: ({ entryMode = AGENT_OP.ASSISTANT_CHAT, title = i18n.global.t('agent.title'), boundChatId = null } = {}) =>
-        apiClient.post('/agent/sessions', { entryMode, title, boundChatId }),
+    createSession: ({ entryMode = AGENT_OP.ASSISTANT_CHAT, title = i18n.global.t('agent.title'), boundChatId = null, parentSessionId = null, originRunId = null, creationRequestId } = {}, { signal } = {}) =>
+        apiClient.post('/agent/sessions', { entryMode, title, boundChatId, parentSessionId, originRunId, creationRequestId }, accountAuth(signal)),
 
     /** Ensure a server-idempotent owned workbench session for a synced chat extraction sourceKey. */
     ensureSyncSession: ({ chatId, sourceKey, title = i18n.global.t('agent.title'), entryMode = AGENT_OP.ASSISTANT_CHAT } = {}) =>
-        apiClient.post('/agent/sessions/sync', { chatId, sourceKey, title, entryMode }),
+        apiClient.post('/agent/sessions/sync', { chatId, sourceKey, title, entryMode }, accountAuth()),
 
     /** List the current user's sessions (history dropdown). */
-    listSessions: () => apiClient.get('/agent/sessions'),
+    listSessions: () => apiClient.get('/agent/sessions', accountAuth()),
+    listChildSessions: sid => apiClient.get(`${sessionPath(sid)}/children`, accountAuth()),
 
     /** Read and validate an owned explicit session target (existing Java GET). */
-    getSession: sid => apiClient.get(sessionPath(sid)),
+    getSession: sid => apiClient.get(sessionPath(sid), accountAuth()),
 
     /** Rename a session. */
     renameSession: (sessionId, title) =>
-        apiClient.patch(`${sessionPath(sessionId)}`, { title }),
+        apiClient.patch(`${sessionPath(sessionId)}`, { title }, accountAuth()),
 
     /** Delete a session (clears short-term memory too). */
     deleteSession: (sessionId) =>
-        apiClient.delete(`${sessionPath(sessionId)}`),
+        apiClient.delete(`${sessionPath(sessionId)}`, accountAuth()),
 
     /** Fetch persisted messages of a session (currently from Redis short-term memory). */
     sessionMessages: (sessionId) =>
@@ -133,12 +141,12 @@ export const agentAPI = {
 
     // ---- Provider management (Step-1 multi-provider feature) ----
     listProviders: (purpose) => apiClient.get('/agent/providers', {
-        params: purpose ? { purpose } : undefined
+        ...accountAuth(), params: purpose ? { purpose } : undefined
     }),
-    listProviderModels: (id) => apiClient.get(`/agent/providers/${encodeURIComponent(id)}/models`),
-    upsertProvider: (payload) => apiClient.post('/agent/providers', payload),
-    deleteProvider: (id) => apiClient.delete(`/agent/providers/${id}`),
-    setDefaultProvider: (id) => apiClient.post(`/agent/providers/${id}/default`),
+    listProviderModels: (id) => apiClient.get(`/agent/providers/${encodeURIComponent(id)}/models`, accountAuth()),
+    upsertProvider: (payload) => apiClient.post('/agent/providers', payload, accountAuth()),
+    deleteProvider: (id) => apiClient.delete(`/agent/providers/${id}`, accountAuth()),
+    setDefaultProvider: (id) => apiClient.post(`/agent/providers/${id}/default`, null, accountAuth()),
     // Python's probe budget is 120s; allow BFF overhead, but never spin forever.
     // Capture Authorization before Axios's async interceptor so logout/relogin
     // cannot redirect a paid probe to a different account's credential.
