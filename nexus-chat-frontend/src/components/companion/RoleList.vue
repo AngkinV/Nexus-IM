@@ -788,19 +788,85 @@ async function adopt(role) {
 
 /* Adopt button: quiet until hovered, so the guest row still reads as a name
    first and an action second. */
+.role-list-toolbar {
+  --rl-chrome: #f6f6f8;
+  --rl-canvas: #ffffff;
+  --rl-surface: #f4f4f6;
+  --rl-surface-hover: #ececef;
+  --rl-surface-active: #e6e6ea;
+  --rl-text-primary: #1d1d1f;
+  --rl-text-secondary: #86868b;
+  --rl-focus-ring: 0 0 0 3px rgba(0, 122, 255, 0.22);
+  border-bottom: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+.role-scroll {
+  --rl-chrome: #f6f6f8;
+  --rl-canvas: #ffffff;
+  --rl-surface: #f4f4f6;
+  --rl-surface-hover: #ececef;
+  --rl-surface-active: #e6e6ea;
+  --rl-text-primary: #1d1d1f;
+  --rl-text-secondary: #86868b;
+  --rl-focus-ring: 0 0 0 3px rgba(0, 122, 255, 0.22);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+:global([data-theme='dark']) .role-list-toolbar,
+:global(.dark) .role-list-toolbar,
+:global([data-theme='dark']) .role-scroll,
+:global(.dark) .role-scroll {
+  --rl-chrome: #161618;
+  --rl-canvas: #1e1e20;
+  --rl-surface: #262629;
+  --rl-surface-hover: #2c2c30;
+  --rl-surface-active: #323236;
+  --rl-text-primary: #f5f5f7;
+  --rl-text-secondary: #8e8e93;
+  --rl-focus-ring: 0 0 0 3px rgba(245, 245, 247, 0.18);
+}
+
+.role-list-toolbar .border,
+.role-scroll .border,
+.role-search-reset {
+  border: none;
+}
+
+.role-search-reset {
+  border-radius: 10px;
+  background: var(--rl-surface);
+  color: var(--rl-text-primary);
+}
+
+.role-search-reset:hover:not(:disabled) {
+  background: var(--rl-surface-hover);
+}
+
+.font-code {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+kbd.font-code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  border: none;
+  border-radius: 8px;
+}
+
 .role-adopt-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--nx-border);
-  border-radius: 4px;
+  border: none;
+  border-radius: 8px;
   background: transparent;
-  color: var(--nx-text-muted);
+  color: var(--rl-text-secondary);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+  transition: opacity 0.15s, color 0.15s, background-color 0.15s, box-shadow 0.15s;
 }
 
 .group:hover .role-adopt-btn,
@@ -809,12 +875,17 @@ async function adopt(role) {
 }
 
 .role-adopt-btn:hover {
-  color: var(--nx-text-strong);
-  border-color: var(--nx-border-hover);
+  color: var(--rl-text-primary);
+  background: var(--rl-surface-hover);
 }
 
-/* Invite picker rows: same quiet treatment as the seat rows above, so the
-   dialog reads as part of the same list rather than a separate form. */
+.role-adopt-btn:focus-visible,
+.role-search-reset:focus-visible {
+  outline: none;
+  box-shadow: var(--rl-focus-ring);
+}
+
+/* Invite picker rows: same quiet tonal treatment as the seat rows above */
 .invite-model-row {
   display: flex;
   align-items: center;
@@ -822,24 +893,23 @@ async function adopt(role) {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
+  border: none;
+  border-radius: 12px;
+  background: var(--nx-surface, #f4f4f6);
+  color: var(--nx-text-primary, #1d1d1f);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
   font-size: 14px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s;
+  transition: background-color 0.15s, box-shadow 0.15s;
 }
 
 .invite-model-row:not(:disabled):hover {
-  border-color: var(--el-text-color-secondary);
-  background: var(--el-fill-color);
+  background: var(--nx-surface-hover, #ececef);
 }
 
 .invite-model-row.is-active {
-  border-color: var(--el-text-color-primary);
-  background: var(--el-fill-color);
+  background: var(--nx-surface-active, #e6e6ea);
 }
 
 .invite-model-row:disabled {
@@ -848,26 +918,27 @@ async function adopt(role) {
 }
 
 .invite-model-row:focus-visible {
-  outline: 2px solid var(--el-text-color-primary);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.22);
 }
 
 .invite-model-chip {
   flex-shrink: 0;
-  padding: 1px 8px;
-  border: 1px solid var(--el-border-color);
+  padding: 2px 8px;
+  border: none;
   border-radius: 999px;
+  background: var(--nx-bg-chat, #ffffff);
   font-size: 11px;
   line-height: 16px;
-  color: var(--el-text-color-secondary);
+  color: var(--nx-text-secondary, #86868b);
 }
 
 .invite-portrait-thumb {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
-  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  border: none;
   object-fit: cover;
   object-position: center;
 }
@@ -877,9 +948,36 @@ async function adopt(role) {
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-  color: var(--el-text-color-regular);
+  border: none;
+  border-radius: 12px;
+  background: var(--nx-surface, #f4f4f6);
+  color: var(--nx-text-secondary, #86868b);
+}
+
+:global([data-theme='dark']) .invite-model-row,
+:global(.dark) .invite-model-row,
+:global([data-theme='dark']) .invite-model-error,
+:global(.dark) .invite-model-error {
+  background: #262629;
+  color: #f5f5f7;
+}
+
+:global([data-theme='dark']) .invite-model-row:not(:disabled):hover,
+:global(.dark) .invite-model-row:not(:disabled):hover,
+:global([data-theme='dark']) .invite-model-row.is-active,
+:global(.dark) .invite-model-row.is-active {
+  background: #323236;
+}
+
+:global([data-theme='dark']) .invite-model-chip,
+:global(.dark) .invite-model-chip {
+  background: #1e1e20;
+  color: #8e8e93;
+}
+
+:global([data-theme='dark']) .invite-model-row:focus-visible,
+:global(.dark) .invite-model-row:focus-visible {
+  box-shadow: 0 0 0 3px rgba(245, 245, 247, 0.18);
 }
 
 .role-scroll::-webkit-scrollbar {

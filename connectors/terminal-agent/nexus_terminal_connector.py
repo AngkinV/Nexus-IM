@@ -20,7 +20,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 ALLOWED_NOTIFICATIONS = {
-    "thread/started", "thread/name/updated", "thread/status/changed", "turn/started", "turn/completed",
+    "thread/started", "thread/closed", "thread/name/updated", "thread/status/changed", "turn/started", "turn/completed",
     "item/started", "item/completed", "item/agentMessage/delta",
     "codex/server-request-unsupported",
 }
@@ -30,7 +30,7 @@ PROTOCOL_COMMIT = "9cba57fcb74d4c6fece8140ad4bc11ee0f7fc255"
 CONTROL_SEMANTICS = {"send": "active-turn-steer", "stop": "interrupt-await-interrupted-event",
                      "reconnect": "reattach-best-effort-observation-replay"}
 SUPPORTED_CONTROLS = frozenset(CONTROL_SEMANTICS)
-RPC_METHODS = frozenset({"initialize", "thread/list", "thread/resume", "turn/steer", "turn/interrupt"})
+RPC_METHODS = frozenset({"initialize", "thread/loaded/list", "thread/resume", "turn/steer", "turn/interrupt"})
 WRITE_METHODS = frozenset({"thread/resume", "turn/steer", "turn/interrupt"})
 MAX_TARGETS, MAX_EVENT_BATCH, MAX_RECEIPT_BATCH, MAX_RETAINED_EVENTS = 16, 128, 64, 256
 # Shared wire limits count UTF-16 code units, as Java String.length() does.
@@ -120,7 +120,7 @@ def thread_snapshot(thread: dict, instance_id: str, adapter=None) -> dict:
             "name": truncate_utf16(scrub_text(thread.get("name") or thread.get("preview") or thread_id), MAX_NAME_UNITS),
             "taskState": state, "activeTurnId": active_turn, "capabilities": capabilities,
             "unsupportedReason": reason or thread.get("_unsupportedReason"), "protocolCommit": PROTOCOL_COMMIT,
-            "serverUserAgent": adapter.user_agent if adapter else None, "protocolVerified": bool(adapter and adapter.ready)}
+            "serverUserAgent": adapter.user_agent if adapter else None, "protocolVerified": bool(adapter and adapter.observation_ready)}
 def event_report(thread_id, instance_id, sequence, method, params):
     if method not in OBSERVED_METHODS or params.get("threadId") != thread_id:
         return None
@@ -145,6 +145,8 @@ def event_report(thread_id, instance_id, sequence, method, params):
     elif method == "codex/server-request-unsupported":
         requested = scrub_text(params.get("method") or "unknown-method")[:120]
         text = f"Unsupported Codex server request rejected: {requested}. No approval or command was supplied."
+    elif method == "thread/closed":
+        text = "Thread unloaded from the connected app-server."
     elif method == "thread/status/changed":
         status = params.get("status")
         text = "Thread status: " + scrub_text(status.get("type", "unknown") if isinstance(status, dict) else "unknown")
@@ -197,8 +199,10 @@ def validate_rpc_request(method, params):
                  set(client) == {"name", "version"} and all(isinstance(client[k], str) and client[k] for k in client) and
                  params["capabilities"] == {"experimentalApi": False} and
                  params["capabilities"].get("experimentalApi") is False)
-    elif method == "thread/list":
-        valid = not params
+    elif method == "thread/loaded/list":
+        valid = (set(params) <= {"limit", "cursor"} and type(params.get("limit")) is int and
+                 1 <= params["limit"] <= MAX_TARGETS and ("cursor" not in params or
+                 isinstance(params["cursor"], str) and 0 < len(params["cursor"]) <= 512))
     elif method == "thread/resume":
         valid = set(params) == {"threadId"} and valid_id(params.get("threadId"))
     elif method == "turn/interrupt":
@@ -217,18 +221,68 @@ def validate_rpc_request(method, params):
 
 class CodexAdapter:
     """Explicit profile lock, not clientInfo.version negotiation. No TUI attachment."""
-    def __init__(self, ws, protocol_commit="", allowed_user_agents=()):
+    def __init__(self, ws, protocol_commit="", allowed_user_agents=(), *, observation_only=True, thread_filter=()):
         self.ws, self.protocol_commit = ws, protocol_commit
         self.allowed_user_agents = frozenset(allowed_user_agents)
         self.initialized, self.user_agent = False, None
-        self.control_denied = False
-        self.listed_threads, self.list_incomplete = {}, False
+        self.control_denied, self.loaded_supported = False, False
+        self.observation_only, self.thread_filter = observation_only, frozenset(thread_filter)
+        self.listed_threads, self.loaded_ids, self.list_incomplete = {}, [], False
         self.reason = "CODEX_PROTOCOL_NOT_ALLOWED"
 
     @property
+    def observation_ready(self):
+        return (self.initialized and self.loaded_supported and self.ws.sock is not None and
+                self.protocol_commit == PROTOCOL_COMMIT and self.user_agent in self.allowed_user_agents)
+
+    @property
     def ready(self):
-        return (self.initialized and not self.control_denied and self.reason is None and
-                self.ws.sock is not None and self.ws.control_authorized and self.ws.control_transport_allowed)
+        return (self.observation_ready and not self.observation_only and not self.control_denied and self.reason is None and
+                self.ws.control_authorized and self.ws.control_transport_allowed)
+
+    def refresh_loaded(self, deadline=None):
+        # Fixed profile, read-only RPC only. Persistent thread/list is NEVER a live registry.
+        if not self.initialized or self.protocol_commit != PROTOCOL_COMMIT or self.user_agent not in self.allowed_user_agents:
+            raise UnsupportedControl("CODEX_PROTOCOL_NOT_ALLOWED")
+        deadline = time.monotonic() + READ_ROUND_SECONDS if deadline is None else deadline
+        cursor, cursors, ids = None, set(), set()
+        try:
+            for page in range(16):
+                require_read_budget(deadline)
+                params = {"limit": MAX_TARGETS}
+                if cursor is not None:
+                    params["cursor"] = cursor
+                result = self.ws.request("thread/loaded/list", params, deadline=deadline)
+                require_read_budget(deadline)
+                data, next_cursor = result.get("data"), result.get("nextCursor")
+                if (set(result) != {"data", "nextCursor"} or not isinstance(data, list) or len(data) > MAX_TARGETS or
+                        any(not valid_id(t) for t in data) or len(set(data)) != len(data) or ids.intersection(data) or
+                        next_cursor is not None and (not isinstance(next_cursor, str) or not 0 < len(next_cursor) <= 512)):
+                    raise ProtocolMismatch("CODEX_LOADED_LIST_SCHEMA_UNSUPPORTED")
+                ids.update(data)
+                if len(ids) > 256:
+                    raise ProtocolMismatch("CODEX_LOADED_THREAD_LIMIT")
+                if next_cursor is None:
+                    selected = sorted(ids & self.thread_filter if self.thread_filter else ids)
+                    if len(selected) > MAX_TARGETS:
+                        raise ProtocolMismatch("CODEX_LOADED_TARGET_LIMIT")
+                    self.loaded_ids, self.loaded_supported = selected, True
+                    self.listed_threads = {t: self.listed_threads.get(t, {"id": t, "turns": [], "_listed": True, "_loaded": True})
+                                           for t in selected}
+                    return selected
+                if next_cursor in cursors:
+                    raise ProtocolMismatch("CODEX_LOADED_CURSOR_LOOP")
+                cursors.add(next_cursor)
+                cursor = next_cursor
+            raise ProtocolMismatch("CODEX_LOADED_PAGE_LIMIT")
+        except RpcRejected as error:
+            self.loaded_supported = False
+            self.readonly("CODEX_LOADED_LIST_UNSUPPORTED")
+            raise UnsupportedControl("CODEX_LOADED_LIST_UNSUPPORTED") from error
+        except ProtocolMismatch as error:
+            self.loaded_supported = False
+            self.readonly(str(error))
+            raise
 
     def readonly(self, reason):
         self.control_denied = True
@@ -248,29 +302,18 @@ class CodexAdapter:
         self.user_agent = truncate_utf16(result["userAgent"], 160)
         self.ws.notify("initialized")
         self.initialized = True
-        listing = self.ws.request("thread/list", {})
-        if (set(listing) != {"data", "nextCursor"} or not isinstance(listing.get("data"), list) or
-                listing["nextCursor"] is not None and not isinstance(listing["nextCursor"], str)):
-            self.readonly("CODEX_LIST_SCHEMA_UNSUPPORTED")
-            return False
-        self.list_incomplete = listing["nextCursor"] is not None
-        for row in listing["data"]:
-            if not isinstance(row, dict) or not valid_id(row.get("id")) or row["id"] in self.listed_threads:
-                self.readonly("CODEX_LIST_SCHEMA_UNSUPPORTED")
-                return False
-            thread = {"id": row["id"], "turns": [], "_listed": True}
-            for field in ("name", "preview"):
-                if field in row:
-                    if not isinstance(row[field], str):
-                        self.readonly("CODEX_LIST_SCHEMA_UNSUPPORTED")
-                        return False
-                    thread[field] = row[field]
-            self.listed_threads[row["id"]] = thread
-        # A server request observed during either handshake RPC permanently denies control.
-        if self.control_denied:
-            return False
         if self.protocol_commit != PROTOCOL_COMMIT or result["userAgent"] not in self.allowed_user_agents:
             self.readonly("CODEX_PROTOCOL_NOT_ALLOWED")
+            return False
+        try:
+            self.refresh_loaded()
+        except (UnsupportedControl, ProtocolMismatch):
+            return False
+        # A server request during either read is a sticky denial; observation never clears it.
+        if self.control_denied:
+            return False
+        if self.observation_only:
+            self.reason = "CODEX_OBSERVATION_ONLY"
             return False
         if not self.ws.control_transport_allowed:
             self.readonly("CODEX_CONTROL_TRANSPORT_NOT_ALLOWED")
@@ -544,7 +587,7 @@ class JsonRpcWebSocket:
 
 
 def read_round(thread_ids, deadline, known):
-    """Return only cached thread/list or event snapshots; never invent an RPC schema."""
+    """Return only cached loaded-thread or event snapshots; never invent an RPC schema."""
     for thread_id in thread_ids:
         require_read_budget(deadline)
         if thread_id not in known:
@@ -607,9 +650,11 @@ class EventBuffer:
             self.gaps.add(dropped["externalSessionId"])
         self.items.append(event)
 
-    def batch(self, generations):
+    def batch(self, generations, instances=None):
         rows = []
         for event in self.items:
+            if instances is not None and instances.get(event["externalSessionId"]) != event["instanceId"]:
+                continue  # A retired instance cannot be relabelled with its replacement generation.
             generation = generations.get(event["externalSessionId"])
             if generation is None:
                 continue
@@ -649,47 +694,111 @@ def ack_receipts(queue, sent_batch, acknowledgments):
         queue.popleft()
 
 
+class LiveThreadInventory:
+    """One explicitly connected process/epoch. No history scan, TUI attach, or process launch."""
+    def __init__(self, events, thread_filter=()):
+        self.events, self.thread_filter = events, frozenset(thread_filter)
+        self.known, self.instances, self.generations, self.sequence = {}, {}, {}, {}
+        self.revision, self.touched, self.closed = 0, {}, {}
+
+    def add(self, thread_id, thread=None):
+        if not valid_id(thread_id):
+            raise ProtocolMismatch("CODEX_THREAD_ID_UNSUPPORTED")
+        if self.thread_filter and thread_id not in self.thread_filter:
+            return
+        if thread_id not in self.known:
+            if len(self.known) >= MAX_TARGETS:
+                raise ProtocolMismatch("CODEX_LOADED_TARGET_LIMIT")
+            self.known[thread_id] = {"id": thread_id, "turns": [], "_listed": True, "_loaded": True}
+            self.instances[thread_id] = "ti_" + uuid.uuid4().hex
+            self.sequence[thread_id] = 1
+            self.events.gaps.add(thread_id)
+            self.events.add(event_report(thread_id, self.instances[thread_id], 1, "connector/history-gap", {"threadId": thread_id}))
+        if thread is not None:
+            for field in ("name",):
+                if field in thread:
+                    if not isinstance(thread[field], str):
+                        raise ProtocolMismatch("CODEX_THREAD_SCHEMA_UNSUPPORTED")
+                    self.known[thread_id][field] = thread[field]
+
+    def remove(self, thread_id):
+        if thread_id in self.known:
+            self.events.gaps.add(thread_id)
+        for mapping in (self.known, self.instances, self.generations, self.sequence):
+            mapping.pop(thread_id, None)
+
+    def reconcile(self, loaded_ids, since):
+        for thread_id in loaded_ids:
+            if self.closed.get(thread_id, -1) <= since:
+                self.add(thread_id)
+        for thread_id in list(self.known):
+            if thread_id not in loaded_ids and self.touched.get(thread_id, -1) <= since:
+                self.remove(thread_id)
+
+    def notification(self, method, params):
+        if method not in ALLOWED_NOTIFICATIONS:
+            return
+        thread_id = params.get("threadId")
+        if method == "thread/started":
+            thread = params.get("thread")
+            if not isinstance(thread, dict) or not valid_id(thread.get("id")):
+                raise ProtocolMismatch("CODEX_THREAD_SCHEMA_UNSUPPORTED")
+            thread_id = thread["id"]
+            self.touch(thread_id, closed=False)
+            self.add(thread_id, thread)
+        elif method == "thread/closed" or method == "thread/status/changed" and isinstance(params.get("status"), dict) and params["status"].get("type") == "notLoaded":
+            if not valid_id(thread_id):
+                raise ProtocolMismatch("CODEX_THREAD_SCHEMA_UNSUPPORTED")
+            self.touch(thread_id, closed=True)
+            self.remove(thread_id)
+            return
+        ids = [thread_id] if thread_id in self.known else list(self.known) if method == "codex/server-request-unsupported" else []
+        for t in ids:
+            self.sequence[t] += 1
+            event = event_report(t, self.instances[t], self.sequence[t], method, {**params, "threadId": t})
+            if event:
+                apply_notification(self.known, method, {**params, "threadId": t})
+                self.events.add(event)
+
+    def touch(self, thread_id, closed):
+        if thread_id not in self.touched and len(self.touched) >= 256:
+            raise ProtocolMismatch("CODEX_LIFECYCLE_LIMIT")
+        self.revision += 1
+        self.touched[thread_id] = self.revision
+        if closed:
+            self.closed[thread_id] = self.revision
+        else:
+            self.closed.pop(thread_id, None)
+
+
 def run():
     base = os.environ.get("NEXUS_TERMINAL_BASE_URL", "").rstrip("/")
     host_id = os.environ.get("NEXUS_TERMINAL_HOST_ID", "")
     token = os.environ.get("NEXUS_TERMINAL_HOST_TOKEN", "")
     appserver_url = os.environ.get("CODEX_APP_SERVER_WS_URL", "")
-    thread_ids = list(dict.fromkeys(s.strip() for s in os.environ.get("CODEX_THREAD_IDS", "").split(",") if s.strip()))
+    thread_filter = list(dict.fromkeys(s.strip() for s in os.environ.get("CODEX_THREAD_IDS", "").split(",") if s.strip()))
     validate_nexus_origin(base)
-    if not valid_id(host_id) or len(token) < 32 or not 1 <= len(thread_ids) <= 16 or not all(valid_id(t) for t in thread_ids):
-        raise ValueError("Set host/token and 1..16 explicit managed thread IDs")
+    if not valid_id(host_id) or len(token) < 32 or len(thread_filter) > MAX_TARGETS or not all(valid_id(t) for t in thread_filter):
+        raise ValueError("Set host/token; CODEX_THREAD_IDS is an optional 1..16-ID advanced filter")
     connector_id = "tc_" + uuid.uuid4().hex
-    events, receipts, known = EventBuffer(), deque(), {}
-    generations = {}
-    instances = {thread_id: "ti_" + uuid.uuid4().hex for thread_id in thread_ids}
-    sequence = dict.fromkeys(thread_ids, 0)
-    events.gaps.update(thread_ids)  # history before this process attached is not guaranteed complete
+    events, receipts = EventBuffer(), deque()
+    live = LiveThreadInventory(events, thread_filter)
+    known, instances, generations, sequence = live.known, live.instances, live.generations, live.sequence
     epoch, ws, adapter = None, None, None
     lease_started = None
     attempted = set()
 
     def notification(method, params):
-        if method not in ALLOWED_NOTIFICATIONS:
-            return
         if method == "codex/server-request-unsupported" and adapter is not None:
             adapter.readonly("CODEX_SERVER_REQUEST_UNSUPPORTED")
-        ids = [params.get("threadId")] if params.get("threadId") in thread_ids else thread_ids if method == "codex/server-request-unsupported" else []
-        for thread_id in ids:
-            sequence[thread_id] = sequence.get(thread_id, 0) + 1
-            event = event_report(thread_id, instances[thread_id], sequence[thread_id], method, {**params, "threadId": thread_id})
-            if event:
-                apply_notification(known, method, {**params, "threadId": thread_id})
-                events.add(event)
-
-    for thread_id in thread_ids:
-        sequence[thread_id] = 1
-        gap = event_report(thread_id, instances[thread_id], sequence[thread_id], "connector/history-gap", {"threadId": thread_id})
-        events.add(gap)
+        live.notification(method, params)
+        if adapter is not None:
+            adapter.listed_threads = dict(known)
 
     def exchange(snapshots):
         nonlocal lease_started
         require_read_budget(lease_started + READ_ROUND_SECONDS)
-        batch = events.batch(generations)
+        batch = events.batch(generations, instances)
         receipt_batch = list(receipts)[:MAX_RECEIPT_BATCH]
         if len(snapshots) > MAX_TARGETS or len(batch) > MAX_EVENT_BATCH or len(receipt_batch) > MAX_RECEIPT_BATCH:
             raise ConnectionError("Exchange batch exceeds Java limits")
@@ -723,16 +832,15 @@ def run():
             remote_origin=os.environ.get("CODEX_APP_SERVER_ALLOWED_ORIGIN", ""),
             bearer_token=os.environ.get("CODEX_APP_SERVER_BEARER_TOKEN", ""),
             experimental_ws=os.environ.get("CODEX_EXPERIMENTAL_WS", "") == "true")
-        adapter = CodexAdapter(ws, os.environ.get("CODEX_PROTOCOL_COMMIT", ""), allowed_agents)
+        adapter = CodexAdapter(ws, os.environ.get("CODEX_PROTOCOL_COMMIT", ""), allowed_agents,
+            observation_only=os.environ.get("CODEX_CONTROL_ENABLED", "") != "true", thread_filter=thread_filter)
         ws.connect()
         adapter.handshake()
-        known = {thread_id: dict(adapter.listed_threads[thread_id])
-                 for thread_id in thread_ids if thread_id in adapter.listed_threads}
-        missing_reason = "CODEX_THREAD_LIST_INCOMPLETE" if adapter.list_incomplete else "CODEX_THREAD_NOT_FOUND"
-        for thread_id in thread_ids:
-            if thread_id not in known:
-                known[thread_id] = {"id": thread_id, "turns": [], "_listed": False,
-                                    "_unsupportedReason": missing_reason}
+        if not adapter.observation_ready:
+            print("Codex live discovery unsupported: " + adapter.reason + "; no history fallback, resume, or start", file=sys.stderr)
+            return
+        live.reconcile(adapter.loaded_ids, 0)
+        adapter.listed_threads = dict(known)
         started = time.monotonic()
         connected = post_json(base, "/api/terminal-connector/connect", token,
             {"hostId": host_id, "connectorInstanceId": connector_id})
@@ -741,8 +849,12 @@ def run():
             raise ConnectionError("No host lease")
         lease_started = started
         while True:
-            known = read_round(thread_ids, lease_started + READ_ROUND_SECONDS, known)
-            snapshots = [thread_snapshot(known[t], instances[t], adapter) for t in thread_ids]
+            baseline = live.revision
+            loaded = adapter.refresh_loaded(lease_started + READ_ROUND_SECONDS)
+            live.reconcile(loaded, baseline)
+            adapter.listed_threads = dict(known)
+            read_round(list(known), lease_started + READ_ROUND_SECONDS, known)
+            snapshots = [thread_snapshot(known[t], instances[t], adapter) for t in known]
             pending_dispatches = deque(exchange(snapshots))
             require_read_budget(lease_started + READ_ROUND_SECONDS)
             while pending_dispatches:
@@ -796,7 +908,7 @@ def run():
                                     "protocolVerified": False, "unsupportedReason": "CODEX_DISCONNECTED"} for s in snapshots]
                         exchange(offline)
                         raise ConnectionError("Control connection retired")
-                snapshots = [thread_snapshot(known[t], instances[t], adapter) for t in thread_ids]
+                snapshots = [thread_snapshot(known[t], instances[t], adapter) for t in known]
                 pending_dispatches.extend(exchange(snapshots))
             try:
                 message = ws.receive()
@@ -812,8 +924,8 @@ def run():
         # Keep this process and its bounded buffers for diagnosis; it sends no further requests.
         if isinstance(error, ReadRoundExpired):
             known.clear()  # no complete, fresh target snapshot is available
-            events.gaps.update(thread_ids)
-            for thread_id in thread_ids:
+            events.gaps.update(instances)
+            for thread_id in instances:
                 sequence[thread_id] += 1
                 gap = event_report(thread_id, instances[thread_id], sequence[thread_id], "connector/history-gap", {"threadId": thread_id})
                 gap.update(taskState="unknown", text="Read round budget expired; target state unknown and observation history incomplete.")

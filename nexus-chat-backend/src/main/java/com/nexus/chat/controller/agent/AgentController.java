@@ -57,6 +57,18 @@ public class AgentController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.nexus.chat.service.agent.scope.AgentScopeResources scopeResources;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.AgentSessionActorBindingService messageAuthorBindings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.AgentMessageDraftService messageDrafts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchRequestParser workbenchParser;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchCandidateService workbenchCandidates;
+
     private static final int SYNC_LOCK_STRIPES = 64;
     private static final int MAX_SYNC_RESERVATIONS = 2048;
     private final Object[] syncSessionLocks = createSyncLocks();
@@ -75,6 +87,16 @@ public class AgentController {
     @GetMapping("/scope/resources")
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> scopeResources(HttpServletRequest http) {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeResources.list(requireUserId(http))));
+    }
+
+    @GetMapping("/scope/candidates")
+    public ResponseEntity<AgentCommonResponse<Map<String,Object>>> scopeCandidates(
+            @RequestParam(defaultValue="") String query,@RequestParam(defaultValue="all") String type,
+            @RequestParam(defaultValue="20") String limit,@RequestParam(required=false) String cursor,HttpServletRequest http) {
+        if (workbenchCandidates == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        try{int size=Integer.parseInt(limit);return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),workbenchCandidates.page(requireUserId(http),query,type,size,cursor)));}
+        catch(NumberFormatException invalid){throw new com.nexus.chat.service.agent.workbench.WorkbenchException(AgentErrorCode.AGENT_PARAM_40001,"bad_targets",false);}
+        catch(org.springframework.dao.DataAccessException unavailable){throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("reader_config_invalid");}
     }
 
     /** A context without scope authority must refuse, never quietly allow chat access. */
@@ -100,9 +122,14 @@ public class AgentController {
     private void authorizeTurn(Long actor, String session, AgentSessionAndChatDtos.SessionChatRequest request) {
         requireScopeAuthority();
         if (request.getRunId() == null || request.getRunId().isBlank()) request.setRunId("run_" + UUID.randomUUID().toString().replace("-", ""));
+        if (request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            request.setAuthorizedScope(scopeService.authorizeCurrentSummary(actor, session, request.getRunId(),
+                    request.getChatContext().getChatId(), request.getExpectedBindingVersion()));
+            return;
+        }
         var binding = scopeService.get(actor,session); // Owned snapshot before authorization, never a post-grant read.
         if(request.getExpectedBindingVersion()==null || request.getExpectedBindingVersion().longValue()!=binding.bindingVersion())
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"Binding version conflict");
+            throw new AgentException(AgentErrorCode.AGENT_SCOPE_40902,"Binding version conflict");
         request.setScopeSelection(scopeService.checkedSelection(actor,request.getScopeSelection()==null?binding.selection():request.getScopeSelection()));
         request.setAuthorizedScope(scopeService.authorize(actor, session, request.getRunId(), request.getScopeSelection(),
                 Boolean.TRUE.equals(request.getScopeConfirmed()), request.getExpectedBindingVersion(), request.getRetryOfRunId(), false));
@@ -120,17 +147,121 @@ public class AgentController {
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), scopeService.update(requireUserId(http), sessionId, update)));
     }
 
-    /** Existing owner role directory; this does not authorize reads or invoke a model. */
+    /** Owned role directory only: no session binding, snapshot or read grant. */
     @GetMapping("/presets")
     public ResponseEntity<AgentCommonResponse<List<AgentSessionService.PresetCatalogItem>>> listPresets(
-            HttpServletRequest httpRequest) {
+            HttpServletRequest httpRequest
+    ) {
         Long userId = requireUserId(httpRequest);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest),
                 agentSessionService.listPresetsForUser(userId)));
     }
 
+    /** Only this explicit consent command may create the initial current read Scope; it never starts a model/run. */
+    @PostMapping("/sessions/{sessionId}/summary-scope")
+    public ResponseEntity<AgentCommonResponse<com.nexus.chat.service.agent.scope.ScopeDtos.SummaryScopeAuthorization>> confirmSummaryScope(
+            @PathVariable String sessionId,
+            @Valid @RequestBody com.nexus.chat.service.agent.scope.ScopeDtos.SummaryScopeRequest request,
+            HttpServletRequest http) {
+        Long actor = com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        requireScopeAuthority();
+        var owned = agentSessionService.mustOwn(actor, sessionId);
+        if (request == null) throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Explicit summary read consent is required");
+        if (!actor.equals(owned.getUserId()) || !sessionId.equals(owned.getSessionId())
+                || owned.getBoundChatId() != null && !owned.getBoundChatId().equals(request.chatId()))
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Summary read Scope requires the current owned session/chat");
+        var authorization = scopeService.confirmSummaryScope(actor, sessionId, request);
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), authorization));
+    }
+
+    @GetMapping("/sessions/{sessionId}/message-author")
+    public ResponseEntity<AgentCommonResponse<Map<String, Object>>> messageAuthorBinding(
+            @PathVariable String sessionId, HttpServletRequest http) {
+        com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        if (messageAuthorBindings == null) throw new AgentException(
+                AgentErrorCode.AGENT_AUTHZ_40301, "Agent message authors are disabled");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("binding", messageAuthorBindings.get(sessionId).orElse(null));
+        data.put("agents", messageAuthorBindings.availableActors(sessionId));
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), data));
+    }
+
+    @PutMapping("/sessions/{sessionId}/message-author")
+    public ResponseEntity<AgentCommonResponse<com.nexus.chat.model.AgentSessionActorBinding>> bindMessageAuthor(
+            @PathVariable String sessionId, @RequestBody Map<String, Object> body, HttpServletRequest http) {
+        com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        if (messageAuthorBindings == null) throw new AgentException(
+                AgentErrorCode.AGENT_AUTHZ_40301, "Agent message authors are disabled");
+        var selection = com.nexus.chat.dto.agent.AgentMessageDtos.BindingSelection.read(body);
+        var binding = messageAuthorBindings.bind(sessionId, selection.agentId(), selection.providerId(),
+                selection.expectedBindingVersion());
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), binding));
+    }
+
+    @PostMapping(value = "/sessions/{sessionId}/message-drafts/stream", produces = "text/event-stream")
+    public void generateMessageDraft(@PathVariable String sessionId, @RequestBody Map<String, Object> body,
+            HttpServletRequest http, HttpServletResponse response) throws IOException {
+        com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        if (httpMessageProtocol(http) != com.nexus.chat.model.MessageProtocol.TYPED_AUTHOR_V1) {
+            response.setStatus(426);
+            response.setHeader("Upgrade", com.nexus.chat.model.MessageProtocol.HTTP_TYPED);
+            response.setHeader(com.nexus.chat.model.MessageProtocol.HEADER, com.nexus.chat.model.MessageProtocol.HTTP_TYPED);
+            return;
+        }
+        if (messageAuthorBindings == null || messageDrafts == null) throw new AgentException(
+                AgentErrorCode.AGENT_AUTHZ_40301, "Agent message drafts are disabled");
+        var selected = com.nexus.chat.dto.agent.AgentMessageDtos.Generation.read(body);
+        var binding = messageAuthorBindings.requireCurrent(sessionId);
+        // Reuse the real persistent run/SSE producer. This generates only; no message writer or confirmation here.
+        chatStream(sessionId, selected.command(binding.providerId(), binding.targetChatId()), null, http, response);
+    }
+
+    @PostMapping("/sessions/{sessionId}/runs/{runId}/message-draft")
+    public ResponseEntity<AgentCommonResponse<com.nexus.chat.service.AgentMessageDraftService.AuthorizedDraft>> generatedMessageDraft(
+            @PathVariable String sessionId, @PathVariable String runId,
+            @RequestBody(required = false) Map<String, Object> body, HttpServletRequest http) {
+        com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        if (httpMessageProtocol(http) != com.nexus.chat.model.MessageProtocol.TYPED_AUTHOR_V1) {
+            return ResponseEntity.status(426).header("Upgrade", com.nexus.chat.model.MessageProtocol.HTTP_TYPED)
+                    .header(com.nexus.chat.model.MessageProtocol.HEADER, com.nexus.chat.model.MessageProtocol.HTTP_TYPED).build();
+        }
+        if (body != null && !body.isEmpty()) throw new IllegalArgumentException("Only the owned session/run identifiers are accepted");
+        if (messageDrafts == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Agent message drafts are disabled");
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), messageDrafts.resolveGenerated(sessionId, runId)));
+    }
+
+    @PostMapping("/sessions/{sessionId}/runs/{runId}/message-confirmation")
+    public ResponseEntity<AgentCommonResponse<Map<String, Object>>> confirmMessageDraft(
+            @PathVariable String sessionId, @PathVariable String runId,
+            @RequestBody Map<String, Object> body, HttpServletRequest http) {
+        com.nexus.chat.security.CurrentUser.require(requireUserId(http));
+        if (httpMessageProtocol(http) != com.nexus.chat.model.MessageProtocol.TYPED_AUTHOR_V1) {
+            return ResponseEntity.status(426).header("Upgrade", com.nexus.chat.model.MessageProtocol.HTTP_TYPED)
+                    .header(com.nexus.chat.model.MessageProtocol.HEADER, com.nexus.chat.model.MessageProtocol.HTTP_TYPED).build();
+        }
+        if (messageDrafts == null || messageService == null) throw new AgentException(
+                AgentErrorCode.AGENT_AUTHZ_40301, "Agent message confirmation is disabled");
+        var request = com.nexus.chat.dto.agent.AgentMessageDtos.Confirmation.read(body);
+        var grant = messageDrafts.prepareConfirmation(sessionId, runId, request.authorizationId(), request.clientMsgId());
+        // Preparation has ended. The only message write is the original transactional submit, which re-reads everything.
+        com.nexus.chat.dto.MessageDTO saved = messageService.submit(grant.submission());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("messageId", saved.getId()); data.put("chatId", saved.getChatId());
+        data.put("clientMsgId", saved.getClientMsgId()); data.put("message", saved);
+        data.put("publishedAt", saved.getCreatedAt() == null ? null : saved.getCreatedAt().toString());
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), data));
+    }
+
+    private com.nexus.chat.model.MessageProtocol httpMessageProtocol(HttpServletRequest request) {
+        var values = request.getHeaders(com.nexus.chat.model.MessageProtocol.HEADER);
+        var headers = values == null ? List.<String>of() : Collections.list(values);
+        try { return com.nexus.chat.model.MessageProtocol.declaredHttp(headers.isEmpty() ? null : headers); }
+        catch (IllegalArgumentException invalid) { throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Invalid message protocol"); }
+    }
+
     @PostMapping("/sessions")
-    @org.springframework.transaction.annotation.Transactional
+    @org.springframework.transaction.annotation.Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public ResponseEntity<AgentCommonResponse<Map<String, Object>>> createSession(
             @Valid @RequestBody AgentSessionAndChatDtos.CreateSessionRequest request,
             HttpServletRequest httpRequest
@@ -138,14 +269,21 @@ public class AgentController {
         Long userId = requireUserId(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var selection=scopeService.checkedSelection(userId,scopeResources.selectionForChat(userId,request.getBoundChatId()));
-        AgentSessionDtos.SessionView created = agentSessionService.createWithScope(userId, request.getTitle(),
-                request.getPresetId(), request.getExpectedPresetVersion(), request.getBoundChatId(), selection);
+        if (request.getParentSessionId() != null && request.getBoundChatId() != null) {
+            var parentScope = scopeService.get(userId, request.getParentSessionId());
+            selection = new com.nexus.chat.service.agent.scope.ScopeDtos.Selection(selection.targets(), parentScope.selection().timeRange());
+        }
+        var initialScope = request.getParentSessionId() != null && request.getBoundChatId() == null ? null : selection;
+        var created = agentSessionService.createRequestedSession(userId, request, initialScope);
 
         Map<String, Object> data = new LinkedHashMap<>();
+        if (request.getCreationRequestId() != null) data.put("creationRequestId", request.getCreationRequestId());
         data.put("sessionId", created.getSessionId());
         data.put("entryMode", request.getEntryMode().name());
         data.put("title", created.getTitle());
         data.put("boundChatId", request.getBoundChatId());
+        data.put("parentSessionId", created.getParentSessionId());
+        data.put("originRunId", created.getOriginRunId());
         data.put("scope", created.getScope());
         data.put("createdAt", created.getCreatedAt());
         data.put("updatedAt", created.getUpdatedAt());
@@ -235,9 +373,29 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> listSessions(HttpServletRequest httpRequest) {
         Long userId = requireUserId(httpRequest);
         var sessions = agentSessionService.listForUser(userId);
-        sessions.forEach(s -> s.setScope(readSessionBinding(userId, s.getSessionId(),
-                s.getPresetSnapshot(), s.getScopeContractVersion())));
+        for (var session : sessions) {
+            try {
+                session.setScope(session.getParentSessionId() == null
+                        ? readSessionBinding(userId, session.getSessionId(), session.getPresetSnapshot(), session.getScopeContractVersion())
+                        : scopeService.get(userId, session.getSessionId()));
+            } catch (org.springframework.web.server.ResponseStatusException unavailable) {
+                if (unavailable.getStatusCode().is5xxServerError()) throw unavailable;
+                boolean pending = scopeService.isDeletePending(userId, session.getSessionId());
+                if (unavailable instanceof com.nexus.chat.service.agent.scope.AgentScopeService.MissingScopeBindingException
+                        && (session.getPresetSnapshot() != null || session.getScopeContractVersion() != null) && !pending)
+                    throw unavailable; // A marked/bound session is not silently downgraded to legacy.
+                session.setScope(null); session.setScopeUnavailable(true); session.setDeletePending(pending);
+            }
+        }
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(httpRequest), sessions));
+    }
+
+    @GetMapping("/sessions/{sessionId}/children")
+    public ResponseEntity<AgentCommonResponse<List<AgentSessionDtos.SessionView>>> childSessions(@PathVariable String sessionId, HttpServletRequest http) {
+        Long actor = requireUserId(http);
+        var children = agentSessionService.childrenForUser(actor, sessionId);
+        children.forEach(child -> child.setScope(scopeService.get(actor, child.getSessionId())));
+        return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http), children));
     }
 
     /** Only the explicit NULL lifecycle fact plus NULL persona permits an absent historical binding. */
@@ -255,9 +413,11 @@ public class AgentController {
     public ResponseEntity<AgentCommonResponse<Map<String,Object>>> getSession(@PathVariable String sessionId,HttpServletRequest http) {
         Long actor=requireUserId(http);var entity=agentSessionService.mustOwn(actor,sessionId);
         Map<String,Object> data=new LinkedHashMap<>();data.put("sessionId",sessionId);data.put("title",entity.getTitle());
-        data.put("boundChatId",entity.getBoundChatId());
+        data.put("boundChatId",entity.getBoundChatId());data.put("parentSessionId",entity.getParentSessionId());
+        data.put("originRunId",entity.getOriginRunId());
         var preset = agentSessionService.presetSnapshotForUser(actor, sessionId);
-        data.put("scope",readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()));
+        data.put("scope",entity.getParentSessionId() == null
+                ? readSessionBinding(actor,sessionId,preset,entity.getScopeContractVersion()) : scopeService.get(actor,sessionId));
         if (preset != null) data.put("presetSnapshot", preset);
         return ResponseEntity.ok(AgentCommonResponse.ok(ensureRequestId(http),data));
     }
@@ -280,7 +440,9 @@ public class AgentController {
     ) {
         Long userId = requireUserId(httpRequest);
         agentSessionService.mustOwn(userId, sessionId);
-        revokeScopeIfPresent(userId, sessionId, true);
+        requireScopeAuthority();
+        // This transaction ends before the RPC: failed purge must not resurrect old grants.
+        agentSessionService.prepareDelete(userId, sessionId);
         purgeDerived(userId, sessionId, ensureRequestId(httpRequest));
         agentSessionService.delete(userId, sessionId);
         String prefix = userId + ":";
@@ -298,6 +460,41 @@ public class AgentController {
                 Map.of("sessionId", sessionId, "messages", agentSessionService.messagesOf(userId, sessionId))));
     }
 
+    private void prepareAnchoredSummary(Long userId, AgentSessionAndChatDtos.SessionChatRequest request) {
+        if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY) {
+            if (request.getAnchorMessageId() != null || request.getSummarySource() != null)
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Summary sources are only supported for CHAT_SUMMARY");
+            return;
+        }
+        if (request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK) {
+            com.nexus.chat.security.CurrentUser.require(userId);
+            if (request.getInput() != null || !request.getUnsupportedFields().isEmpty()
+                    || request.getAnchorMessageId() != null || request.getSourceMessageId() != null
+                    || request.getReplyToMessageId() != null || request.getChatContext() == null
+                    || request.getChatContext().getChatId() == null || request.getChatContext().getChatId() < 1
+                    || request.getScopeSelection() != null || request.getScopeConfirmed() != null || request.getRetryOfRunId() != null
+                    || request.getLinkedKbId() != null || request.getAttachmentIds() != null && !request.getAttachmentIds().isEmpty()
+                    || request.getOptions() != null && (request.getOptions().getVisibility() != AgentEnums.Visibility.PRIVATE_ONLY
+                        || Boolean.TRUE.equals(request.getOptions().getCollaborationEnabled())
+                        || Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()))) {
+                throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                        "READ_WATERMARK selects only the current chat; no input, anchor, scope confirmation/override, retry or write grant is accepted");
+            }
+            return; // Java's run capture supplies the prompt and the only real anchor/range.
+        }
+        if (request.getSummarySource() == null && request.getAnchorMessageId() == null
+                && request.getSourceMessageId() == null && request.getReplyToMessageId() == null) return;
+        com.nexus.chat.security.CurrentUser.require(userId); // JWT UID must equal the authenticated current account.
+        Long anchor = request.getAnchorMessageId() != null ? request.getAnchorMessageId() : request.getSourceMessageId();
+        if (anchor == null || anchor < 1 || request.getReplyToMessageId() != null
+                || request.getSourceMessageId() != null && !anchor.equals(request.getSourceMessageId())) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "A single real anchor in the current chat, not a reply/publish target, is required");
+        }
+        request.setSummarySource(AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR);
+        request.setAnchorMessageId(anchor); // The old sourceMessageId summary form remains an ID-only alias.
+        request.setInput("总结本聊天从明确选中的真实消息起（inclusive）至服务端确定的有界终点；只生成私有产物，不发送或更新读取水位。");
+    }
+
     @PostMapping("/sessions/{sessionId}/chat")
     public ResponseEntity<AgentCommonResponse<AgentSessionAndChatDtos.ChatAnswerData>> chat(
             @PathVariable String sessionId,
@@ -305,6 +502,10 @@ public class AgentController {
             HttpServletRequest httpRequest
     ) {
         Long userId = requireUserId(httpRequest);
+        prepareAnchoredSummary(userId, request);
+        if (request.getAnchorMessageId() != null || request.getSummarySource() != null) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Sourced summaries require the existing persistent chat stream/run path");
+        }
         String username = getUsername(httpRequest);
         String requestId = ensureRequestId(httpRequest);
         var ownedSession = agentSessionService.mustOwn(userId, sessionId);
@@ -358,6 +559,29 @@ public class AgentController {
     }
 
     @PostMapping(value = "/sessions/{sessionId}/chat/stream", produces = "text/event-stream")
+    public void chatStreamRaw(@PathVariable String sessionId,
+            @RequestBody com.fasterxml.jackson.databind.JsonNode root,
+            @RequestHeader(value="X-Trace-Id",required=false) String clientTraceId,
+            HttpServletRequest httpRequest,HttpServletResponse httpResponse)
+            throws IOException,org.springframework.web.bind.MethodArgumentNotValidException {
+        Long actor=requireUserId(httpRequest);
+        if (workbenchParser == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("reader_config_invalid");
+        com.nexus.chat.dto.agent.WorkbenchDtos.ParsedChatRequest parsed;
+        try { parsed=workbenchParser.parse(root,actor); }
+        catch(com.nexus.chat.service.agent.workbench.WorkbenchValidationException invalid){
+            try {
+                var parameter=new org.springframework.core.MethodParameter(AgentController.class.getMethod("chatStreamRaw",String.class,
+                    com.fasterxml.jackson.databind.JsonNode.class,String.class,HttpServletRequest.class,HttpServletResponse.class),1);
+                throw new org.springframework.web.bind.MethodArgumentNotValidException(parameter,invalid.errors());
+            } catch(NoSuchMethodException impossible){throw new IllegalStateException(impossible);}
+        }
+        if(parsed.workbench()!=null&&clientTraceId!=null&&!clientTraceId.matches("[A-Za-z0-9_-]{1,128}"))
+            throw com.nexus.chat.service.agent.workbench.WorkbenchException.invalid("bad_trace_id");
+        chatStream(sessionId,parsed.request(),clientTraceId,httpRequest,httpResponse);
+    }
+
+    /** Unmapped Java compatibility entry; MVC requests go through the complete
+     * root parser above before the original typed retry/authorization pipeline. */
     public void chatStream(
             @PathVariable String sessionId,
             @Valid @RequestBody AgentSessionAndChatDtos.SessionChatRequest request,
@@ -366,6 +590,12 @@ public class AgentController {
             HttpServletResponse httpResponse
     ) throws IOException {
         Long userId = requireUserId(httpRequest);
+        if (request.getWorkbench() != null && (request.getAnchorMessageId() != null
+                || request.getSourceMessageId() != null || request.getReplyToMessageId() != null)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001,
+                    "Workbench tasks cannot carry M3 message anchor or reply references");
+        }
+        prepareAnchoredSummary(userId, request);
         String username = getUsername(httpRequest);
         String traceId = (clientTraceId == null || clientTraceId.isBlank())
                 ? "tr_" + UUID.randomUUID().toString().replace("-", "")
@@ -381,7 +611,21 @@ public class AgentController {
             request.setResolvedAttachments(
                     agentWorkspaceService.resolveAttachments(userId, sessionId, request.getAttachmentIds()));
         }
-        String generation = agentRunService.beginWriter(userId, sessionId, request.getRunId(), request);
+        String generation;
+        try {
+            if (request.getWorkbench() != null) {
+                generation = agentRunService.beginWorkbenchWriter(userId, sessionId, request.getRunId(), request, traceId);
+            } else if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY
+                    && (request.getSourceMessageId() != null || request.getReplyToMessageId() != null)) {
+                generation = agentRunService.beginReplyWriter(userId, sessionId, request.getRunId(), request,
+                        request.getSourceMessageId(), request.getReplyToMessageId());
+            } else {
+                generation = agentRunService.beginWriter(userId, sessionId, request.getRunId(), request);
+            }
+        } catch (com.nexus.chat.service.agent.tool.AgentToolException badReference) {
+            if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY) throw badReference;
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, badReference.getMessage());
+        }
         // Auto-title from the first user message + bump updated_at; the Python orchestrator
         // is responsible for actually appending this turn to short-term memory.
         agentSessionService.touchAndAutoTitle(userId, sessionId, request.getInput());
@@ -398,6 +642,14 @@ public class AgentController {
 
         OutputStream out = httpResponse.getOutputStream();
         try {
+            if (request.getSummaryContext() != null) {
+                var context = agentRunService.summaryContextForWriter(userId, sessionId, request.getRunId(), generation);
+                // Standalone Java metadata: no invented Python attempt/sequence and no second delta.
+                String frame = "event: summary_context\ndata: " + new com.fasterxml.jackson.databind.ObjectMapper()
+                        .writeValueAsString(Map.of("runId", request.getRunId(), "summaryContext", context)) + "\n\n";
+                out.write(frame.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.flush();
+            }
             agentGatewayService.streamPythonRaw(userId, username, traceId, sessionId, request,
                     new SseRecordingOutputStream(out, (name, data) -> { },
                             agentRunService, userId, sessionId, request.getRunId(), generation));
@@ -465,7 +717,19 @@ public class AgentController {
                 .anyMatch(run -> runId.equals(run.get("runId")));
         if (!owned) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Untrusted legacy checkpoint");
         requireScopeAuthority();
+        Long providerId = agentRunService.messageProviderForResume(userId, sessionId, runId, request.getProviderId());
+        if (agentRunService.isWorkbenchRun(userId, sessionId, runId)) {
+            if (!Boolean.TRUE.equals(request.getScopeConfirmed())) {
+                throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Explicit scope confirmation required");
+            }
+            var binding = scopeService.get(userId, sessionId);
+            if (request.getExpectedBindingVersion() == null
+                    || request.getExpectedBindingVersion().longValue() != binding.bindingVersion()) {
+                throw new AgentException(AgentErrorCode.AGENT_SCOPE_40902, "Binding version conflict");
+            }
+        }
         // The run accepts the resume before its grant is rotated; a duplicate request is refused there.
+        // Workbench runs validate their immutable persisted scope without grant rotation inside resumeWriter.
         var lease = agentRunService.resumeWriter(userId, sessionId, runId, traceId,
                 () -> scopeService.authorize(userId, sessionId, runId, null,
                         Boolean.TRUE.equals(request.getScopeConfirmed()), request.getExpectedBindingVersion(), null, true));
@@ -474,7 +738,7 @@ public class AgentController {
         OutputStream out = httpResponse.getOutputStream();
         try {
             agentGatewayService.resumePythonRaw(userId, getUsername(httpRequest), traceId, sessionId,
-                    runId, request.getProviderId(), resumedScope,
+                    runId, providerId, resumedScope,
                     new SseRecordingOutputStream(out, (name, data) -> { },
                             agentRunService, userId, sessionId, runId, generation));
             out.flush();
@@ -686,9 +950,9 @@ public class AgentController {
         }
         String requestId = request.getClientMsgId();
         if (requestId == null || requestId.isBlank()) requestId = UUID.randomUUID().toString();
-        // Keep the authenticated actor and the same transactional pipeline as ordinary sends.
-        com.nexus.chat.dto.MessageDTO saved = messageService.sendMessage(chatId, userId, request.getDraft(),
-                Message.MessageType.text, null, requestId, request.getReplyToMessageId());
+        // Explicit human adoption remains USER; legacy source labels never select an AGENT author or grant.
+        com.nexus.chat.dto.MessageDTO saved = messageService.submit(com.nexus.chat.service.MessageSubmission.user(
+                chatId, userId, request.getDraft(), Message.MessageType.text, null, requestId, request.getReplyToMessageId()));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("messageId", saved.getId());

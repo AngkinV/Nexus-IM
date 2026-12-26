@@ -253,6 +253,155 @@ class MessagePipelineSchemaInitializerTest {
         gate().afterPropertiesSet();
     }
 
+    // M3_SOURCE02_SENDER_NULLABLE_BEGIN — SOURCE_ONLY / NOT RUN.
+    @Test
+    void nullableSenderStorageIsAcceptedRepeatedlyWithoutChangingRowsClockOrUserCommand() {
+        clock(38);
+        jdbc.execute("ALTER TABLE messages ALTER COLUMN sender_id DROP NOT NULL");
+        jdbc.update("INSERT INTO messages(id,sender_id,revision) VALUES(2,NULL,30)");
+        gate().afterPropertiesSet();
+        gate().afterPropertiesSet();
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+        assertEquals(30L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=2", Long.class));
+        assertNull(jdbc.queryForObject("SELECT sender_id FROM messages WHERE id=2", Long.class));
+        assertEquals(2L, jdbc.queryForObject("SELECT COUNT(*) FROM messages", Long.class));
+        assertThrows(IllegalArgumentException.class, () -> com.nexus.chat.service.MessageSubmission.user(10L, null,
+                "human draft", com.nexus.chat.model.Message.MessageType.text, null, "source02-user", null));
+    }
+
+    @Test
+    void missingSenderColumnIsRejectedWithoutAddingItOrResettingTheClock() {
+        clock(38);
+        jdbc.execute("DROP INDEX ix_messages_sender_request");
+        jdbc.execute("ALTER TABLE messages DROP COLUMN sender_id");
+        rejected("missing column messages.sender_id");
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_name='MESSAGES' AND column_name='SENDER_ID'", Long.class));
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM messages", Long.class));
+    }
+
+    @Test
+    void wrongSenderTypeIsRejectedWithoutConvertingOrRepairingIt() {
+        clock(38);
+        jdbc.execute("ALTER TABLE messages ALTER COLUMN sender_id VARCHAR(64)");
+        rejected("incompatible column messages.sender_id");
+        assertEquals("3", jdbc.queryForObject("SELECT sender_id FROM messages WHERE id=1", String.class));
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+    }
+
+    @Test
+    void unknownAndIllegalSenderNullableMetadataNeverBecomeAStorageGrant() throws Exception {
+        clock(38);
+        for (int nullable : List.of(java.sql.DatabaseMetaData.columnNullableUnknown, -1, 3, Integer.MAX_VALUE)) {
+            MessagePipelineSchemaInitializer decorated = gateWithNullableMetadata("messages", "sender_id", nullable);
+            IllegalStateException error = assertThrows(IllegalStateException.class, decorated::afterPropertiesSet);
+            assertTrue(error.getMessage().contains(MessagePipelineSchemaInitializer.NOT_READY), error.getMessage());
+            assertTrue(error.getMessage().contains("incompatible column messages.sender_id"), error.getMessage());
+            assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+            assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+            assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM messages", Long.class));
+        }
+    }
+
+    @Test
+    void sqlNullSenderNullableMetadataCannotUseGetIntZeroAsNotNullEvidence() throws Exception {
+        clock(38);
+        MessagePipelineSchemaInitializer decorated = gateWithNullableMetadata("messages", "sender_id", null);
+        IllegalStateException error = assertThrows(IllegalStateException.class, decorated::afterPropertiesSet);
+        assertTrue(error.getMessage().contains(MessagePipelineSchemaInitializer.NOT_READY), error.getMessage());
+        assertTrue(error.getMessage().contains("incompatible column messages.sender_id"), error.getMessage());
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(3L, jdbc.queryForObject("SELECT sender_id FROM messages WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+    }
+
+    @Test
+    void senderSqlNullMetadataHandlingDoesNotChangeOtherColumnChecks() throws Exception {
+        clock(38);
+        gateWithNullableMetadata("messages", "client_request_id", null).afterPropertiesSet();
+        gateWithNullableMetadata("message_pipeline_clock", "id", null).afterPropertiesSet();
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+        assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM messages", Long.class));
+    }
+
+    @Test
+    void nullableSenderDoesNotBypassTheOriginalClockSnapshotOrIndexGate() {
+        clock(19);
+        jdbc.execute("ALTER TABLE messages ALTER COLUMN sender_id DROP NOT NULL");
+        rejected("clock is behind persisted revisions");
+        assertEquals(19L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        jdbc.update("UPDATE message_pipeline_clock SET revision=38 WHERE id=1");
+        jdbc.execute("DROP INDEX ix_messages_revision");
+        rejected("missing index ix_messages_revision");
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.indexes WHERE index_name='IX_MESSAGES_REVISION'", Long.class));
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+    }
+
+    @Test
+    void nullableSenderValidationStillPrecedesTheOriginalClockConsumer() {
+        clock(38);
+        jdbc.execute("ALTER TABLE messages ALTER COLUMN sender_id DROP NOT NULL");
+        List<String> events = new ArrayList<>();
+        try (AnnotationConfigApplicationContext context = context(events)) {
+            context.refresh();
+            assertNotNull(context.getBean(MessageRevisionService.class));
+            assertEquals(List.of("entityManagerFactory", "validation", "validated", "consumer"), events);
+        }
+        assertEquals(38L, jdbc.queryForObject("SELECT revision FROM message_pipeline_clock WHERE id=1", Long.class));
+        assertEquals(20L, jdbc.queryForObject("SELECT revision FROM messages WHERE id=1", Long.class));
+    }
+
+    /** Real H2 for every query/metadata value except one selected NULLABLE field; no schema mutation here.
+     * Any getter after the injected getInt clears wasNull, so a late wasNull call cannot satisfy the SQL-NULL regression. */
+    private MessagePipelineSchemaInitializer gateWithNullableMetadata(String table, String column, Integer nullable) throws java.sql.SQLException {
+        DataSource decorated = org.mockito.Mockito.mock(DataSource.class);
+        org.mockito.Mockito.when(decorated.getConnection()).thenAnswer(invocation -> {
+            java.sql.Connection connection = source.getConnection();
+            java.sql.DatabaseMetaData original = connection.getMetaData();
+            java.sql.DatabaseMetaData metadata = (java.sql.DatabaseMetaData) java.lang.reflect.Proxy.newProxyInstance(
+                    java.sql.DatabaseMetaData.class.getClassLoader(), new Class<?>[]{java.sql.DatabaseMetaData.class}, (proxy, method, arguments) -> {
+                        Object result = invokeJdbc(method, original, arguments);
+                        if (!method.getName().equals("getColumns")) return result;
+                        java.sql.ResultSet rows = (java.sql.ResultSet) result;
+                        String[] currentTable = {null}, currentColumn = {null};
+                        boolean[] lastSqlNull = {false};
+                        return java.lang.reflect.Proxy.newProxyInstance(java.sql.ResultSet.class.getClassLoader(), new Class<?>[]{java.sql.ResultSet.class},
+                                (rowProxy, rowMethod, rowArguments) -> {
+                                    String name = rowMethod.getName();
+                                    boolean selected = table.equalsIgnoreCase(currentTable[0]) && column.equalsIgnoreCase(currentColumn[0]);
+                                    if (selected && name.equals("getInt") && rowArguments != null && rowArguments.length == 1 && "NULLABLE".equals(rowArguments[0])) {
+                                        lastSqlNull[0] = nullable == null;
+                                        return nullable == null ? 0 : nullable;
+                                    }
+                                    if (selected && name.equals("wasNull")) return lastSqlNull[0];
+                                    Object value = invokeJdbc(rowMethod, rows, rowArguments);
+                                    if (name.equals("next")) {
+                                        currentTable[0] = null; currentColumn[0] = null; lastSqlNull[0] = false;
+                                    } else if (name.startsWith("get")) {
+                                        lastSqlNull[0] = false;
+                                        if (name.equals("getString") && rowArguments != null && rowArguments.length == 1) {
+                                            if ("TABLE_NAME".equals(rowArguments[0])) currentTable[0] = (String) value;
+                                            if ("COLUMN_NAME".equals(rowArguments[0])) currentColumn[0] = (String) value;
+                                        }
+                                    }
+                                    return value;
+                                });
+                    });
+            return java.lang.reflect.Proxy.newProxyInstance(java.sql.Connection.class.getClassLoader(), new Class<?>[]{java.sql.Connection.class},
+                    (proxy, method, arguments) -> method.getName().equals("getMetaData") ? metadata : invokeJdbc(method, connection, arguments));
+        });
+        return new MessagePipelineSchemaInitializer(decorated);
+    }
+
+    private static Object invokeJdbc(java.lang.reflect.Method method, Object target, Object[] arguments) throws Throwable {
+        try { return method.invoke(target, arguments); }
+        catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+    }
+    // M3_SOURCE02_SENDER_NULLABLE_END
     private void migrationBaselineFromActualSource() throws Exception {
         String sql;
         try (var stream = new org.springframework.core.io.ClassPathResource("db/manual/message-pipeline-v1.sql").getInputStream()) {

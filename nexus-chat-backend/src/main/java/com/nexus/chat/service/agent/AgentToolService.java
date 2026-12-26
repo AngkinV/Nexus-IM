@@ -47,6 +47,43 @@ public class AgentToolService implements AgentToolProvider {
     @org.springframework.beans.factory.annotation.Value("${agent.data-time-zone:Asia/Shanghai}")
     private String dataTimeZone = "Asia/Shanghai";
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchMessageReader workbenchReader;
+
+    private com.nexus.chat.service.agent.workbench.WorkbenchMessageReader wbReader() {
+        if(workbenchReader==null)throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("reader_config_invalid");
+        return workbenchReader;
+    }
+    @AgentTool(name="get_chat_history_page",description="Read a fixed authorized WB snapshot page; long bodies are received through issued/acked UTF-8 parts, never a preview.")
+    public Map<String,Object> getChatHistoryPage(@Actor Long actor,
+            @ToolParam(name="chat_id") Long chat,@ToolParam(name="snapshot_id") String snapshot,
+            @ToolParam(name="reader_id") String reader,@ToolParam(name="page_request_id") String page,
+            @ToolParam(name="cursor",required=false) String cursor,@ToolParam(name="limit",required=false) Integer limit,
+            @ToolParam(name="max_result_bytes",required=false) Integer bytes) {
+        var ctx=com.nexus.chat.service.agent.workbench.WorkbenchMcpInvocation.require();
+        if(!actor.equals(ctx.caller().actorUserId()))throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_identity_mismatch");
+        var out=wbReader().page(ctx,chat,snapshot,reader,page,cursor,limit==null?80:limit,bytes==null?65536:bytes);
+        return new com.fasterxml.jackson.databind.ObjectMapper().convertValue(out,Map.class);
+    }
+    @AgentTool(name="get_chat_message_part",description="Read only the next issued UTF-8 range of a pending WB body; EOF alone is not a receive proof.")
+    public Map<String,Object> getChatMessagePart(@Actor Long actor,
+            @ToolParam(name="message_id") Long message,@ToolParam(name="snapshot_id") String snapshot,
+            @ToolParam(name="reader_id") String reader,@ToolParam(name="page_request_id") String page,
+            @ToolParam(name="body_sha256") String hash,@ToolParam(name="part_cursor",required=false) String cursor,
+            @ToolParam(name="max_bytes",required=false) Integer bytes) {
+        var ctx=com.nexus.chat.service.agent.workbench.WorkbenchMcpInvocation.require();
+        if(!actor.equals(ctx.caller().actorUserId()))throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_identity_mismatch");
+        return new com.fasterxml.jackson.databind.ObjectMapper().convertValue(wbReader().part(ctx,message,snapshot,reader,page,hash,cursor,bytes==null?4096:bytes),Map.class);
+    }
+    @AgentTool(name="get_chat_coverage",description="Independently scan fixed snapshot metadata; recalled/media/unreadable rows are exclusive, and processed text requires Java receive proofs.")
+    public Map<String,Object> getChatCoverage(@Actor Long actor,@ToolParam(name="chat_id") Long chat,
+            @ToolParam(name="snapshot_id") String snapshot,@ToolParam(name="reader_id") String reader,
+            @ToolParam(name="scan_cursor",required=false) String cursor,@ToolParam(name="limit",required=false) Integer limit) {
+        var ctx=com.nexus.chat.service.agent.workbench.WorkbenchMcpInvocation.require();
+        if(!actor.equals(ctx.caller().actorUserId()))throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_identity_mismatch");
+        return new com.fasterxml.jackson.databind.ObjectMapper().convertValue(wbReader().coverage(ctx,chat,snapshot,reader,cursor,limit==null?200:limit),Map.class);
+    }
+
     private java.time.ZoneId storageZone() { return java.time.ZoneId.of(dataTimeZone); }
 
     private com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope scope(Long actor, Long chat) {
@@ -86,6 +123,106 @@ public class AgentToolService implements AgentToolProvider {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("chatId", chatId);
         body.put("messages", messages);
+        return body;
+    }
+
+    public static final int MAX_ANCHORED_SUMMARY_MESSAGES = 200;
+
+    /** Only actual owned-chat rows become source references; neither caller text nor dates are accepted. */
+    public static Message readSummaryReference(MessageRepository repository, Long id, Long chat,
+            com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope authorized, java.time.ZoneId zone) {
+        if (id == null || id < 1 || chat == null || authorized == null || !authorized.chatIds().equals(List.of(chat))) {
+            throw AgentToolException.badArg("A single current-chat summary scope and positive anchor are required");
+        }
+        var attribution = repository.findScopeAttribution(id).orElseThrow(() -> AgentToolException.notFound("summary anchor not found"));
+        var from = authorized.timeRange().fromLocal(zone); var to = authorized.timeRange().toLocal(zone);
+        var at = attribution.getCreatedAt();
+        if (!chat.equals(attribution.getChatId()) || at == null || (from != null && at.isBefore(from))
+                || (to != null && !at.isBefore(to))) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Summary anchor outside current chat/scope");
+        var row = repository.findById(id).orElseThrow(() -> AgentToolException.notFound("summary anchor not found"));
+        summaryReference(row, chat, authorized, zone);
+        if (!id.equals(row.getId())) throw AgentToolException.badArg("Summary reference changed");
+        return row;
+    }
+
+    public static Map<String, Object> summaryReference(Message row, Long chat,
+            com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope authorized, java.time.ZoneId zone) {
+        if (row == null || !chat.equals(row.getChatId()) || row.getId() == null || row.getId() < 1
+                || row.getSequenceNumber() == null || row.getSequenceNumber() < 1
+                || row.getRevision() == null || row.getRevision() < 0 || row.getCreatedAt() == null) {
+            throw AgentToolException.badArg("Legacy/malformed message has no provable summary sequence; no watermark is advanced");
+        }
+        var at = row.getCreatedAt(); var from = authorized.timeRange().fromLocal(zone); var to = authorized.timeRange().toLocal(zone);
+        if ((from != null && at.isBefore(from)) || (to != null && !at.isBefore(to))) {
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Summary reference outside scope time range");
+        }
+        return Map.of("messageId", row.getId(), "sequenceNumber", row.getSequenceNumber(),
+                "revision", row.getRevision(), "createdAt", at.toString());
+    }
+
+    @AgentTool(name = "get_messages_from_anchor",
+            description = "Read an inclusive, sequence-ordered current-chat range from the server-selected anchor through its bounded end. Never marks messages read or publishes.")
+    public Map<String, Object> getMessagesFromAnchor(@Actor Long actorUserId,
+            @ToolParam(name = "chat_id") Long chatId,
+            @ToolParam(name = "anchor_message_id") Long anchorMessageId,
+            @ToolParam(name = "through_message_id") Long throughMessageId) {
+        var authorized = scope(actorUserId, chatId);
+        ensureMember(actorUserId, chatId);
+        var anchor = readSummaryReference(messageRepository, anchorMessageId, chatId, authorized, storageZone());
+        var through = readSummaryReference(messageRepository, throughMessageId, chatId, authorized, storageZone());
+        if (Boolean.TRUE.equals(anchor.getIsRecalled())) throw AgentToolException.badArg("Recalled message cannot be a summary anchor");
+        var anchorRef = summaryReference(anchor, chatId, authorized, storageZone());
+        var throughRef = summaryReference(through, chatId, authorized, storageZone());
+        if (through.getSequenceNumber() < anchor.getSequenceNumber()
+                || (through.getSequenceNumber().equals(anchor.getSequenceNumber()) && through.getId() < anchor.getId())) {
+            throw AgentToolException.badArg("Summary end precedes its inclusive anchor");
+        }
+        var from = authorized.timeRange().fromLocal(storageZone()); var to = authorized.timeRange().toLocal(storageZone());
+        if (messageRepository.unorderedSummaryRows(chatId, anchor.getCreatedAt(), from, to) != 0) {
+            throw AgentToolException.badArg("Unsequenced legacy rows make this summary range unprovable; no watermark is advanced");
+        }
+        var rows = messageRepository.summaryRange(chatId, anchor.getSequenceNumber(), anchor.getId(),
+                through.getSequenceNumber(), through.getId(), from, to, PageRequest.of(0, MAX_ANCHORED_SUMMARY_MESSAGES + 1));
+        if (rows.isEmpty() || rows.size() > MAX_ANCHORED_SUMMARY_MESSAGES
+                || !anchorMessageId.equals(rows.get(0).getId()) || !throughMessageId.equals(rows.get(rows.size() - 1).getId())) {
+            throw AgentToolException.badArg("Summary range is incomplete or exceeds 200 messages; choose a later anchor, never truncate silently");
+        }
+        long sequence = anchor.getSequenceNumber(), id = anchor.getId();
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
+        for (Message row : rows) {
+            var reference = summaryReference(row, chatId, authorized, storageZone());
+            if (row.getSequenceNumber() < sequence || (row.getSequenceNumber() == sequence && row.getId() < id)
+                    || row.getSequenceNumber() > through.getSequenceNumber()
+                    || (row.getSequenceNumber().equals(through.getSequenceNumber()) && row.getId() > through.getId())
+                    || items.stream().anyMatch(item -> row.getId().equals(item.get("messageId")))) {
+                throw AgentToolException.badArg("Summary query returned an unordered/out-of-bound row");
+            }
+            sequence = row.getSequenceNumber(); id = row.getId();
+            Map<String, Object> item = new LinkedHashMap<>(reference);
+            item.put("chatId", chatId); item.put("senderId", row.getSenderId());
+            item.put("senderName", row.getSenderId() == null ? null : senderName(row.getSenderId()));
+            item.put("content", Boolean.TRUE.equals(row.getIsRecalled()) || row.getContent() == null ? "" : row.getContent());
+            item.put("isRecalled", Boolean.TRUE.equals(row.getIsRecalled()));
+            item.put("messageType", row.getMessageType().name());
+            items.add(item);
+        }
+        // Re-read identity, membership and both references after the body query, before any data is released.
+        if (!authorized.equals(scope(actorUserId, chatId))) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Summary scope changed");
+        ensureMember(actorUserId, chatId);
+        if (!anchorRef.equals(summaryReference(readSummaryReference(messageRepository, anchorMessageId, chatId, authorized, storageZone()), chatId, authorized, storageZone()))
+                || !throughRef.equals(summaryReference(readSummaryReference(messageRepository, throughMessageId, chatId, authorized, storageZone()), chatId, authorized, storageZone()))) {
+            throw AgentToolException.badArg("Summary anchor/end changed while reading");
+        }
+        // Permission is checked again after the final reference reads, before releasing the body.
+        ensureMember(actorUserId, chatId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("schemaVersion", 1); body.put("chatId", chatId); body.put("scopeKey", authorized.scopeKey());
+        body.put("anchor", anchorRef); body.put("through", throughRef); body.put("messages", items);
+        List<Map<String, Object>> references = items.stream().map(item -> Map.of(
+                "messageId", item.get("messageId"), "sequenceNumber", item.get("sequenceNumber"),
+                "revision", item.get("revision"), "createdAt", item.get("createdAt"))).toList();
+        body.put("references", references);
+        body.put("messageCount", items.size()); body.put("complete", true); // Query completeness only, never write authority.
         return body;
     }
 
@@ -136,14 +273,24 @@ public class AgentToolService implements AgentToolProvider {
         // The loaded row, not the earlier projection, is what gets released.
         if (!attribution.getChatId().equals(message.getChatId()))
             throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Message outside scope");
-        scope(actorUserId, message.getChatId());
+        var currentScope = scope(actorUserId, message.getChatId());
+        var currentTime = message.getCreatedAt();
+        if (currentTime == null
+                || (currentScope.timeRange().fromLocal(storageZone()) != null
+                    && currentTime.isBefore(currentScope.timeRange().fromLocal(storageZone())))
+                || (currentScope.timeRange().toLocal(storageZone()) != null
+                    && !currentTime.isBefore(currentScope.timeRange().toLocal(storageZone())))) {
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Message outside scope window");
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("messageId", message.getId());
         body.put("chatId", message.getChatId());
         body.put("senderId", message.getSenderId());
-        body.put("senderName", senderName(message.getSenderId()));
-        body.put("content", message.getContent());
-        body.put("createdAt", message.getCreatedAt() == null ? null : message.getCreatedAt().toString());
+        body.put("senderName", message.getSenderId() == null ? null : senderName(message.getSenderId()));
+        body.put("content", Boolean.TRUE.equals(message.getIsRecalled()) ? "" : message.getContent());
+        body.put("createdAt", currentTime.toString());
+        body.put("revision", message.getRevision());
+        body.put("sequenceNumber", message.getSequenceNumber());
         return body;
     }
 
@@ -268,7 +415,7 @@ public class AgentToolService implements AgentToolProvider {
     }
 
     private String senderName(Long senderId) {
-        return userRepository.findById(senderId).map(User::getUsername).orElse("unknown");
+        return senderId == null ? null : userRepository.findById(senderId).map(User::getUsername).orElse("unknown");
     }
 
     private static Map<String, Object> profile(User user) {

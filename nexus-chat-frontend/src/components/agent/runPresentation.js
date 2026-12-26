@@ -25,14 +25,23 @@ export function displayState(value) {
 // Unlike the legacy projection, do not derive a missing total or borrow fields
 // from another attempt. Explicit reported zero is different from absent usage.
 export function reportedUsage(value, previous = null) {
-  if (!value || value.usageReported === false) return previous
+  if (!value) return previous
   const payload = value.usage && typeof value.usage === 'object' ? { ...value.usage, usageReported: value.usageReported ?? value.usage.usageReported } : value
-  if (payload.usageReported === false) return previous
-  const keys = ['inputTokens', 'outputTokens', 'totalTokens']
-  const counts = keys.map(key => quantity(payload[key]))
-  if (counts.every(count => count === null)) return previous
+  const tokenKeys = ['inputTokens', 'outputTokens', 'totalTokens']
+  const metricKeys = ['modelCalls', 'usageReportedCalls', 'cacheHits', 'cacheMisses', 'cacheLookups']
+  const tokenCounts = payload.usageReported === false ? [null, null, null] : tokenKeys.map(key => quantity(payload[key]))
+  const metricCounts = metricKeys.map(key => quantity(payload[key]))
+  const rate = quantity(payload.cacheHitRate)
+  const validRate = rate != null && rate <= 1 ? rate : null
+  if (tokenCounts.every(count => count === null) && metricCounts.every(count => count === null) && validRate === null) return previous
   const result = {}
-  keys.forEach((key, i) => { result[key] = counts[i] ?? previous?.[key] ?? null })
+  tokenKeys.forEach((key, i) => { result[key] = tokenCounts[i] ?? previous?.[key] ?? null })
+  metricKeys.forEach((key, i) => {
+    const v = metricCounts[i] ?? previous?.[key] ?? null
+    if (v !== null) result[key] = v
+  })
+  const finalRate = validRate ?? previous?.cacheHitRate ?? null
+  if (finalRate !== null) result.cacheHitRate = finalRate
   return result
 }
 
@@ -213,7 +222,7 @@ export function buildRunPresentation(trace = [], options = {}) {
       error: view.summary.error ?? null, recordedNodes: nodes.length,
       recordedModelCalls: nodes.filter(node => node.kind === 'model').length,
       recordedToolCalls: nodes.filter(node => node.kind === 'tool').length,
-      reportedModelCalls: quantity(meta.modelCalls ?? meta.stats?.modelCalls),
+      reportedModelCalls: quantity(meta.modelCalls ?? meta.stats?.modelCalls ?? usage?.modelCalls),
       roles: roles.size, runningRoles: [...roles.values()].filter(role => role.nodes.some(node => node.state === 'running' && node.attemptKey === actualAttemptKey(current, attempts.length - 1))).length,
       attemptId: current?.reportedAttemptId ?? null, runId: current?.runId ?? options.runId ?? null }
   }

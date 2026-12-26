@@ -16,6 +16,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.nexus.chat.model.Message;
+import com.nexus.chat.repository.MessageRepository;
+import com.nexus.chat.service.agent.scope.AgentScopeService;
+import com.nexus.chat.service.agent.scope.ScopeDtos;
+import org.springframework.data.domain.Pageable;
+import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.Optional;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentToolRegistryTest {
@@ -94,9 +104,11 @@ class AgentToolRegistryTest {
     }
 
     @Test
-    void theSevenChatToolsHaveTheAgreedNamesAndArguments() {
+    void theElevenChatToolsHaveTheAgreedNamesAndArguments() {
         assertEquals(List.of("boom_sample", "echo_sample", "find_direct_chat_with_user", "find_user_by_username",
-                        "get_chat_profile", "get_message_by_id", "get_recent_messages", "get_user_profile", "list_my_chats"),
+                        "get_chat_coverage", "get_chat_history_page", "get_chat_message_part",
+                        "get_chat_profile", "get_message_by_id", "get_messages_from_anchor",
+                        "get_recent_messages", "get_user_profile", "list_my_chats"),
                 registry.specifications().stream().map(s -> s.tool().name()).toList());
 
         Map<String, String> chatAndLimit = new LinkedHashMap<>();
@@ -106,6 +118,10 @@ class AgentToolRegistryTest {
         assertSchema("get_chat_profile", Map.of("chat_id", "integer"), List.of("chat_id"));
         assertSchema("get_user_profile", Map.of("user_id", "integer"), List.of("user_id"));
         assertSchema("get_message_by_id", Map.of("message_id", "integer"), List.of("message_id"));
+        var range = new LinkedHashMap<String, String>();
+        range.put("chat_id", "integer"); range.put("anchor_message_id", "integer"); range.put("through_message_id", "integer");
+        assertSchema("get_messages_from_anchor", range, List.of("chat_id", "anchor_message_id", "through_message_id"));
+        assertFalse(spec("get_messages_from_anchor").tool().inputSchema().toString().contains("confirmed"));
         assertSchema("find_user_by_username", Map.of("username", "string"), List.of("username"));
         assertSchema("find_direct_chat_with_user", Map.of("username", "string"), List.of("username"));
         Map<String, String> listing = new LinkedHashMap<>();
@@ -202,6 +218,134 @@ class AgentToolRegistryTest {
         assertEquals("Tool call failed", text(boom).path("message").asText());
         assertFalse(text(boom).toString().contains("hunter2"));
         assertFalse(text(boom).toString().contains("IllegalStateException"));
+    }
+
+    /** B2 SOURCE_ONLY / NOT RUN: actual registry + tool + authority, synthetic repository rows. */
+    private List<Message> summaryRows() {
+        Message first = fixture.messages().findById(101L).orElseThrow();
+        Message second = fixture.messages().findById(102L).orElseThrow();
+        first.setSequenceNumber(8L); first.setRevision(15L);
+        second.setSequenceNumber(9L); second.setRevision(16L);
+        when(fixture.messages().summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), any(Pageable.class)))
+                .thenReturn(List.of(first, second));
+        clearInvocations(fixture.messages());
+        return List.of(first, second);
+    }
+
+    @Test
+    void anchoredSummaryActuallyUsesTheInclusiveBoundedSequenceQueryAndNeverWrites() throws Exception {
+        var rows = summaryRows();
+        var response = call("get_messages_from_anchor", Map.of(AgentToolRegistry.CTX_ACTOR, "7"),
+                Map.of("chat_id", 5, "anchor_message_id", 101, "through_message_id", 102));
+        assertNotEquals(Boolean.TRUE, response.isError());
+        var body = text(response);
+        assertEquals(1, body.path("schemaVersion").intValue());
+        assertTrue(body.path("complete").booleanValue());
+        assertEquals(101, body.at("/anchor/messageId").longValue());
+        assertEquals(102, body.at("/through/messageId").longValue());
+        assertEquals(8, body.at("/anchor/sequenceNumber").longValue());
+        assertEquals(15, body.at("/anchor/revision").longValue());
+        assertEquals(rows.get(0).getCreatedAt().toString(), body.at("/anchor/createdAt").textValue());
+        assertEquals(101, body.at("/messages/0/messageId").longValue(), "inclusive: the first real message is not dropped");
+        assertEquals("hi bob", body.at("/messages/0/content").textValue());
+        assertEquals(102, body.at("/messages/1/messageId").longValue());
+        assertEquals(2, body.path("messageCount").intValue());
+        assertEquals(2, body.path("references").size());
+        assertTrue(body.at("/references/0/content").isMissingNode(), "durable references never duplicate bodies");
+        var page = org.mockito.ArgumentCaptor.forClass(Pageable.class);
+        verify(fixture.messages()).summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), page.capture());
+        assertEquals(201, page.getValue().getPageSize(), "one overflow row detects truncation; 200 is not a silently shortened end");
+        verify(fixture.messages(), never()).findScopedMessages(anyLong(), any(), any(), any(Pageable.class));
+        verify(fixture.messages(), never()).save(any(Message.class));
+        verify(fixture.messages(), never()).saveAndFlush(any(Message.class));
+        assertEquals(8L, rows.get(0).getSequenceNumber()); assertEquals(15L, rows.get(0).getRevision());
+    }
+
+    @Test
+    void summaryQueryDeclarationsHaveInclusiveStartFixedEndAndOriginalScopeWindow() throws Exception {
+        // Query source contract only; this is NOT an executed JPA/H2/database test.
+        String end = MessageRepository.class.getMethod("summaryEnd", Long.class, long.class, Long.class,
+                LocalDateTime.class, LocalDateTime.class, Pageable.class).getAnnotation(org.springframework.data.jpa.repository.Query.class).value();
+        String range = MessageRepository.class.getMethod("summaryRange", Long.class, long.class, Long.class,
+                long.class, Long.class, LocalDateTime.class, LocalDateTime.class, Pageable.class)
+                .getAnnotation(org.springframework.data.jpa.repository.Query.class).value();
+        assertTrue(end.contains("m.sequenceNumber > :anchorSequence"));
+        assertTrue(end.contains("m.sequenceNumber = :anchorSequence and m.id >= :anchorId"));
+        assertTrue(end.endsWith("order by m.sequenceNumber desc, m.id desc"));
+        assertTrue(range.contains("m.sequenceNumber > :anchorSequence"));
+        assertTrue(range.contains("m.sequenceNumber = :anchorSequence and m.id >= :anchorId"));
+        assertTrue(range.contains("m.sequenceNumber < :throughSequence"));
+        assertTrue(range.contains("m.sequenceNumber = :throughSequence and m.id <= :throughId"));
+        assertTrue(range.contains("m.chatId = :chat"));
+        assertTrue(range.contains("m.createdAt >= :from")); assertTrue(range.contains("m.createdAt < :to"));
+        assertTrue(range.endsWith("order by m.sequenceNumber asc, m.id asc"));
+    }
+
+    @Test
+    void summaryRejectsClientBodiesWrongChatBadAnchorsLegacyAndIncompleteOrder() throws Exception {
+        var rows = summaryRows(); var actor = Map.<String, Object>of(AgentToolRegistry.CTX_ACTOR, "7");
+        var valid = Map.<String, Object>of("chat_id", 5, "anchor_message_id", 101, "through_message_id", 102);
+        for (String field : List.of("content", "author", "createdAt", "sequenceNumber", "actorUserId", "scope", "confirmed")) {
+            var forged = new LinkedHashMap<>(valid); forged.put(field, "client claim");
+            assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, forged));
+        }
+        verify(fixture.messages(), never()).summaryRange(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), any(), any(), any());
+        assertToolError("NOT_FOUND", call("get_messages_from_anchor", actor,
+                Map.of("chat_id", 5, "anchor_message_id", 999, "through_message_id", 102)));
+        var attribution = mock(MessageRepository.ScopeAttribution.class);
+        when(attribution.getChatId()).thenReturn(202L); when(attribution.getCreatedAt()).thenReturn(rows.get(0).getCreatedAt());
+        when(fixture.messages().findScopeAttribution(999L)).thenReturn(Optional.of(attribution));
+        assertToolError("FORBIDDEN", call("get_messages_from_anchor", actor,
+                Map.of("chat_id", 5, "anchor_message_id", 999, "through_message_id", 102)));
+        verify(fixture.messages(), never()).findById(999L);
+        rows.get(0).setSequenceNumber(null);
+        assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        rows.get(0).setSequenceNumber(8L); rows.get(0).setRevision(null);
+        assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        rows.get(0).setRevision(15L); rows.get(0).setIsRecalled(true);
+        assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        rows.get(0).setIsRecalled(false);
+        when(fixture.messages().unorderedSummaryRows(eq(5L), any(), any(), any())).thenReturn(1L);
+        assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        when(fixture.messages().unorderedSummaryRows(eq(5L), any(), any(), any())).thenReturn(0L);
+        for (var malformed : List.of(List.of(rows.get(1)), List.of(rows.get(1), rows.get(0)), List.of(rows.get(0), rows.get(0), rows.get(1)))) {
+            when(fixture.messages().summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), any()))
+                    .thenReturn(malformed);
+            assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        }
+        when(fixture.messages().summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), any()))
+                .thenReturn(java.util.Collections.nCopies(201, rows.get(0)));
+        assertToolError("BAD_ARG", call("get_messages_from_anchor", actor, valid));
+        verify(fixture.messages(), never()).save(any(Message.class));
+    }
+
+    @Test
+    void summaryRechecksScopeAndMembershipAfterTheRealBodyQuery() throws Exception {
+        var rows = summaryRows();
+        when(fixture.messages().summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), any()))
+                .thenAnswer(invocation -> { when(fixture.members().existsByChatIdAndUserId(5L, 7L)).thenReturn(false); return rows; });
+        assertToolError("FORBIDDEN", call("get_messages_from_anchor", Map.of(AgentToolRegistry.CTX_ACTOR, "7"),
+                Map.of("chat_id", 5, "anchor_message_id", 101, "through_message_id", 102)));
+        verify(fixture.messages()).summaryRange(eq(5L), eq(8L), eq(101L), eq(9L), eq(102L), any(), any(), any());
+        verify(fixture.messages(), never()).save(any(Message.class));
+    }
+
+    @Test
+    void summaryCannotUseAnAnchorOutsideTheCurrentScopeTimeWindow() throws Exception {
+        summaryRows();
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var original = mapper.readValue(java.util.Base64.getUrlDecoder().decode(fixture.scopeHeader(7)), ScopeDtos.AuthorizedScope.class);
+        var window = new ScopeDtos.TimeRange(Instant.parse("2026-11-20T01:31:00Z"), null, "UTC");
+        var narrowed = new ScopeDtos.AuthorizedScope(1, original.grantId(), 7L, original.sessionId(), original.runId(),
+                original.bindingVersion(), original.authorizationVersion(), original.sessionGeneration(), original.chatIds(), original.contactUserIds(), window,
+                AgentScopeService.key(7L, original.sessionId(), original.sessionGeneration(), original.chatIds(), original.contactUserIds(), window));
+        String header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(narrowed));
+        var result = spec("get_messages_from_anchor").callHandler().apply(McpTransportContext.create(Map.of(
+                AgentToolRegistry.CTX_ACTOR, "7", AgentToolRegistry.CTX_SCOPE, header)),
+                new McpSchema.CallToolRequest("get_messages_from_anchor", Map.of("chat_id", 5, "anchor_message_id", 101, "through_message_id", 102), null));
+        assertToolError("FORBIDDEN", result);
+        verify(fixture.messages(), never()).findById(101L);
+        verify(fixture.messages(), never()).summaryRange(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
     // ---- declarations that must stop the application from starting ----

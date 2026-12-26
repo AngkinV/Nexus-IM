@@ -1,4 +1,6 @@
 import { API_BASE_URL } from './runtimeConfig'
+import { agentData } from './agentApi'
+import { useUserStore } from '@/stores/user'
 
 function secureApiBase(base) {
   const parsed = new URL(base, globalThis.location?.origin || 'http://localhost')
@@ -95,9 +97,17 @@ export function parseLocalAgentDiscoveryResponse(payload) {
     throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_RESPONSE'), { code: 'TERMINAL_DISCOVERY_INVALID_RESPONSE' })
   }
 
-  const accountId = payload.accountId
+  const accountDescriptor = Object.getOwnPropertyDescriptor(payload, 'accountId')
+  if (accountDescriptor && (!accountDescriptor.enumerable || !Object.hasOwn(accountDescriptor, 'value'))) {
+    throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_ACCOUNT'), { code: 'TERMINAL_DISCOVERY_INVALID_ACCOUNT' })
+  }
+  const accountId = accountDescriptor?.value
   if (accountId !== undefined && (typeof accountId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(accountId))) {
     throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_ACCOUNT'), { code: 'TERMINAL_DISCOVERY_INVALID_ACCOUNT' })
+  }
+  const epochDescriptor = Object.getOwnPropertyDescriptor(payload, 'authorizationEpoch')
+  if (epochDescriptor && (!epochDescriptor.enumerable || !Object.hasOwn(epochDescriptor, 'value'))) {
+    throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_EPOCH'), { code: 'TERMINAL_DISCOVERY_INVALID_EPOCH' })
   }
   if (payload.authorizationEpoch != null &&
       (typeof payload.authorizationEpoch !== 'string' || !INSTANCE_ID.test(payload.authorizationEpoch))) {
@@ -145,16 +155,21 @@ export function parseLocalAgentDiscoveryResponse(payload) {
   const sessionIdentity = session => JSON.stringify([session?.agentKind, session?.sessionId, session?.instanceId, session?.lifecycleGeneration])
   const parseSession = session => {
     const kind = session?.agentKind, source = OBSERVED_SESSION_KINDS.get(kind)
+    if (session?.authorizationEpoch != null && session.authorizationEpoch !== account.authorizationEpoch) {
+      throw Object.assign(new Error('TERMINAL_DISCOVERY_INVALID_SESSION'), { code: 'TERMINAL_DISCOVERY_INVALID_SESSION' })
+    }
     const live = session?.lifecycle === 'live', ended = session?.lifecycle === 'ended'
+    const legacyCodexEnd = kind === 'codex' && session?.lifecycle === 'unmatched' && session.event === 'SessionEnd' &&
+      session.processAlive === false && session.processId == null && session.sessionId == null
     const piEvent = kind === 'pi-cli' && PI_SESSION_EVENTS.has(session?.event)
     const lifecycleHook = kind === 'claude-code' || kind === 'codex'
     const claudeEvent = lifecycleHook && ['SessionStart', 'SessionEnd'].includes(session?.event)
     const validStartSource = lifecycleHook
-      ? SESSION_START_SOURCES.has(session?.startSource) || (ended && session?.event === 'SessionEnd' && session?.startSource === 'end')
+      ? SESSION_START_SOURCES.has(session?.startSource) || ((ended || legacyCodexEnd) && session?.event === 'SessionEnd' && session?.startSource === 'end')
       : kind === 'pi-cli' && (PI_START_REASONS.has(session?.startSource) || ended && session?.event === 'session_shutdown' && session?.startSource === 'unobserved')
     const validLifecycleEvent = ended
       ? (lifecycleHook ? session?.event === 'SessionEnd' : kind === 'pi-cli' && session?.event === 'session_shutdown')
-      : (lifecycleHook ? session?.event === 'SessionStart' : kind === 'pi-cli' && session?.event !== 'session_shutdown')
+      : (lifecycleHook ? session?.event === 'SessionStart' || legacyCodexEnd : kind === 'pi-cli' && session?.event !== 'session_shutdown')
     const instanceId = session?.instanceId
     const validTaskState = kind !== 'pi-cli' || (PI_TASK_STATES.has(session?.taskState) &&
       (session.event === 'session_start' ? session.taskState === 'idle'
@@ -191,6 +206,7 @@ export function parseLocalAgentDiscoveryResponse(payload) {
       event: session.event, startSource: session.startSource, startedAt: session.startedAt, observedAt: session.observedAt,
       cwd: session.cwd ?? null, sessionFile: session.sessionFile ?? null,
       controllingTty: session.controllingTty ?? null,
+      ...(session.authorizationEpoch == null ? {} : { authorizationEpoch: session.authorizationEpoch }),
       taskState: session.taskState, capabilities: [...session.capabilities] }
   }
   const rows = payload.sessions || [], parsed = new Map(), ids = new Map()
@@ -328,18 +344,27 @@ export const terminalAPI = {
   }
 }
 
-// Compatibility surface for the fused Workbench store. The legacy methods above remain
-// canonical so Tab/Detail callers keep their guarded token-capture behavior; these aliases
-// expose the newer response-shaped names without opening a second API client.
-const terminalResponse = promise => Promise.resolve(promise).then(data => ({ data: { code: 'OK', data } }))
-terminalAPI.listHosts = options => terminalResponse(terminalAPI.hosts(options))
-terminalAPI.listTargets = options => terminalResponse(terminalAPI.list(options))
-terminalAPI.getTarget = (targetId, options) => terminalResponse(terminalAPI.detail(targetId, options))
-terminalAPI.getTargetEvents = (targetId, params = {}) => terminalResponse(terminalRequest(
-  `${target(targetId)}/events?hostEpoch=${encodeURIComponent(params.hostEpoch || '')}&instanceId=${encodeURIComponent(params.instanceId || '')}&targetGeneration=${params.targetGeneration}&cursor=${encodeURIComponent(params.cursor || '')}&limit=${params.limit || 50}`,
-  params
-))
-
-export function terminalData(response) {
-  return response?.data?.data ?? response?.data ?? response ?? null
+// R naming is a DTO-only facade over H's one captured-token transport.
+// R callers without an explicit token capture the same H Pinia account synchronously.
+function terminalOptions(options = {}) {
+  if (Object.hasOwn(options, 'token')) return options
+  const captured = useUserStore().captureSession()
+  if (!captured.token || captured.owner == null) {
+    throw Object.assign(new Error('TERMINAL_SIGN_IN_REQUIRED'), { code: 'TERMINAL_SIGN_IN_REQUIRED' })
+  }
+  return { ...options, token: captured.token }
 }
+const terminalResponse = promise => promise.then(data => ({ data: { code: 'OK', data } }))
+Object.assign(terminalAPI, {
+  listHosts: options => terminalResponse(terminalAPI.hosts(terminalOptions(options))),
+  listTargets: options => terminalResponse(terminalAPI.list(terminalOptions(options))),
+  getTarget: (targetId, options) => terminalResponse(terminalAPI.detail(targetId, terminalOptions(options))),
+  getTargetEvents: (targetId, options = {}) => {
+    const captured = terminalOptions(options)
+    const { hostEpoch, instanceId, targetGeneration, cursor = '', limit = 50 } = options
+    return terminalResponse(terminalRequest(target(targetId) + '/events?hostEpoch=' + encodeURIComponent(hostEpoch) +
+      '&instanceId=' + encodeURIComponent(instanceId) + '&targetGeneration=' + encodeURIComponent(targetGeneration) +
+      '&cursor=' + encodeURIComponent(cursor) + '&limit=' + encodeURIComponent(limit), captured))
+  }
+})
+export { agentData as terminalData }

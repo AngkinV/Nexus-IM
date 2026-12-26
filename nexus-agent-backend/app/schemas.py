@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_serializer, model_validator
-from .scope import AuthorizedScope
+from .efficiency.jcs import jcs_sha256
+from .scope import AuthorizedScope, epoch
 
 
 class Actor(BaseModel):
@@ -105,6 +106,19 @@ class InputPayload(BaseModel):
     contextMemory: ContextMemory | None = None
     text: str
     chatId: int | None = None
+    # Java validates these source/reply rows under the current Scope before the persistent run starts.
+    # They cause real scoped tool reads before the first model call, not write authorization.
+    requiredMessageIds: list[int] = Field(default_factory=list, max_length=2)
+
+    @field_validator("requiredMessageIds", mode="before")
+    @classmethod
+    def canonical_message_references(cls, values):
+        if not isinstance(values, list) or any(type(value) is not int or value < 1 or value > 9223372036854775807 for value in values):
+            raise ValueError("canonical positive message references required")
+        if len(values) != len(set(values)):
+            raise ValueError("duplicate message references")
+        return values
+
     # Resolved by Java; the model sees the text, and the source list cites it as A1, A2…
     attachments: list[AttachmentRef] = Field(default_factory=list, max_length=4)
 
@@ -121,6 +135,18 @@ class InputPayload(BaseModel):
 class Options(BaseModel):
     maxIterations: int = Field(default=6, ge=1, le=32, strict=True)
     maxOutputTokens: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
+    # Compatibility input only. Absence never opts into thinking or a vendor budget.
+    thinking: bool | None = Field(default=None, strict=True, exclude=True)
+    reasoningEffort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+
+    @field_validator('reasoningEffort')
+    @classmethod
+    def compatible_reasoning(cls, value, info):
+        thinking = info.data.get('thinking')
+        if value is not None and ((thinking is False and value != 'none')
+                                  or (thinking is True and value == 'none')):
+            raise ValueError('reasoningEffort conflicts with thinking')
+        return value
 
     @field_validator('maxOutputTokens', mode='before')
     @classmethod
@@ -135,11 +161,148 @@ class Options(BaseModel):
 RUN_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 
+WorkbenchId = Annotated[int, Field(strict=True, ge=1, le=9223372036854775807)]
+WorkbenchHash = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
+
+
+class WorkbenchPayload(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class WorkbenchRequest(WorkbenchPayload):
+    version: int = Field(ge=2, le=2)
+    executionMode: Literal["auto", "single", "manual"]
+    goals: list[Literal["summary", "todo", "reply", "review"]] = Field(max_length=4)
+    historyMode: Literal["day1", "day7", "all", "custom"]
+    mediaPolicy: Literal["metadata_only"]
+    roleProfileIds: list[WorkbenchId] = Field(max_length=8)
+
+    @model_validator(mode="after")
+    def complete_selection(self):
+        if (len(set(self.goals)) != len(self.goals)
+                or len(set(self.roleProfileIds)) != len(self.roleProfileIds)
+                or (self.executionMode != "auto" and not self.goals)
+                or (self.executionMode == "manual" and not self.roleProfileIds)):
+            raise ValueError("workbench_selection_invalid")
+        return self
+
+
+class WorkbenchCapability(WorkbenchPayload):
+    profileId: WorkbenchId
+    profileVersion: int = Field(ge=0, le=9223372036854775807)
+    role: str = Field(min_length=1, max_length=256)
+
+
+class WorkbenchConfig(WorkbenchPayload):
+    configSchemaVersion: Literal["wb-safe-config-v1"]
+    taskSchemaVersion: Literal["wb-task-2"]
+    promptVersion: Literal["wb-prompt-1"]
+    pieceInstructionVersion: Literal["wb-piece-render-v2"]
+    outputSchemaVersion: Literal["wb-summary-1"]
+    outputLanguage: Literal["auto"]
+    visibilityPolicyVersion: Literal["wb-visible-text-v1"]
+    outputLimitPolicyVersion: Literal["wb-output-limit-v1"]
+    configHash: WorkbenchHash
+
+    @model_validator(mode="after")
+    def content_hash(self):
+        if self.configHash != jcs_sha256(self.model_dump(exclude={"configHash"})):
+            raise ValueError("workbench_config_invalid")
+        return self
+
+
+class WorkbenchSemanticScope(WorkbenchPayload):
+    chatIds: list[WorkbenchId]
+    contactUserIds: list[WorkbenchId]
+    fromInclusiveMs: StrictInt | None
+    toExclusiveMs: StrictInt | None
+    timeZone: str = Field(min_length=1, max_length=256)
+    visibilityPolicyVersion: Literal["wb-visible-text-v1"]
+
+
+class WorkbenchTaskOptions(WorkbenchPayload):
+    reasoningEffort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    visibility: str = Field(min_length=1, max_length=64)
+    maxOutputTokens: int | None = Field(ge=1, le=2147483647)
+    temperature: float = Field(ge=0, le=2, allow_inf_nan=False)
+    maxIterations: int = Field(ge=1, le=32)
+    collaborationEnabled: bool
+    webSearchEnabled: bool
+
+
+class WorkbenchTask(WorkbenchPayload):
+    requestSchemaVersion: Literal["wb-task-request-v1"]
+    operationType: str = Field(min_length=1, max_length=64)
+    goals: list[Literal["summary", "todo", "reply", "review"]] = Field(max_length=4)
+    historyMode: Literal["day1", "day7", "all", "custom"]
+    mediaPolicy: Literal["metadata_only"]
+    options: WorkbenchTaskOptions
+
+
+class WorkbenchControl(WorkbenchPayload):
+    definitionVersion: int = Field(ge=1, le=1)
+    controlDefinitionId: str = Field(min_length=1, max_length=256)
+    actorUserId: WorkbenchId
+    sessionId: str = Field(min_length=1, max_length=256)
+    runId: str = Field(pattern=RUN_ID_PATTERN)
+    controlNodeId: Literal["coordinator-0"]
+    controlAgentId: Literal["coordinator"]
+    nodePolicyKind: Literal["control"]
+    policyVersion: Literal["wb-control-1"]
+    authorizationScope: WorkbenchSemanticScope
+    dataReadScope: None
+    rawRead: bool
+    modelDispatch: bool
+    allowedAccessKinds: list[Literal[
+        "caller.control-confirm", "manifest.open-existing", "manifest.validate",
+        "manifest.coverage", "manifest.account", "role.system-resolve", "role.logical-resolve",
+        "leases.acquire", "leases.renew", "refs.pin", "refs.renew",
+    ]] = Field(min_length=11, max_length=11)
+    manifestId: str = Field(min_length=1, max_length=256)
+    configHash: WorkbenchHash
+    catalogVersion: Literal["wb-role-catalog-v1"]
+    safeConfig: WorkbenchConfig
+    taskRequest: WorkbenchTask
+    createdAt: StrictInt
+    expiresAt: StrictInt
+    policyHash: WorkbenchHash
+
+    @model_validator(mode="after")
+    def control_integrity(self):
+        if (self.rawRead or self.modelDispatch or self.expiresAt <= self.createdAt
+                or len(set(self.allowedAccessKinds)) != len(self.allowedAccessKinds)
+                or self.configHash != self.safeConfig.configHash
+                or self.policyHash != jcs_sha256(dict(allowedAccessKinds=self.allowedAccessKinds,
+                                                     rawRead=False, modelDispatch=False))):
+            raise ValueError("workbench_control_invalid")
+        return self
+
+
+class WorkbenchBootstrap(WorkbenchPayload):
+    version: int = Field(ge=2, le=2)
+    catalogVersion: Literal["wb-role-catalog-v1"]
+    defaultProviderId: WorkbenchId | None
+    capabilities: list[WorkbenchCapability] = Field(max_length=8)
+    configHash: WorkbenchHash
+    manifestId: str = Field(min_length=1, max_length=256)
+    controlDefinition: WorkbenchControl
+
+    @model_validator(mode="after")
+    def bootstrap_integrity(self):
+        if (self.configHash != self.controlDefinition.configHash
+                or self.manifestId != self.controlDefinition.manifestId):
+            raise ValueError("workbench_bootstrap_invalid")
+        return self
+
+
 class InvokeRequest(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_misplaced_preset_snapshot(cls, value):
         if isinstance(value, dict):
+            if ({"workbench", "workbenchBootstrap"}.intersection(value)
+                    and (value.get("workbench") is None or value.get("workbenchBootstrap") is None)):
+                raise ValueError("workbench_pair_required")
             for block in (value, value.get("input"), value.get("options")):
                 if isinstance(block, dict) and {"presetSnapshot", "presetSnapshotJson", "sessionPresetSnapshot", "presetId", "expectedPresetVersion"}.intersection(block):
                     raise ValueError("Preset snapshot is only accepted in the signed session contract")
@@ -155,12 +318,63 @@ class InvokeRequest(BaseModel):
     runId: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
     # Set on a retry: the run whose answer this one supersedes.
     retryOfRunId: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
+    workbench: WorkbenchRequest | None = Field(default=None, exclude_if=lambda value: value is None)
+    workbenchBootstrap: WorkbenchBootstrap | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def bind_workbench(self):
+        if self.workbench is None:
+            return self
+        if self.scope is None or self.runId is None:
+            raise ValueError("workbench_owned_scope_required")
+        control = self.workbenchBootstrap.controlDefinition
+        if ((control.actorUserId, control.sessionId, control.runId)
+                != (self.actor.userId, self.session.sessionId, self.runId)
+                or (self.scope.actorUserId, self.scope.sessionId, self.scope.runId)
+                != (self.actor.userId, self.session.sessionId, self.runId)
+                or control.authorizationScope.model_dump() != dict(
+                    chatIds=self.scope.chatIds, contactUserIds=self.scope.contactUserIds,
+                    fromInclusiveMs=epoch(self.scope.timeRange.fromInclusive),
+                    toExclusiveMs=epoch(self.scope.timeRange.toExclusive),
+                    timeZone=self.scope.timeRange.timeZone, visibilityPolicyVersion="wb-visible-text-v1")
+                or [capability.profileId for capability in self.workbenchBootstrap.capabilities] != self.workbench.roleProfileIds
+                or control.taskRequest.operationType != self.session.operationType
+                or control.taskRequest.goals != self.workbench.goals
+                or control.taskRequest.historyMode != self.workbench.historyMode
+                or control.taskRequest.mediaPolicy != self.workbench.mediaPolicy
+                or control.taskRequest.options.model_dump(exclude={"visibility"}, exclude_none=True) != self.options.model_dump(exclude_none=True)
+                or (self.workbench.historyMode == "custom"
+                    and (self.scope.timeRange.fromInclusive is None or self.scope.timeRange.toExclusive is None))):
+            raise ValueError("workbench_binding_invalid")
+        return self
+
+
+class WorkbenchModelBinding(WorkbenchPayload):
+    provider: str
+    baseUrl: str | None
+    model: str
+
+
+class WorkbenchRunSnapshot(WorkbenchPayload):
+    protocol: Literal["workbench-v2"]
+    request: InvokeRequest
+    model: WorkbenchModelBinding | None
+    producerAttemptId: str = Field(pattern=RUN_ID_PATTERN)
+
+    @model_validator(mode="after")
+    def workbench_only(self):
+        if self.request.workbench is None:
+            raise ValueError("workbench_snapshot_invalid")
+        return self
 
 
 class ResumeRequest(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_client_preset_snapshot(cls, value):
+        if (isinstance(value, dict) and {"workbench", "workbenchBootstrap"}.intersection(value)
+                and (value.get("workbench") is None or value.get("workbenchBootstrap") is None)):
+            raise ValueError("workbench_pair_required")
         if isinstance(value, dict) and {"presetSnapshot", "presetSnapshotJson"}.intersection(value):
             raise ValueError("Resume uses the immutable server checkpoint preset, never a client snapshot")
         return value
@@ -172,6 +386,8 @@ class ResumeRequest(BaseModel):
     # Java reads this full immutable snapshot from the owned session, not the public ResumeRequest.
     sessionPresetSnapshot: PresetSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
     runId: str = Field(pattern=RUN_ID_PATTERN)
+    workbench: WorkbenchRequest | None = Field(default=None, exclude_if=lambda value: value is None)
+    workbenchBootstrap: WorkbenchBootstrap | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RunQuery(BaseModel):

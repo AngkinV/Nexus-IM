@@ -6,6 +6,8 @@
 
 主动作聚焦用户已经启动的 CLI 所在的原 Terminal.app 标签页。不启动 Claude、Codex 或 Pi，不执行 resume/fork，不创建 Terminal 窗口或 tab，不附着 PTY，不向终端输入命令，不读取屏幕、滚动历史或会话正文。成功只返回 focused_existing_terminal，originalProcessAttached 固定为 false；它不是 PTY attach 声明。
 
+本机 observation session 与既有连接器 TargetView 使用不同动作入口。已登记的 local/remote 连接器仍按真实协议、capabilities 和短时授权提供原控制动作；本机 observationOnly 条目只允许精确 focus，不能因同产品或同工作区进入命令发送管线。目标选择、事件分页、草稿和回执共用同一 store 的 pane，不建立第二份选择或事件缓存。
+
 ### 软件内授权与可信实例
 
 首次开启先在软件内明确选择产品，分别勾选工作区路径和 Terminal 自动化授权，再由 Nexus 原生确认窗口展示本机账号、产品、配置目录与安装/更新范围。没有 workspaceBinding 不采集/展示 cwd、Pi session 文件路径；没有 terminalFocus 不提取、存储或展示 controlling TTY，也不运行终端自动化。Pi session 文件路径只作已授权 metadata，聚焦既不打开也不 stat 原会话文件，不依赖会话是否已经保存。
@@ -19,6 +21,8 @@ Claude/Codex 从真实 SessionStart/SessionEnd hook stdin 只保留 session_id�
 Java 校验 registry 白名单字段后，只对已授权记录中的 PID 调用同一个已验证 native helper，取得精确出生身份；ProcessHandle 继续核对用户、产品和存活。JDK 17 的 startInstant 按毫秒构造，因此只核对它与 native 时间的毫秒部分，精确实例匹配使用 native 微秒字段，不把 Java 的毫秒值冒充完整出生身份。同秒、同毫秒 PID 复用的 native 出生纳秒不一致即拒绝。缺失精确出生字段或 helper 的记录可以读取，但 processAlive=false，不能用于聚焦。重复 session/instance/generation，或同一个活进程对应多条尚未结束的实例时，拒绝歧义行并报告 LOCAL_SESSION_IDENTITY_AMBIGUOUS，不按“最新记录”猜。
 
 lifecycle 与 processAlive 独立：live 表示尚无已确认的 end，不能据此声称进程存活；SessionEnd/session_shutdown 为 ended，即使产品进程仍活着。crash、缺失 PID 或出生身份变化使 processAlive=false，前端运行中列表不展示该行。observedAt 是最近观测时间，不用 TTL 判死空闲 CLI。Claude/Codex 按 hook 子进程出生时间排序，晚到旧事件不能覆盖新 lifecycle，compact 不复活 ended 行；Pi 按进程内事件更新。未先观察到 start 的 end 可保留结束 tombstone。写入前重验授权 epoch、scope 与 state 文件身份，拒绝撤销/重启用期间的旧采集。
+
+既有 Codex 离线 metadata adapter 仍可生成绑定账号/epoch 的未核验诊断。未安装 native observer 时，同一 Java reader 可读取原 Nexus registry 格式；这些记录没有可信 PID 出生身份，保持 unmatched、processAlive=false、无控制能力，结束事件也只作候选。native monitor-state 一旦存在，reader 只按 native 格式处理，禁用或撤销时不回退旧记录。两种格式不合并成第二份运行中列表，旧 metadata 不能代替原终端 identity。
 
 ### 原终端主动作
 

@@ -26,7 +26,10 @@ jobs:
           java-version: '17'
           cache: maven
       # NexusChatApplicationTests 要连真实的 MySQL 和 Redis，暂时排除（见 docs/ROADMAP.md 的 M0）
-      - run: mvn -B -ntp test -Dtest='!NexusChatApplicationTests' -Dsurefire.failIfNoSpecifiedTests=false
+      - run: |
+          fixture_root=$(mktemp -d "$RUNNER_TEMP/nexus-java.XXXXXXXX")
+          mvn -B -ntp test -Dtest='!NexusChatApplicationTests' -Dsurefire.failIfNoSpecifiedTests=false \
+            -Djava.io.tmpdir="$fixture_root" -Dnexus.localDiscovery.testRoot="$fixture_root"
 
   agent:
     name: Agent (Python)

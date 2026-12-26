@@ -300,18 +300,264 @@ watch(() => props.contact.id, load, { immediate: true })
 
 <style scoped>
 .contact-detail {
+  --cd-canvas: var(--nx-bg-chat);
+  --cd-surface: var(--nx-surface-raised);
+  --cd-surface-elevated: var(--nx-bg-chat);
+  --cd-surface-hover: var(--nx-surface-hover);
+  --cd-text-primary: var(--nx-text-primary);
+  --cd-text-secondary: var(--nx-text-secondary);
+  --cd-btn-primary-bg: var(--nx-primary);
+  --cd-btn-primary-fg: var(--nx-on-primary);
+  --cd-btn-primary-hover: var(--nx-primary-hover);
+  --cd-badge-shadow: var(--nx-shadow-sm);
+  --cd-focus-ring: 0 0 0 3px var(--nx-focus-glow);
   container: detail-pane / inline-size;
+  background: var(--cd-canvas);
+  color: var(--cd-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
 }
 
 .contact-detail-bar {
   height: var(--wb-app-height, 44px);
   min-height: var(--wb-app-height, 44px);
-  padding: 0 16px;
+  padding: 0 24px;
+  background: var(--cd-canvas);
+  border-bottom: none;
+  box-shadow: none;
+}
+
+.contact-detail-bar > div:first-child {
+  font-family: inherit;
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail-bar .text-primary {
+  color: var(--cd-text-primary);
+}
+
+.contact-detail-bar button {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--cd-text-secondary);
+  box-shadow: none;
+}
+
+.contact-detail-bar button:hover:not(:disabled) {
+  background: var(--cd-surface);
+  color: var(--cd-text-primary);
 }
 
 .detail-scroll {
-  padding: 16px;
+  padding: 20px 24px 28px;
+  background: var(--cd-canvas);
   scrollbar-width: none;
+}
+
+.contact-detail .detail-scroll > div:first-child {
+  border: none;
+  box-shadow: none;
+  border-radius: 16px;
+  background: var(--cd-surface);
+  padding: 20px 22px;
+}
+
+.contact-detail .contact-hero-row .w-20.h-20 {
+  border: none;
+  box-shadow: none;
+  border-radius: 16px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--cd-surface-elevated);
+}
+
+.contact-detail .contact-hero-row .absolute {
+  border: none;
+  border-radius: 9999px;
+  background: var(--cd-surface-elevated);
+  box-shadow: var(--cd-badge-shadow);
+  padding: 2px 8px;
+}
+
+.contact-detail .contact-hero-row .absolute span {
+  font-family: inherit;
+  font-weight: 500;
+}
+
+.contact-detail .contact-hero-row h1 {
+  font-family: inherit;
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-hero-row .text-primary,
+.contact-detail .contact-hero-row .text-on-surface {
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-hero-row .text-on-surface-variant,
+.contact-detail .contact-hero-row .text-on-surface-variant\/70,
+.contact-detail .contact-hero-row .text-outline-variant\/40 {
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .contact-hero-row button:first-of-type {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--cd-btn-primary-bg);
+  color: var(--cd-btn-primary-fg);
+  font-family: inherit;
+}
+
+.contact-detail .contact-hero-row button:first-of-type:hover:not(:disabled) {
+  background: var(--cd-btn-primary-hover);
+}
+
+.contact-detail .contact-hero-row button:not(:first-of-type),
+.contact-detail .contact-hero-row a {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--cd-surface-elevated);
+  color: var(--cd-text-primary);
+  font-family: inherit;
+}
+
+.contact-detail .contact-hero-row button:not(:first-of-type):hover:not(:disabled),
+.contact-detail .contact-hero-row a:hover {
+  background: var(--cd-surface-hover);
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-hero-row button:not(:first-of-type) .material-symbols-outlined {
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .detail-scroll > div:first-child > div:nth-child(2) {
+  border-top: none;
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--cd-surface-elevated);
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .detail-scroll > div:first-child > div:nth-child(2) .text-primary {
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-detail-main > div,
+.contact-detail .contact-detail-side > div {
+  border: none;
+  box-shadow: none;
+  border-radius: 16px;
+  background: var(--cd-surface);
+  padding: 18px 20px;
+}
+
+.contact-detail .contact-detail-main > div > div:first-child,
+.contact-detail .contact-detail-side > div > div:first-child {
+  border-bottom: none;
+  padding-bottom: 8px;
+}
+
+.contact-detail .contact-detail-main > div > div:first-child .text-primary,
+.contact-detail .contact-detail-side > div > div:first-child .text-primary {
+  font-family: inherit;
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-detail-main > div > div:first-child .text-on-surface-variant,
+.contact-detail .contact-detail-main > div > div:first-child .text-on-surface-variant\/60 {
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .contact-detail-side > div > div:first-child > span:last-child {
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  background: var(--cd-surface-elevated);
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-info-tiles > div {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--cd-surface-elevated);
+  padding: 12px;
+}
+
+.contact-detail .contact-info-tiles > div > div:first-child {
+  border: none;
+  border-radius: 10px;
+  background: var(--cd-surface);
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-info-tiles .text-on-surface-variant\/60 {
+  font-family: inherit;
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .contact-info-tiles .text-primary {
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-detail-main a,
+.contact-detail .contact-detail-side .space-y-1\.5 > div {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--cd-surface-elevated);
+}
+
+.contact-detail .contact-detail-main a:hover,
+.contact-detail .contact-detail-side .space-y-1\.5 > div:hover {
+  background: var(--cd-surface-hover);
+}
+
+.contact-detail .contact-detail-main a > div:first-child,
+.contact-detail .contact-detail-side .space-y-1\.5 > div > div:first-child {
+  border: none;
+  border-radius: 10px;
+  background: var(--cd-surface);
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-detail-main a .text-primary,
+.contact-detail .contact-detail-side .space-y-1\.5 > div .text-primary {
+  font-family: inherit;
+  color: var(--cd-text-primary);
+}
+
+.contact-detail .contact-detail-main a p,
+.contact-detail .contact-detail-side .space-y-1\.5 > div p,
+.contact-detail .contact-detail-side .space-y-1\.5 > p {
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .contact-detail-side > div > div:last-child {
+  border-top: none;
+  padding-top: 10px;
+  color: var(--cd-text-secondary);
+}
+
+.contact-detail .contact-detail-side > div > div:last-child .text-primary {
+  color: var(--cd-text-primary);
+}
+
+.contact-detail button:focus-visible,
+.contact-detail a:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.contact-detail button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @container detail-pane (max-width: 720px) {

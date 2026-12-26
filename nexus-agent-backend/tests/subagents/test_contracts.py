@@ -65,6 +65,8 @@ class Owners:
     async def persist(self, state):
         json.dumps(state)
         self.snapshots.append(copy.deepcopy(state))
+    async def finish(self, state):
+        await self.persist(state)
     async def emit(self, kind, payload):
         self.events.append((kind, copy.deepcopy(payload)))
     async def cancelled(self, identity):

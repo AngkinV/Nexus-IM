@@ -167,14 +167,18 @@ export async function mountWorkbench({ width = 1440, path = '/main?view=ai', cac
   const direct = { id: 41, type: 'DIRECT', name: 'Peer', contactId: 33, unreadCount: 3, members: [{ id: 11 }, { id: 33 }] }
   const group = { id: 77, type: 'GROUP', name: 'Design review', memberCount: 2, unreadCount: 2, members: [{ id: 11 }, { id: 33 }] }
   const sessions = [{ sessionId: 'a', title: 'First task' }, { sessionId: 'b', title: 'Second task' }]
+  let createdSessionNumber = 0
+  const nextSessionId = () => {
+    const number = createdSessionNumber++
+    return number === 0 ? 'new' : `new-${number}`
+  }
   const files = [{ id: 'att-1', fileName: 'notes.txt', size: 3 }], tasks = [{ id: 'task-1', title: 'Review', status: 'pending' }], uploaded = new Map()
   const provider = { id: 21, displayName: 'Synthetic channel', purpose: 'chat', defaultModel: 'synthetic-only', hasApiKey: true, keyOptional: false, isDefault: true }
   const fixture = globalThis.workbenchNavigationTest = {
     i18n, requests, notices, widgets, locations,
     settings: reactive({ ready: true, busy: false, petVisible: false, soundEnabled: false, resolvedTheme: 'light', format: value => value || '', toggleTheme() {} }),
-    agentProviders: reactive({ chatProviders: [provider], defaultProvider: provider, loaded: true, loading: false, lastError: null,
-      resolveChatProvider(id) { return this.chatProviders.find(p => String(p.id) === String(id == null ? this.defaultProvider?.id : id)) || null },
-      configurationFor(id) { const current = this.resolveChatProvider(id); return { state: this.loading || (!this.loaded && !this.lastError) ? 'loading' : this.lastError ? 'failed' : current?.defaultModel && (current.hasApiKey === true || current.keyOptional === true) ? 'configured' : 'unconfigured', provider: current, stale: !!this.lastError && this.loaded } },
+    agentProviders: reactive({ chatProviders: [provider], defaultProvider: provider, loaded: true, loading: false, accountEpoch: 1, lastError: null,
+      configurationFor(id) { const current = this.chatProviders.find(p => String(p.id) === String(id == null ? this.defaultProvider?.id : id)) || null; return { state: this.loading || (!this.loaded && !this.lastError) ? 'loading' : this.lastError ? 'failed' : current?.defaultModel && (current.hasApiKey === true || current.keyOptional === true) ? 'configured' : 'unconfigured', provider: current, stale: !!this.lastError && this.loaded } },
       async fetchAll() {} }),
     knowledge: reactive({ kbs: [], activeKbId: null, activeKb: null, setActiveKb(id) { this.activeKbId = id } }),
     companion: reactive({ rolesOwnerId: 11, activeRole: { id: 7, name: 'Synthetic role' }, roles: [], conversationRoles: [], status: null, growth: null }),
@@ -189,7 +193,12 @@ export async function mountWorkbench({ width = 1440, path = '/main?view=ai', cac
       if (custom) return custom(data, config)
       if (url.startsWith('/agent/')) {
         if (method === 'get' && url === '/agent/sessions') return envelope(sessions)
-        if (method === 'post' && url === '/agent/sessions') { sessions.push({ sessionId: 'new', title: 'New task' }); return envelope({ sessionId: 'new' }) }
+        if (method === 'post' && url === '/agent/sessions') {
+          const row = { sessionId: nextSessionId(), title: data?.title || 'New task',
+            parentSessionId: data?.parentSessionId ?? null, originRunId: data?.originRunId ?? null }
+          sessions.push(row)
+          return envelope({ ...row })
+        }
         if (url === '/agent/scope/resources') return envelope({ contacts: [], groups: [{ type: 'group', id: 77, chatId: 77, label: group.name }] })
         if (/\/scope$/.test(url)) return envelope({ bindingVersion: 1, sessionGeneration: 1, selection: empty() })
         if (/\/attachments$/.test(url)) {
@@ -203,7 +212,16 @@ export async function mountWorkbench({ width = 1440, path = '/main?view=ai', cac
         if (/\/tasks\/task-1$/.test(url)) { tasks[0] = { ...tasks[0], ...data }; return envelope(tasks[0]) }
         if (/\/runs(?:\/pending)?$/.test(url)) return envelope({ runs: [] })
         if (/\/messages$/.test(url)) return envelope({ messages: [] })
-        if (method === 'delete') return envelope({})
+        if (method === 'delete') {
+          const match = url.match(/^\/agent\/sessions\/([^/]+)$/)
+          if (!match) return envelope({ deleted: true })
+          const index = sessions.findIndex(s => s.sessionId === decodeURIComponent(match[1]))
+          if (index < 0) return envelope({ deleted: false })
+          const sid = sessions[index].sessionId
+          if (sessions.some(s => s.parentSessionId === sid)) return envelope({ deleted: false })
+          sessions.splice(index, 1)
+          return envelope({ deleted: true })
+        }
         const sid = url.match(/^\/agent\/sessions\/([^/]+)$/)?.[1]
         if (sid) { const row = sessions.find(s => s.sessionId === sid); if (!row) throw new Error('Owned session unavailable'); return envelope(row) }
         throw new Error(`Unexpected synthetic Agent request: ${method} ${url}`)

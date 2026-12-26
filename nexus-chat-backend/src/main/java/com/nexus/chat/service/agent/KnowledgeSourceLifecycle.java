@@ -17,6 +17,7 @@ import java.util.*;
 /** Durable source lease. All callers hold the stable KB UploadMutex, including recovery.
  * The journal is local Java source storage only; it says nothing about Python vectors. */
 @Service
+@org.springframework.context.annotation.DependsOn("sourceJournalSchemaInitializer")
 @RequiredArgsConstructor
 public class KnowledgeSourceLifecycle {
     private final JdbcTemplate jdbc;

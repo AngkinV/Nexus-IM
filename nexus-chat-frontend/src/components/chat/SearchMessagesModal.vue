@@ -21,8 +21,9 @@
       </div>
 
       <!-- Search Results -->
-      <div class="results-container" v-loading="loading">
-        <template v-if="searchQuery && searchResults.length > 0">
+      <div class="results-host">
+        <div class="results-container">
+          <template v-if="searchQuery && searchResults.length > 0">
           <div class="results-header">
             {{ searchResults.length }} {{ $t('group.searchMessages') }}
           </div>
@@ -64,6 +65,14 @@
           <span class="material-symbols-outlined">manage_search</span>
           <p>{{ $t('group.enterKeyword') }}</p>
         </div>
+        </div>
+        <div v-if="loading" class="results-loading-overlay">
+          <ParticleSphereLoader
+            size="md"
+            :visible="Boolean(loading)"
+            :active="Boolean(loading)"
+          />
+        </div>
       </div>
     </div>
   </el-dialog>
@@ -71,6 +80,7 @@
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { messageAPI } from '@/services/api'
 import { useUserStore } from '@/stores/user'
@@ -216,11 +226,31 @@ const handleClose = () => {
   margin-bottom: 12px;
 }
 
+.results-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .results-container {
   flex: 1;
   min-height: 200px;
   max-height: 400px;
   overflow-y: auto;
+}
+
+.results-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--nx-text-strong, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .results-header {

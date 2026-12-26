@@ -206,6 +206,150 @@ class AgentRunGatewayTest {
         verifyNoInteractions(providers);
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("event: done"));
     }
+    /** Serialization-only B2 fixtures: no model/HTTP execution in these test bodies. */
+    private AgentSessionAndChatDtos.SessionChatRequest summaryWireRequest() {
+        var request = new AgentSessionAndChatDtos.SessionChatRequest();
+        request.setOperationType(AgentEnums.OperationType.CHAT_SUMMARY); request.setInput("Java-selected private summary run");
+        request.setRunId("run_b2_wire_001"); request.setAnchorMessageId(101L); request.setRequiredMessageIds(List.of(101L, 102L));
+        var chat = new AgentSessionAndChatDtos.ChatContext(); chat.setChatId(5L); request.setChatContext(chat);
+        var range = com.nexus.chat.service.agent.scope.ScopeDtos.TimeRange.unbounded();
+        request.setAuthorizedScope(new com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope(1, "synthetic-summary-grant", 7L,
+                "session_001", request.getRunId(), 1, 1, 1, List.of(5L), List.of(), range,
+                com.nexus.chat.service.agent.scope.AgentScopeService.key(7L, "session_001", 1, List.of(5L), List.of(), range)));
+        request.setSummaryContext(Map.of("schemaVersion", 1, "actorUserId", 7L, "sessionId", "session_001", "runId", request.getRunId(),
+                "chatId", 5L, "scopeKey", request.getAuthorizedScope().scopeKey(),
+                "anchor", Map.of("messageId", 101L, "sequenceNumber", 8L, "revision", 15L, "createdAt", "2026-12-18T10:00:00"),
+                "through", Map.of("messageId", 102L, "sequenceNumber", 9L, "revision", 16L, "createdAt", "2026-12-18T10:01:00")));
+        return request;
+    }
+
+    private Map<String, Object> invokeBody(AgentSessionAndChatDtos.SessionChatRequest request) {
+        return ReflectionTestUtils.invokeMethod(gateway, "buildInvokeBody", 7L, "alice", "trace_001", "session_001", request);
+    }
+
+    @Test
+    void anchoredSummarySendsOnlyTheJavaSelectedRangeAndDoesNotReadContextMemory() {
+        var memory = mock(com.nexus.chat.service.agent.memory.AgentContextMemoryService.class);
+        ReflectionTestUtils.setField(gateway, "contextMemory", memory);
+        var request = summaryWireRequest();
+        var input = (Map<?, ?>) invokeBody(request).get("input");
+        assertEquals(List.of(101L, 102L), input.get("requiredMessageIds"));
+        assertEquals(101L, input.get("targetMessageId")); assertEquals(5L, input.get("chatId"));
+        assertNull(request.getSourceMessageId()); assertNull(request.getReplyToMessageId());
+        for (String key : List.of("contextMemory", "summaryContext", "author", "writeAuthorization", "readWatermark")) assertFalse(input.containsKey(key), key);
+        var single = summaryWireRequest(); single.setRequiredMessageIds(List.of(101L));
+        var snapshot = new java.util.LinkedHashMap<>(single.getSummaryContext()); snapshot.put("through", snapshot.get("anchor")); single.setSummaryContext(snapshot);
+        var singleInput = (Map<?, ?>) invokeBody(single).get("input");
+        assertEquals(List.of(101L), singleInput.get("requiredMessageIds")); assertEquals(101L, singleInput.get("targetMessageId"));
+        verifyNoInteractions(memory, providers); assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void unresolvedOrChangedSummarySnapshotsFailBeforeProviderOrTransport() {
+        for (String change : List.of("anchorOnly", "run", "chat", "owner", "end", "nullIds", "nullId", "operation")) {
+            var request = summaryWireRequest();
+            switch (change) {
+                case "anchorOnly" -> request.setSummaryContext(null);
+                case "run" -> request.setRunId("run_b2_changed_001");
+                case "chat" -> request.getChatContext().setChatId(6L);
+                case "owner" -> {
+                    var snapshot = new java.util.LinkedHashMap<>(request.getSummaryContext()); snapshot.put("actorUserId", 8L); request.setSummaryContext(snapshot);
+                }
+                case "end" -> request.setRequiredMessageIds(List.of(101L, 999L));
+                case "nullIds" -> request.setRequiredMessageIds(null);
+                case "nullId" -> request.setRequiredMessageIds(java.util.Arrays.asList(null, 102L));
+                case "operation" -> request.setOperationType(AgentEnums.OperationType.REPLY_SUGGEST);
+                default -> fail(change);
+            }
+            assertEquals(AgentErrorCode.AGENT_AUTHZ_40301, assertThrows(AgentException.class, () -> invokeBody(request), change).getCode());
+        }
+        assertTrue(requests.isEmpty()); verifyNoInteractions(providers);
+    }
+
+    @Test
+    void originalC2ReplyReferencesAndUnanchoredSummaryKeepTheirContextAndTargetSemantics() {
+        var memory = mock(com.nexus.chat.service.agent.memory.AgentContextMemoryService.class);
+        ReflectionTestUtils.setField(gateway, "contextMemory", memory);
+        var reply = new AgentSessionAndChatDtos.SessionChatRequest(); reply.setOperationType(AgentEnums.OperationType.REPLY_SUGGEST); reply.setInput("reply");
+        reply.setSourceMessageId(101L); reply.setReplyToMessageId(102L); reply.setRequiredMessageIds(List.of(101L, 102L));
+        com.nexus.chat.agent.AgentScopeWireFixture.bind(reply, 7L, "session_001");
+        var replyInput = (Map<?, ?>) invokeBody(reply).get("input");
+        assertEquals(List.of(101L, 102L), replyInput.get("requiredMessageIds")); assertEquals(102L, replyInput.get("targetMessageId"));
+        assertTrue(replyInput.containsKey("contextMemory")); assertNull(reply.getSummaryContext());
+        var legacy = new AgentSessionAndChatDtos.SessionChatRequest(); legacy.setOperationType(AgentEnums.OperationType.CHAT_SUMMARY); legacy.setInput("summary");
+        com.nexus.chat.agent.AgentScopeWireFixture.bind(legacy, 7L, "session_001");
+        var legacyInput = (Map<?, ?>) invokeBody(legacy).get("input");
+        assertTrue(legacyInput.containsKey("contextMemory")); assertFalse(legacyInput.containsKey("requiredMessageIds")); assertFalse(legacyInput.containsKey("targetMessageId"));
+        verify(memory).context(reply.getAuthorizedScope(), "reply"); verify(memory).context(legacy.getAuthorizedScope(), "summary");
+        assertTrue(requests.isEmpty()); verifyNoInteractions(providers);
+    }
+
+    private AgentSessionAndChatDtos.SessionChatRequest unreadWireRequest() {
+        var request = summaryWireRequest(); request.setSummarySource(AgentSessionAndChatDtos.SummarySource.READ_WATERMARK);
+        var old = request.getAuthorizedScope();
+        request.setAuthorizedScope(new com.nexus.chat.service.agent.scope.ScopeDtos.AuthorizedScope(old.schemaVersion(),
+                "00000000-0000-0000-0000-000000000001", old.actorUserId(), old.sessionId(), old.runId(), old.bindingVersion(),
+                old.authorizationVersion(), old.sessionGeneration(), old.chatIds(), old.contactUserIds(), old.timeRange(), old.scopeKey()));
+        var snapshot = new java.util.LinkedHashMap<>(request.getSummaryContext());
+        snapshot.put("bindingVersion", old.bindingVersion()); snapshot.put("authorizationVersion", old.authorizationVersion());
+        snapshot.put("sessionGeneration", old.sessionGeneration()); snapshot.put("capturedAt", "2026-12-18T10:02:00Z");
+        snapshot.put("origin", "READ_WATERMARK");
+        snapshot.put("readCursor", Map.of("reader", Map.of("type", "USER", "id", "7"), "readWatermark", 7L,
+                "readThrough", Map.of("messageId", 100L, "sequenceNumber", 7L), "revision", 16L,
+                "grantId", request.getAuthorizedScope().grantId()));
+        snapshot.put("references", List.of(snapshot.get("anchor"), snapshot.get("through")));
+        request.setSummaryContext(snapshot); return request;
+    }
+
+    @Test
+    void unreadSourceUsesTheOriginalCanonicalRangeAndNeverForwardsAReadCursorOrClientGrantToPython() {
+        var memory = mock(com.nexus.chat.service.agent.memory.AgentContextMemoryService.class);
+        ReflectionTestUtils.setField(gateway, "contextMemory", memory);
+        var request = unreadWireRequest(); var body = invokeBody(request); var input = (Map<?, ?>) body.get("input");
+        assertEquals(java.util.Set.of("text", "chatId", "requiredMessageIds", "targetMessageId"), input.keySet());
+        assertEquals(List.of(101L, 102L), input.get("requiredMessageIds")); assertEquals(101L, input.get("targetMessageId"));
+        assertEquals("CHAT_SUMMARY", ((Map<?, ?>) body.get("session")).get("operationType"));
+        assertEquals(request.getAuthorizedScope(), body.get("scope"));
+        for (String key : List.of("summarySource", "origin", "readCursor", "readWatermark", "reader", "references", "summaryContext",
+                "confirmed", "writeGrant", "writeAuthorization", "contextMemory")) assertFalse(input.containsKey(key), key);
+        assertEquals("READ_WATERMARK", request.getSummaryContext().get("origin"));
+        verifyNoInteractions(memory, providers); assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void unresolvedUnreadSourceAndChangedOriginReaderUuidOrReferencesFailBeforeProviderTransportOrMemory() {
+        var memory = mock(com.nexus.chat.service.agent.memory.AgentContextMemoryService.class);
+        ReflectionTestUtils.setField(gateway, "contextMemory", memory);
+        for (String change : List.of("unresolved", "origin", "source", "version", "binding", "authorization", "generation", "cursor", "reader", "owner", "uuid", "watermark", "stringWatermark", "atAnchor", "references", "changedReference", "overflow")) {
+            var request = unreadWireRequest(); var snapshot = new java.util.LinkedHashMap<>(request.getSummaryContext());
+            var cursor = new java.util.LinkedHashMap<>((Map<String, Object>) snapshot.get("readCursor"));
+            switch (change) {
+                case "unresolved" -> { request.setSummaryContext(null); request.setAnchorMessageId(null); request.setRequiredMessageIds(null); }
+                case "origin" -> snapshot.remove("origin");
+                case "source" -> request.setSummarySource(AgentSessionAndChatDtos.SummarySource.MESSAGE_ANCHOR);
+                case "version" -> snapshot.put("schemaVersion", 2);
+                case "binding" -> snapshot.put("bindingVersion", 2);
+                case "authorization" -> snapshot.put("authorizationVersion", 2);
+                case "generation" -> snapshot.put("sessionGeneration", 2);
+                case "cursor" -> snapshot.remove("readCursor");
+                case "reader" -> cursor.put("reader", Map.of("type", "AGENT", "id", "helper"));
+                case "owner" -> cursor.put("reader", Map.of("type", "USER", "id", "8"));
+                case "uuid" -> cursor.put("grantId", "00000000-0000-0000-0000-000000000002");
+                case "watermark" -> cursor.put("readWatermark", -1L);
+                case "stringWatermark" -> cursor.put("readWatermark", "7");
+                case "atAnchor" -> cursor.put("readWatermark", 8L);
+                case "references" -> snapshot.put("references", List.of());
+                case "changedReference" -> snapshot.put("references", List.of(snapshot.get("through")));
+                case "overflow" -> snapshot.put("references", java.util.Collections.nCopies(201, snapshot.get("anchor")));
+                default -> fail(change);
+            }
+            if (!"cursor".equals(change)) snapshot.put("readCursor", cursor);
+            if (!"unresolved".equals(change)) request.setSummaryContext(snapshot);
+            assertEquals(AgentErrorCode.AGENT_AUTHZ_40301, assertThrows(AgentException.class, () -> invokeBody(request), change).getCode());
+        }
+        verifyNoInteractions(memory, providers); assertTrue(requests.isEmpty());
+    }
+
     @Test
     void unavailableResumeLifecycleIsTransportNotConfigurationOrTerminal() throws Exception {
         server.stop(0);

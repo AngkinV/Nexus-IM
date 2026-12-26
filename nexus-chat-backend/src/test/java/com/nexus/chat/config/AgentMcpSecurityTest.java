@@ -131,7 +131,7 @@ class AgentMcpSecurityTest {
         assertEquals(200, list.statusCode(), list.body());
         List<String> names = new ArrayList<>();
         JSON.readTree(list.body()).at("/result/tools").forEach(tool -> names.add(tool.path("name").asText()));
-        assertEquals(7, names.size(), names.toString());
+        assertEquals(11, names.size(), names.toString());
 
         String call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"get_recent_messages\",\"arguments\":{\"chat_id\":5}}}";
@@ -163,7 +163,13 @@ class AgentMcpSecurityTest {
                 "Authorization", "Bearer wrong", "X-Actor-User-Id", "7");
         assertEquals(401, refused.statusCode(), refused.body());
         assertEquals("AGENT_AUTH_40101", JSON.readTree(refused.body()).path("code").asText());
+
+        HttpResponse<String> disabled = send("POST", "/internal/agent/messages/publish", publish,
+                "Authorization", "Bearer fixture-internal-token", "X-Actor-User-Id", "7");
+        assertEquals(403, disabled.statusCode(), disabled.body());
+        assertEquals("AGENT_AUTHZ_40301", JSON.readTree(disabled.body()).path("code").asText());
         verify(messages, never()).save(any());
+        verify(messages, never()).saveAndFlush(any());
     }
 
     @Test

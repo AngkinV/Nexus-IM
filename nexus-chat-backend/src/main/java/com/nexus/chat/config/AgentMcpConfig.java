@@ -34,6 +34,9 @@ public class AgentMcpConfig {
     private abstract static class ErrorBodyMixin {
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchMcpContextVerifier workbenchContextVerifier;
+
     @Bean
     public HttpServletStatelessServerTransport agentMcpTransport() {
         return HttpServletStatelessServerTransport.builder()
@@ -52,6 +55,20 @@ public class AgentMcpConfig {
                             context.put(key, value);
                         }
                     });
+                    if (workbenchContextVerifier != null) {
+                        try {
+                            var wb = workbenchContextVerifier.verify(request);
+                            if (wb != null) context.put(AgentToolRegistry.CTX_WB_CALLER, wb);
+                        } catch (com.nexus.chat.service.agent.workbench.WorkbenchException rejection) {
+                            context.put(AgentToolRegistry.CTX_WB_REJECTION, rejection);
+                        }
+                    } else if (request.getHeader("X-Workbench-Caller") != null
+                            || request.getHeader("X-Workbench-Signature") != null
+                            || request.getHeader("X-Workbench-Timestamp") != null
+                            || request.getHeader("X-Workbench-Nonce") != null) {
+                        context.put(AgentToolRegistry.CTX_WB_REJECTION,
+                                com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("caller_not_ready"));
+                    }
                     return McpTransportContext.create(context);
                 })
                 .build();

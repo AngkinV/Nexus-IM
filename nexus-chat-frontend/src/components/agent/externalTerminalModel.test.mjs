@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { CODEX_PROTOCOL_COMMIT, CONTROL_SEMANTICS, mayIssueControl,
-  localSessionKey, runningLocalSessions, localSessionResumeReason, localSessionOpenMode } from './externalTerminalModel.mjs'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import {
+  CODEX_PROTOCOL_COMMIT,
+  CONTROL_SEMANTICS,
+  createTerminalPane,
+  mayIssueControl,
+  mergeTerminalPage,
+  resetTerminalPages, localSessionKey, runningLocalSessions, localSessionResumeReason, localSessionOpenMode
+} from './externalTerminalModel.mjs'
+
+const detail = {
+  targetId: 'target_1', instanceId: 'instance_1', hostEpoch: 'epoch_1', targetGeneration: 1,
+  location: 'local', kind: 'codex', connectionState: 'connected', protocolCommit: CODEX_PROTOCOL_COMMIT,
+  controlSemantics: CONTROL_SEMANTICS, capabilities: ['send', 'stop'],
+  taskState: 'running', activeTurnId: 'turn_1'
+}
+
+test('external terminal control gate requires the exact live binding', () => {
+  assert.equal(mayIssueControl(detail, 'send'), true)
+  assert.equal(mayIssueControl({ ...detail, protocolCommit: 'wrong' }, 'send'), false)
+  assert.equal(mayIssueControl({ ...detail, unsupportedReason: 'CODEX_SERVER_REQUEST_UNSUPPORTED' }, 'send'), false)
+  assert.equal(mayIssueControl({ ...detail, activeTurnId: null, taskState: 'completed', capabilities: ['reconnect'] }, 'reconnect'), true)
+})
+
+test('terminal page reset clears stale history loading and merged pages keep binding', () => {
+  const state = createTerminalPane(detail)
+  state.historyLoading = true
+  resetTerminalPages(state)
+  assert.equal(state.historyLoading, false)
+  const page = {
+    targetId: 'target_1', hostEpoch: 'epoch_1', instanceId: 'instance_1', targetGeneration: 1,
+    cursor: 1, nextCursor: 'cursor_1', firstCursor: 1, gap: false, hasMore: false,
+    events: [{ cursor: 1, instanceId: 'instance_1', type: 'turn/started', text: '', turnId: 'turn_1' }]
+  }
+  assert.equal(mergeTerminalPage(state, page, { initial: true }), true)
+  assert.equal(state.historyInitialized, true)
+  assert.equal(state.events.length, 1)
+  assert.equal(mergeTerminalPage(state, { ...page, instanceId: 'other_instance' }, { history: true }), false)
+})
 
 const controllable = location => ({
   location,
@@ -59,6 +96,54 @@ test('opening a local session requires current epoch and explicit workspace bind
 })
 
 test('local target metadata never grants remote control capability', () => {
-  assert.equal(mayIssueControl(controllable('local'), 'send'), false)
+  assert.equal(mayIssueControl({ ...controllable('local'), observationOnly: true }, 'send'), false)
   assert.equal(mayIssueControl(controllable('remote'), 'send'), true)
+  assert.equal(mayIssueControl(controllable('local'), 'send'), true)
+  assert.equal(mayIssueControl(controllable(undefined), 'send'), false)
+})
+
+async function loadTerminalApiWithLocalFixtureBase() {
+  const source = await readFile(new URL('../../services/terminalApi.js', import.meta.url), 'utf8')
+  const isolated = source.replace(
+    "import { API_BASE_URL } from './runtimeConfig'",
+    "const API_BASE_URL = 'http://127.0.0.1:8080/api'"
+  ).replace("import { agentData } from './agentApi'", "const agentData = value => value?.data?.data ?? value?.data ?? value")
+    .replace("import { useUserStore } from '@/stores/user'", "const useUserStore = () => { throw new Error('Fixture must supply a captured token') }")
+  assert.notEqual(isolated, source, 'fixture loader must replace the runtime config import')
+  return import(`data:text/javascript;base64,${Buffer.from(isolated).toString('base64')}`)
+}
+
+test('local process discovery parses raw DTO through native proof bridge and propagates HTTP errors', async () => {
+  const { terminalAPI } = await loadTerminalApiWithLocalFixtureBase()
+  const originalFetch = globalThis.fetch, originalBridge = globalThis.electronAPI
+  const calls = []
+  const fixtureToken = ['unit', 'test', 'only'].join('-')
+  try {
+    globalThis.fetch = async () => { throw new Error('Renderer must never enumerate local metadata over generic HTTP') }
+    globalThis.electronAPI = { getLocalAgentProcesses: async token => {
+      calls.push(token); return { status: 'disabled', message: 'discovery disabled', processes: [] }
+    } }
+    assert.deepEqual(await terminalAPI.localProcesses({ token: fixtureToken }), { status: 'disabled', authorizationEpoch: null, processes: [], sessions: [] })
+    assert.equal(calls[0], fixtureToken, 'native request uses the captured caller token')
+
+    globalThis.electronAPI.getLocalAgentProcesses = async () => ({
+      status: 'ready', message: 'fixture', processes: [
+        { id: '91@1700000000.0', agentKind: 'claude-code', status: 'online', taskState: 'running', sessionId: 'hidden', capabilities: ['send'], processAlive: true },
+        { id: '92@1700000000.0', agentKind: 'codex', status: 'offline', taskState: 'completed', sessionId: 'hidden', capabilities: ['stop'], processAlive: false }
+      ]
+    })
+    assert.deepEqual(await terminalAPI.localProcesses({ token: fixtureToken }), {
+      status: 'ready', authorizationEpoch: null, sessions: [], observationErrors: [], processes: [
+        { id: '91@1700000000.0', agentKind: 'claude-code', status: 'online', taskState: 'unknown', sessionId: null, capabilities: [], processAlive: true },
+        { id: '92@1700000000.0', agentKind: 'codex', status: 'offline', taskState: 'unknown', sessionId: null, capabilities: [], processAlive: false }
+      ]
+    })
+
+    globalThis.electronAPI.getLocalAgentProcesses = async () => { throw Object.assign(new Error('Unauthorized'), { status: 401 }) }
+    await assert.rejects(terminalAPI.localProcesses({ token: fixtureToken }), error => error.status === 401)
+    globalThis.electronAPI.getLocalAgentProcesses = async () => { throw Object.assign(new Error('Unavailable'), { status: 503 }) }
+    await assert.rejects(terminalAPI.localProcesses({ token: fixtureToken }), error => error.status === 503)
+  } finally {
+    globalThis.fetch = originalFetch; globalThis.electronAPI = originalBridge
+  }
 })

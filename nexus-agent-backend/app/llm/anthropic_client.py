@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from typing import Any, AsyncIterator
 
 import httpx2
 
-from .base import AnthropicTransport, LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, classify_error, error_chunks
+from .base import AnthropicTransport, LLMChunk, LLMClient, LLMError, LLMToolCall, LLMUsage, classify_error, close_model_transport, error_chunks, model_ack, model_protocol_ack
+from .base import ReasoningCapability, controlled_reasoning_error, reasoning_effort_error
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +58,9 @@ def _to_anthropic(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, A
 
 class AnthropicClient(LLMClient):
     signals_dispatch = True
+    # Verified SDK protocol values only; this is NOT the selected account model's capability list.
+    native_reasoning_efforts = ("low", "medium", "high", "xhigh", "max")
+    signals_model_lifecycle = True
 
     async def complete(
         self,
@@ -65,9 +70,19 @@ class AnthropicClient(LLMClient):
         tool_choice: str | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_capability: ReasoningCapability | None = None,
         timeout_sec: int = 30,
         on_dispatch=None,
+        on_provider_ack=None,
+        on_transport_close=None,
     ) -> AsyncIterator[LLMChunk]:
+        problem = reasoning_effort_error(self.cfg, reasoning_effort, capability=reasoning_capability,
+                                         native_efforts=self.native_reasoning_efforts)
+        if problem is not None:
+            for chunk in error_chunks(problem):
+                yield chunk
+            return
         try:
             from anthropic import AsyncAnthropic
         except ImportError:
@@ -84,6 +99,9 @@ class AnthropicClient(LLMClient):
             "max_tokens": max_tokens,
             "stream": True,
         }
+        if reasoning_effort is not None:
+            # anthropic 2.11.0 OutputConfigParam.effort; no thinking/budget substitution.
+            kwargs["output_config"] = {"effort": reasoning_effort}
         if system:
             kwargs["system"] = system
         if tools:
@@ -94,14 +112,23 @@ class AnthropicClient(LLMClient):
             } for t in tools]
             kwargs["tool_choice"] = {"type": "any" if tool_choice == "required" else "auto"}
 
-        client = AsyncAnthropic(api_key=self.cfg.api_key, base_url=self.cfg.base_url or None, max_retries=0,
-                                http_client=httpx2.AsyncClient(transport=AnthropicTransport(), follow_redirects=False, trust_env=False))
+        try:
+            client = AsyncAnthropic(api_key=self.cfg.api_key, base_url=self.cfg.base_url or None, max_retries=0,
+                                    http_client=httpx2.AsyncClient(transport=AnthropicTransport(), follow_redirects=False, trust_env=False))
+        except Exception as exc:
+            if reasoning_effort is None:
+                raise
+            for chunk in error_chunks(controlled_reasoning_error(classify_error(exc, self.cfg))):
+                yield chunk
+            return
         stream = None
         blocks: dict[int, dict[str, str]] = {}
-        usage_in = 0
-        usage_out = 0
+        usage_in: int | None = None
+        usage_out: int | None = None
         stop_reason: str | None = None
         error: LLMError | None = None
+        ack_observed = False
+        notifying_ack = False
         try:
             if max_tokens is None:
                 try:
@@ -113,7 +140,10 @@ class AnthropicClient(LLMClient):
                         return
                     kwargs["max_tokens"] = limit
                 except Exception as exc:
-                    for chunk in error_chunks(classify_error(exc, self.cfg)):
+                    failure = classify_error(exc, self.cfg)
+                    if reasoning_effort is not None:
+                        failure = controlled_reasoning_error(failure)
+                    for chunk in error_chunks(failure):
                         yield chunk
                     return
             if on_dispatch is not None:
@@ -121,13 +151,30 @@ class AnthropicClient(LLMClient):
                 await on_dispatch()
             try:
                 stream = await asyncio.wait_for(client.messages.create(**kwargs), timeout=timeout_sec)
+                ack = model_ack(self.cfg.name, getattr(stream, "response", None), accepted=True)
+                if ack is not None:
+                    ack_observed = True
+                    if on_provider_ack is not None:
+                        notifying_ack = True
+                        await on_provider_ack(ack)
+                        notifying_ack = False
                 while True:
                     try:
                         event = await asyncio.wait_for(stream.__anext__(), timeout=timeout_sec)
                     except StopAsyncIteration:
                         break
+                    if not ack_observed:
+                        ack = model_protocol_ack(self.cfg.name, event, protocol="anthropic")
+                        if ack is not None:
+                            ack_observed = True
+                            if on_provider_ack is not None:
+                                notifying_ack = True
+                                await on_provider_ack(ack)
+                                notifying_ack = False
                     if event.type == "message_start":
-                        usage_in = getattr(event.message.usage, "input_tokens", 0) or 0
+                        raw_in = getattr(getattr(event.message, "usage", None), "input_tokens", None)
+                        if type(raw_in) is int and raw_in >= 0:
+                            usage_in = raw_in
                     elif event.type == "content_block_start":
                         block = event.content_block
                         if block.type == "tool_use":
@@ -142,16 +189,25 @@ class AnthropicClient(LLMClient):
                             blocks[event.index]["arguments"] += delta.partial_json or ""
                     elif event.type == "message_delta":
                         stop_reason = event.delta.stop_reason or stop_reason
-                        usage_out = getattr(event.usage, "output_tokens", 0) or usage_out
+                        raw_out = getattr(getattr(event, "usage", None), "output_tokens", None)
+                        if type(raw_out) is int and raw_out >= 0:
+                            usage_out = raw_out
             except asyncio.TimeoutError:
+                if notifying_ack:
+                    raise
                 error = LLMError("TIMEOUT", f"model stream idle timeout after {timeout_sec}s")
             except Exception as exc:
+                if notifying_ack:
+                    raise
                 error = classify_error(exc, self.cfg)
+                if not ack_observed and on_provider_ack is not None:
+                    ack = model_ack(self.cfg.name, getattr(exc, "response", None), accepted=False)
+                    if ack is not None:
+                        await on_provider_ack(ack)
                 log.warning("Anthropic stream failed: code=%s http=%s", error.code, error.http_status)
         finally:
-            if stream is not None:
-                await stream.close()
-            await client.close()
+            await close_model_transport(stream.close if stream is not None else None, client.close,
+                on_transport_close, preserve_error=sys.exc_info()[0] is not None or error is not None)
 
         if error is None and stop_reason is None:
             error = LLMError("INCOMPLETE", "model stream ended without a stop reason")
@@ -170,10 +226,12 @@ class AnthropicClient(LLMClient):
                     break
                 calls.append(LLMToolCall(id=block["id"], name=block["name"], arguments=args))
 
-        if usage_in or usage_out:
+        if usage_in is not None or usage_out is not None:
             yield LLMChunk(kind="usage", usage=LLMUsage(
-                input_tokens=usage_in, output_tokens=usage_out, total_tokens=usage_in + usage_out))
+                input_tokens=usage_in, output_tokens=usage_out, total_tokens=None))
         if error is not None:
+            if reasoning_effort is not None:
+                error = controlled_reasoning_error(error)
             for chunk in error_chunks(error):
                 yield chunk
             return

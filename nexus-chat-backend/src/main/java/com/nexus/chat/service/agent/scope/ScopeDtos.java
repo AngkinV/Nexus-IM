@@ -32,6 +32,20 @@ public final class ScopeDtos {
     }
     public record Binding(long bindingVersion, long sessionGeneration, Selection selection) {}
     public record Update(Long expectedBindingVersion, Selection selection) {}
+    /** A separate human consent command, never inferred from a summary request or a binding GET. */
+    public enum SummaryScopeConsent { CONFIRM_CURRENT_READ_SCOPE }
+    public record SummaryScopeRequest(
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Min(1) Long chatId,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Min(1) Long expectedBindingVersion,
+            @jakarta.validation.constraints.Pattern(regexp = "^[A-Za-z0-9_-]{8,64}$") String runId,
+            @jakarta.validation.constraints.NotNull SummaryScopeConsent consent) {
+        @com.fasterxml.jackson.annotation.JsonAnySetter
+        public void rejectUnknownClaim(String name, Object ignored) {
+            throw new IllegalArgumentException("Unexpected summary-scope claim: " + name);
+        }
+    }
+    /** Current server facts: scope is the real read grant; binding is only the confirmed display snapshot. */
+    public record SummaryScopeAuthorization(String runId, AuthorizedScope scope, Binding binding) {}
     public record AuthorizedScope(int schemaVersion, String grantId, Long actorUserId, String sessionId,
         String runId, long bindingVersion, long authorizationVersion, long sessionGeneration,
         List<Long> chatIds, List<Long> contactUserIds, TimeRange timeRange, String scopeKey) {

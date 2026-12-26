@@ -4,7 +4,8 @@
  * Used by stores for offline-first reads and write-through caching.
  */
 import Dexie from 'dexie'
-import { getCacheDatabase } from './db'
+import { getCacheDatabase, getCacheOwner } from './db'
+import { messageAckKey, resolveAckAuthor } from '../utils/messageAuthor.mjs'
 
 // Errors that indicate IndexedDB itself is unusable (private mode, blocked
 // storage, corrupted DB, quota exhausted, etc). When we see one of these we
@@ -49,9 +50,9 @@ const safeRead = async (op, fallback) => {
 }
 
 const safeWrite = async (op) => {
-  if (dbDisabled) return
+  if (dbDisabled) return undefined
   try {
-    await op()
+    return await op()
   } catch (err) {
     if (isFatalDbError(err)) {
       if (!warnedOnce) {
@@ -59,10 +60,262 @@ const safeWrite = async (op) => {
         warnedOnce = true
       }
       dbDisabled = true
-      return
+      return undefined
     }
     throw err
   }
+}
+
+const sameScalar = (left, right) => {
+  if (left == null || right == null) return left == null && right == null
+  return String(left) === String(right)
+}
+
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
+
+function requireCurrentOwner(expectedOwner = null) {
+  const owner = getCacheOwner()
+  if (owner == null) throw new Error('No cache owner')
+  if (expectedOwner != null && String(expectedOwner) !== owner) throw new Error('Account changed')
+  return owner
+}
+
+function rowBelongsTo(row, owner) {
+  return owner != null && (row?.ownerId == null ? owner === getCacheOwner() : String(row.ownerId) === owner)
+}
+
+function authorState(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return { kind: 'invalid' }
+  if (hasOwn(row, 'author')) {
+    if (row.author == null) return { kind: 'unknown', explicit: true }
+    const author = resolveAckAuthor(row)
+    return author ? { kind: 'known', author, explicit: true } : { kind: 'invalid' }
+  }
+  if (row.senderId == null) return { kind: 'unknown', explicit: false }
+  const author = resolveAckAuthor(row, { fallbackUserId: row.senderId })
+  return author ? { kind: 'known', author, explicit: false } : { kind: 'invalid' }
+}
+
+function actorKey(state) {
+  return state?.kind === 'known' ? JSON.stringify([state.author.type, state.author.id]) : null
+}
+
+function identityKey(row) {
+  const state = authorState(row)
+  if (state.kind !== 'known') return null
+  return messageAckKey({ ...row, author: state.author })
+}
+
+function pendingKey(row) {
+  return identityKey(row)
+}
+
+function exactPendingIdentity(row, identity, owner) {
+  if (!rowBelongsTo(row, owner)) return false
+  const key = messageAckKey(identity)
+  return key != null && pendingKey(row) === key
+}
+
+function samePendingPayload(left, right) {
+  for (const field of ['chatId', 'senderId', 'messageType', 'fileUrl', 'replyToMessageId']) {
+    if (!sameScalar(left?.[field], right?.[field])) return false
+  }
+  if (left?.content !== right?.content) return false
+  return pendingKey(left) === pendingKey(right)
+}
+
+function revisionValue(value) {
+  if (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)) return null
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^[0-9]+$/.test(value))) return null
+  try { return BigInt(value) } catch { return null }
+}
+
+function revisionIsOlder(existing, incoming) {
+  const stored = revisionValue(existing?.revision)
+  const next = revisionValue(incoming?.revision)
+  return stored != null && next != null && stored > next
+}
+
+function hasNewerRevision(incoming, existing) {
+  const next = revisionValue(incoming?.revision)
+  const stored = revisionValue(existing?.revision)
+  return next != null && (stored == null || next > stored)
+}
+
+function mergeMessageRow(existing, incoming) {
+  const incomingState = authorState(incoming)
+  const existingState = authorState(existing)
+  // Without any author evidence an existing known row is read-only. In
+  // particular, an omitted sender/author cannot authorize an edit or erase it.
+  if (incomingState.kind === 'unknown' && existingState.kind === 'known') return existing
+
+  const patch = Object.fromEntries(Object.entries(incoming).filter(([key, value]) =>
+    key !== 'localId' && value !== undefined))
+  for (const key of ['id', 'chatId', 'clientMsgId', 'senderId', 'sequenceNumber', 'revision']) {
+    if (patch[key] == null && existing[key] != null) delete patch[key]
+  }
+  if (existing.revision != null && revisionValue(patch.revision) == null) delete patch.revision
+  if (existing.clientMsgId && patch.clientMsgId === '') delete patch.clientMsgId
+
+  // A legacy USER update must retain an already canonical typed author. An
+  // unknown cached row may instead acquire the trusted incoming identity.
+  if (incomingState.kind === 'known' && !hasOwn(incoming, 'author')) {
+    if (existingState.kind === 'known' && hasOwn(existing, 'author')) delete patch.author
+    else patch.author = incomingState.author
+  }
+  if (revisionIsOlder(existing, incoming)) {
+    const upgradeAuthor = existingState.kind === 'unknown' && incomingState.kind === 'known'
+    const promoteId = isTemporaryId(existing.id) && incoming.id != null && !isTemporaryId(incoming.id)
+    if (!upgradeAuthor && !promoteId) return existing
+    return {
+      ...existing,
+      ...(upgradeAuthor ? { author: patch.author, ...(patch.senderId != null ? { senderId: patch.senderId } : {}) } : {}),
+      ...(promoteId ? { id: incoming.id, ...(patch.sequenceNumber != null ? { sequenceNumber: patch.sequenceNumber } : {}),
+        failed: false, status: existing.status === 'delivered' || incoming.status === 'delivered' ? 'delivered' : 'sent' } : {})
+    }
+  }
+  const merged = { ...existing, ...patch }
+  if (existing.status === 'delivered' && incoming.status !== 'delivered') merged.status = 'delivered'
+  if (existing.deliveredCount != null && incoming.deliveredCount == null) merged.deliveredCount = existing.deliveredCount
+  return merged
+}
+
+function isTemporaryId(id) {
+  return typeof id === 'string' && id.startsWith('temp-')
+}
+
+function safeNumericServerId(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+  if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value)) return null
+  const numeric = Number(value)
+  return Number.isSafeInteger(numeric) && String(numeric) === value ? value : null
+}
+
+function sameServerId(left, right) {
+  if (left == null || right == null) return false
+  if (typeof left === typeof right && left === right) return true
+  const leftId = safeNumericServerId(left)
+  return leftId != null && leftId === safeNumericServerId(right)
+}
+
+function rejectUnknownOverwrite(existingState, incomingState) {
+  return existingState.kind === 'known' && incomingState.kind === 'unknown' && incomingState.explicit === true
+}
+
+async function upsertMessageRow(db, message) {
+  if (!message || message.chatId == null) return null
+
+  const incomingState = authorState(message)
+  if (incomingState.kind === 'invalid') throw new Error('Message identity conflict: invalid explicit author')
+  const incomingActor = actorKey(incomingState)
+  let existing = null
+  const migrationRows = []
+
+  if (message.id != null) {
+    const queryIds = [message.id]
+    const canonicalId = safeNumericServerId(message.id)
+    if (canonicalId != null) {
+      const aliasId = typeof message.id === 'number' ? canonicalId : Number(canonicalId)
+      if (aliasId !== message.id) queryIds.push(aliasId)
+    }
+    const matchingIds = []
+    for (const id of queryIds) {
+      for (const row of await db.messages.where('id').equals(id).toArray()) {
+        if (!matchingIds.some(match => match.localId != null && match.localId === row.localId)) matchingIds.push(row)
+      }
+    }
+    if (matchingIds.length > 1) throw new Error('Message identity conflict: ambiguous numeric server id aliases')
+    existing = matchingIds[0] || null
+    if (existing && !sameScalar(existing.chatId, message.chatId)) {
+      throw new Error('Message identity conflict: server id belongs to another chat')
+    }
+    if (existing) {
+      const storedState = authorState(existing)
+      if (storedState.kind === 'invalid') throw new Error('Message identity conflict: stored author is invalid')
+      if (rejectUnknownOverwrite(storedState, incomingState)) {
+        throw new Error('Message identity conflict: unknown author cannot overwrite a known author')
+      }
+      const storedActor = actorKey(storedState)
+      if (incomingActor && storedActor && incomingActor !== storedActor) {
+        throw new Error('Message identity conflict: server id belongs to another author')
+      }
+      if (existing.clientMsgId != null && message.clientMsgId != null &&
+          !sameScalar(existing.clientMsgId, message.clientMsgId)) {
+        throw new Error('Message identity conflict: server id belongs to another client id')
+      }
+      const readOnly = storedState.kind === 'known' && incomingState.kind === 'unknown'
+      if (!readOnly && message.content !== undefined && existing.content !== message.content &&
+          !revisionIsOlder(existing, message) && !hasNewerRevision(message, existing)) {
+        throw new Error('Message identity conflict: content changed without a newer revision')
+      }
+    }
+  }
+
+  let candidate = existing ? mergeMessageRow(existing, message) : message
+  const clientMsgId = candidate.clientMsgId
+  if (clientMsgId != null && clientMsgId !== '') {
+    // Use the canonical client id even when a server-id update omits it. The
+    // server-id hit is not permission to bypass another row's request identity.
+    const rows = await db.messages.where('clientMsgId').equals(clientMsgId).toArray()
+    if (!existing && incomingState.kind === 'unknown' && rows.length > 1) {
+      throw new Error('Message identity conflict: ambiguous unknown client identity')
+    }
+    for (const row of rows) {
+      if (existing && row.localId === existing.localId) continue
+      const rowState = authorState(row)
+      if (rowState.kind === 'invalid') {
+        throw new Error('Message identity conflict: matching stored row has an invalid author')
+      }
+      const candidateActor = incomingActor || actorKey(authorState(candidate))
+      const rowActor = actorKey(rowState)
+      if (candidateActor && rowActor && candidateActor !== rowActor) {
+        if (sameServerId(row.id, candidate.id)) {
+          throw new Error('Message identity conflict: semantic server id belongs to another author')
+        }
+        continue
+      }
+      if (!sameScalar(row.chatId, candidate.chatId)) {
+        throw new Error('Message identity conflict: client id reused for another chat')
+      }
+      if (rejectUnknownOverwrite(rowState, incomingState)) {
+        throw new Error('Message identity conflict: unknown author cannot overwrite a known author')
+      }
+
+      const differentServerIds = row.id != null && candidate.id != null && !sameServerId(row.id, candidate.id)
+      const migratesTemporary = isTemporaryId(row.id) && candidate.id != null && !isTemporaryId(candidate.id)
+      if (differentServerIds && !migratesTemporary) {
+        throw new Error('Message identity conflict: client id already belongs to another server message')
+      }
+      const readOnly = rowState.kind === 'known' && incomingState.kind === 'unknown'
+      if (!readOnly && candidate.content !== undefined && row.content !== candidate.content &&
+          !hasNewerRevision(candidate, row) && !revisionIsOlder(row, candidate)) {
+        throw new Error('Message identity conflict: client id reused with different content')
+      }
+      if (!existing) {
+        existing = row
+        candidate = mergeMessageRow(row, message)
+      } else if (migratesTemporary) {
+        migrationRows.push(row)
+        if (revisionIsOlder(row, candidate)) {
+          const serverRow = candidate
+          candidate = { ...mergeMessageRow(row, serverRow), localId: existing.localId,
+            createdAt: serverRow.createdAt ?? row.createdAt }
+          if (serverRow.status === 'delivered') candidate.status = 'delivered'
+        }
+      } else {
+        throw new Error('Message identity conflict: client id already belongs to another server message')
+      }
+    }
+  }
+
+  if (existing) {
+    await db.messages.update(existing.localId, candidate)
+    for (const duplicate of migrationRows) {
+      if (duplicate.localId !== existing.localId) await db.messages.delete(duplicate.localId)
+    }
+    return existing.localId
+  }
+  return db.messages.add({ ...message })
 }
 
 const offlineStore = {
@@ -93,27 +346,22 @@ const offlineStore = {
    */
   async saveMessage(message) {
     const db = getCacheDatabase()
-    if (!message || !message.chatId) return
-    await safeWrite(() => db.transaction('rw', db.messages, async () => {
-      // If message has a server id, check for existing
-      if (message.id) {
-        const existing = await db.messages.where('id').equals(message.id).first()
-        if (existing) {
-          await db.messages.update(existing.localId, message)
-          return
-        }
-      }
+    if (!message || message.chatId == null) return null
+    return safeWrite(() => db.transaction('rw', db.messages, async () => upsertMessageRow(db, message)))
+  },
 
-      // If message has clientMsgId, check for optimistic duplicate
-      if (message.clientMsgId) {
-        const existing = await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first()
-        if (existing) {
-          await db.messages.update(existing.localId, { ...existing, ...message })
-          return
-        }
-      }
-
-      await db.messages.add(message)
+  /** Accept through the existing upsert transaction and return its canonical row. */
+  async acceptMessage(message, ownerId = null) {
+    const db = getCacheDatabase()
+    if (!message || message.chatId == null) return null
+    const owner = requireCurrentOwner(ownerId)
+    return safeWrite(() => db.transaction('rw', db.messages, async () => {
+      requireCurrentOwner(owner)
+      const localId = await upsertMessageRow(db, message)
+      const accepted = localId == null ? null : await db.messages.get(localId)
+      requireCurrentOwner(owner)
+      if (!accepted) throw new Error('Message acceptance failed: missing cached row')
+      return accepted
     }))
   },
 
@@ -125,12 +373,7 @@ const offlineStore = {
     const db = getCacheDatabase()
     if (!messages || messages.length === 0) return
     await safeWrite(() => db.transaction('rw', db.messages, async () => {
-      for (const message of messages) {
-        const existing = await db.messages.where('id').equals(message.id).first() ||
-          (message.clientMsgId ? await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first() : null)
-        if (existing) await db.messages.update(existing.localId, message)
-        else await db.messages.add(message)
-      }
+      for (const message of messages) await upsertMessageRow(db, message)
     }))
   },
 
@@ -195,10 +438,12 @@ const offlineStore = {
    */
   async deleteChat(chatId) {
     const db = getCacheDatabase()
+    const owner = requireCurrentOwner()
     await safeWrite(async () => {
+      requireCurrentOwner(owner)
       await db.chats.delete(chatId)
       await db.messages.where('chatId').equals(chatId).delete()
-      await db.pendingMessages.where('chatId').equals(chatId).delete()
+      await db.pendingMessages.filter(row => rowBelongsTo(row, owner) && row.chatId === chatId).delete()
     })
   },
 
@@ -248,69 +493,92 @@ const offlineStore = {
    * Queue a message for sending when back online.
    * @param {Object} pendingMsg - { chatId, content, messageType, fileUrl, clientMsgId, createdAt, status }
    */
-  async queuePendingMessage(pendingMsg) {
+  async queuePendingMessage(pendingMsg, ownerId = null) {
     const db = getCacheDatabase()
-    pendingMsg.status = 'pending'
-    pendingMsg.createdAt = pendingMsg.createdAt || new Date().toISOString()
-    return safeRead(async () => {
-      const existing = await db.pendingMessages.filter(m => m.clientMsgId === pendingMsg.clientMsgId).first()
-      if (existing) return existing.id
-      return db.pendingMessages.add({ ...pendingMsg })
-    }, null)
+    const owner = requireCurrentOwner(ownerId)
+    if (!pendingMsg || pendingMsg.clientMsgId == null) throw new Error('Pending message identity required')
+    const candidate = {
+      ...pendingMsg,
+      ownerId: owner,
+      status: 'pending',
+      createdAt: pendingMsg.createdAt || new Date().toISOString()
+    }
+    return safeWrite(() => db.transaction('rw', db.pendingMessages, async () => {
+      requireCurrentOwner(owner)
+      const rows = (await db.pendingMessages.toArray()).filter(row => row.clientMsgId === candidate.clientMsgId)
+      const existing = rows.find(row => rowBelongsTo(row, owner))
+      if (existing) {
+        if (!samePendingPayload(existing, candidate)) {
+          throw new Error('Pending message identity conflict: client id reused with another target or content')
+        }
+        return existing.id
+      }
+      return db.pendingMessages.add(candidate)
+    }))
   },
 
   /**
    * Get all pending messages (for retry on reconnect).
    * @returns {Promise<Array>}
    */
-  async getPendingMessages() {
+  async getPendingMessages(ownerId = null) {
     const db = getCacheDatabase()
-    return safeRead(() => db.pendingMessages.filter(m => m.status !== 'sent').toArray(), [])
+    const owner = requireCurrentOwner(ownerId)
+    return safeRead(() => db.pendingMessages
+      .filter(row => rowBelongsTo(row, owner) && row.status !== 'sent')
+      .toArray(), [])
   },
 
   /**
    * Mark a pending message as sent.
    * @param {number} id - local pending message id
    */
-  async markPendingAsSent(id) {
+  async markPendingAsSent(id, ownerId = null) {
     const db = getCacheDatabase()
-    await safeWrite(() => db.pendingMessages.update(id, { status: 'sent' }))
+    const owner = requireCurrentOwner(ownerId)
+    await safeWrite(() => db.pendingMessages.filter(row => rowBelongsTo(row, owner) && row.id === id).modify({ status: 'sent' }))
   },
 
   /**
    * Remove a pending message after successful ACK.
    * @param {number} id
    */
-  async removePendingMessage(id) {
+  async removePendingMessage(id, ownerId = null) {
     const db = getCacheDatabase()
-    await safeWrite(() => db.pendingMessages.delete(id))
+    const owner = requireCurrentOwner(ownerId)
+    await safeWrite(() => db.pendingMessages.filter(row => rowBelongsTo(row, owner) && row.id === id).delete())
   },
 
   /**
    * Remove all sent pending messages.
    */
-  async clearSentPending() {
+  async clearSentPending(ownerId = null) {
     const db = getCacheDatabase()
-    await safeWrite(() => db.pendingMessages.where('status').equals('sent').delete())
+    const owner = requireCurrentOwner(ownerId)
+    await safeWrite(() => db.pendingMessages.filter(row => rowBelongsTo(row, owner) && row.status === 'sent').delete())
   },
 
   async applyRevisionPage(page) {
     const db = getCacheDatabase()
+    const owner = requireCurrentOwner()
     if (dbDisabled) throw new Error('Durable sync unavailable')
     // The cursor may only advance in the same transaction as the final page.
     await db.transaction('rw', db.messages, db.chats, db.contacts, db.pendingMessages, db.syncMeta, async () => {
       for (const id of page.removedChatIds) {
         await db.chats.delete(id)
         await db.messages.where('chatId').equals(id).delete()
-        await db.pendingMessages.where('chatId').equals(id).delete()
+        await db.pendingMessages.filter(row => rowBelongsTo(row, owner) && row.chatId === id).delete()
       }
       for (const id of page.removedContactIds) await db.contacts.delete(id)
       for (const message of page.messages) {
-        const existing = await db.messages.where('id').equals(message.id).first() ||
-          (message.clientMsgId ? await db.messages.where('clientMsgId').equals(message.clientMsgId).filter(m => String(m.senderId) === String(message.senderId)).first() : null)
-        if (existing) await db.messages.update(existing.localId, { ...message, failed: false, status: 'sent' })
-        else await db.messages.add(message)
-        if (message.isSelf && message.clientMsgId) await db.pendingMessages.filter(m => m.clientMsgId === message.clientMsgId).delete()
+        await upsertMessageRow(db, { ...message, failed: false, status: 'sent' })
+        if (message.isSelf && message.clientMsgId) {
+          const state = authorState(message)
+          const identity = state.kind === 'known' ? { ...message, author: state.author } : null
+          const rows = (await db.pendingMessages.toArray()).filter(row =>
+            identity && row.clientMsgId === message.clientMsgId && exactPendingIdentity(row, identity, owner))
+          for (const row of rows) await db.pendingMessages.delete(row.id)
+        }
       }
       if (page.chats.length) await db.chats.bulkPut(page.chats)
       if (page.contacts.length) await db.contacts.bulkPut(page.contacts)
@@ -318,15 +586,44 @@ const offlineStore = {
     })
   },
 
-  async updatePendingState(clientMsgId, status) {
+  async updatePendingState(identity, status) {
     const db = getCacheDatabase()
     if (!['pending', 'sending', 'failed'].includes(status)) throw new Error('Invalid outbox state')
-    await safeWrite(() => db.pendingMessages.filter(m => m.clientMsgId === clientMsgId).modify({ status }))
+    const owner = requireCurrentOwner(identity?.ownerId)
+    if (!messageAckKey(identity)) throw new Error('Pending message identity required')
+    return safeWrite(() => db.transaction('rw', db.pendingMessages, async () => {
+      requireCurrentOwner(owner)
+      const rows = (await db.pendingMessages.toArray()).filter(row => row.clientMsgId === identity.clientMsgId)
+      const matches = rows.filter(row => exactPendingIdentity(row, identity, owner))
+      for (const row of matches) await db.pendingMessages.update(row.id, { status })
+      return matches.length > 0
+    }))
   },
 
-  async acknowledgePending(clientMsgId) {
+  async acknowledgePending(identity, isCurrent = () => true) {
     const db = getCacheDatabase()
-    await safeWrite(() => db.pendingMessages.filter(m => m.clientMsgId === clientMsgId).delete())
+    const owner = requireCurrentOwner(identity?.ownerId)
+    if (!messageAckKey(identity)) return false
+    if (typeof isCurrent !== 'function') throw new TypeError('Pending ACK currentness callback required')
+    const assertCurrent = () => {
+      requireCurrentOwner(owner)
+      if (!isCurrent()) throw new Error('Pending ACK context changed')
+    }
+    return safeWrite(() => {
+      assertCurrent()
+      return db.transaction('rw', db.pendingMessages, async () => {
+        assertCurrent()
+        const rows = (await db.pendingMessages.toArray()).filter(row => row.clientMsgId === identity.clientMsgId)
+        assertCurrent()
+        const matches = rows.filter(row => exactPendingIdentity(row, identity, owner))
+        for (const row of matches) {
+          await db.pendingMessages.delete(row.id)
+          // Throw inside this original transaction so every staged delete rolls back.
+          assertCurrent()
+        }
+        return matches.length > 0
+      })
+    })
   },
 
   // ==================== Sync Metadata ====================

@@ -21,7 +21,16 @@ public enum AgentErrorCode {
     AGENT_TIMEOUT_50401(HttpStatus.GATEWAY_TIMEOUT, "Agent timeout"),
     AGENT_STREAM_40901(HttpStatus.CONFLICT, "Stream replay window expired"),
     AGENT_RATE_42901(HttpStatus.TOO_MANY_REQUESTS, "Rate limited"),
-    AGENT_SYS_50001(HttpStatus.INTERNAL_SERVER_ERROR, "System error");
+    AGENT_SYS_50001(HttpStatus.INTERNAL_SERVER_ERROR, "System error"),
+    AGENT_SCOPE_40902(HttpStatus.CONFLICT, "Scope binding or cursor conflict"),
+    AGENT_WORKBENCH_40003(HttpStatus.BAD_REQUEST, "Invalid workbench request"),
+    AGENT_WORKBENCH_40303(HttpStatus.FORBIDDEN, "Workbench authority denied"),
+    AGENT_WORKBENCH_40903(HttpStatus.CONFLICT, "Workbench evidence or lease conflict"),
+    AGENT_WORKBENCH_41001(HttpStatus.GONE, "Workbench source expired"),
+    AGENT_WORKBENCH_41307(HttpStatus.PAYLOAD_TOO_LARGE, "Workbench payload too large"),
+    AGENT_WORKBENCH_50306(HttpStatus.SERVICE_UNAVAILABLE, "Workbench authority unavailable"),
+    AGENT_ROLE_40905(HttpStatus.CONFLICT, "Role profile version conflict"),
+    AGENT_ROLE_40406(HttpStatus.NOT_FOUND, "Role profile not found");
 
     private final HttpStatus httpStatus;
     private final String defaultMessage;

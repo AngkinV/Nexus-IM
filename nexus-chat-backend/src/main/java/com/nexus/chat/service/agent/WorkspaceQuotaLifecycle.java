@@ -21,6 +21,7 @@ import java.util.function.Supplier;
  * recovery hold the same stable cross-process owner/session mutex. Journal
  * transactions commit before the repository transaction writes BLOBs/JSON. */
 @Service
+@org.springframework.context.annotation.DependsOn("sourceJournalSchemaInitializer")
 @RequiredArgsConstructor
 public class WorkspaceQuotaLifecycle {
     private final JdbcTemplate jdbc;

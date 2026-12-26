@@ -57,8 +57,7 @@ test('fused workbench preserves 4-HTML module order, 4 tabs, per-tab heatmap cap
   assert.match(sessionList, /class="wb-run-history-list"/)
   assert.match(sessionList, /class="wb-step-list"/)
 
-  // Read-only run history selection: strip comments and verify actual executable body
-  // never mutates sessionId, composer state, or triggers send/retry/resume/navigation.
+  // Read-only run history selection never mutates sessionId, composer state, or triggers send/retry/resume/navigation.
   const selectFnRaw = extractFunctionSource(sessionList, 'selectHistoryRun')
   const selectFnCode = stripJsComments(selectFnRaw)
   assert.doesNotMatch(selectFnCode, /\b(sessionId|send|sendMessage|retry|retryMessage|resume|resumeMessage|openMainTarget|agentStore)\b/)
@@ -78,21 +77,26 @@ test('fused workbench preserves 4-HTML module order, 4 tabs, per-tab heatmap cap
   assert.doesNotMatch(sessionList, /TTFT|缓存写入与状态同步|收藏与置顶/)
 })
 
-test('sessions view preserves Main AI 32px blob avatar, 28px single-line folder rows, 4px root-to-child gap, zero idle action width, and HTML search/tab tokens', () => {
+test('sessions view preserves Main real hierarchy contract (rootSessions/childrenOf/pendingFor/orphan/delete guards) layered with fused 32px blob, 28px folder rows, zero lines, and HTML search/tab tokens', () => {
   assert.match(sessionList, /id="nxSbActiveGrad"/)
   assert.match(sessionList, /#f472b6/)
   assert.match(sessionList, /#d946ef/)
   assert.match(sessionList, /#9333ea/)
   assert.match(sessionList, /class="wb-folder-icon"/)
-  assert.match(sessionList, /v-if="showRootRow"/)
-  assert.match(sessionList, /const listSessions = computed\(\(\) => \{\s*const activeId = agentStore\.activeSession \? agentStore\.sessionId : null\s*return activeId \? matchedSessions\.value\.filter\(s => s\.sessionId !== activeId\) : matchedSessions\.value/s)
-  assert.match(sessionList, /const effectiveTreeExpanded = computed\(\(\) => hasSearchQuery\.value \? true : treeExpanded\.value\)/)
-  assert.match(sessionList, /if \(hasSearchQuery\.value\) return matchedSessions\.value\.length === 0/)
+  assert.match(sessionList, /data-new-root/)
+  assert.match(sessionList, /data-creating-root/)
+  assert.match(sessionList, /data-creating-child/)
+  assert.match(sessionList, /:data-root-session-id="root\.sessionId"/)
+  assert.match(sessionList, /:data-child-session-id="s\.sessionId"/)
+  assert.match(sessionList, /:data-parent-session-id="s\.parentSessionId"/)
+  assert.match(sessionList, /:data-origin-run-id="s\.originRunId \|\| undefined"/)
+  assert.match(sessionList, /v-if="orphanSessions\.length"/)
+  assert.match(sessionList, /externalTerminal\.select\(null\)/)
 
   // Child rows stay single-line (28px) with accessible tooltip/sr-only preview & @click.stop actions.
   const childListTpl = sessionList.slice(
     sessionList.indexOf('class="wb-tree-children"'),
-    sessionList.indexOf('v-if="showSessionEmptyState"')
+    sessionList.indexOf('v-if="orphanSessions.length"')
   )
   assert.doesNotMatch(childListTpl, /wb-row-preview/)
   assert.match(childListTpl, /:title="childSessionTooltip\(s\)"/)
@@ -100,7 +104,6 @@ test('sessions view preserves Main AI 32px blob avatar, 28px single-line folder 
   assert.match(childListTpl, /@click\.stop="onRename\(s\)"/)
   assert.match(childListTpl, /@click\.stop="onDelete\(s\)"/)
 
-  // Search / kbd / 4-tab filter tokens match reference HTML (14/20, 12/16, 12/16, gap/padding 4px).
   const topBlock = workbenchCss.slice(
     workbenchCss.indexOf('/* ── D3–D5: Fused Secondary Workbench Panel'),
     workbenchCss.indexOf('/* Scrollable Fused Modules Container */')
@@ -114,7 +117,6 @@ test('sessions view preserves Main AI 32px blob avatar, 28px single-line folder 
     workbenchCss.indexOf('/* MODULE 2: Strict Agent Session Tree'),
     workbenchCss.indexOf('/* MODULE 3: Workspace & External Terminals')
   )
-  // Root->first child total spacing = 0 (outer gap) + 4px (pt-1) = 4px; inner child gap = 4px.
   assert.match(treeBlock, /\.wb-agent-tree\s*\{[^}]*gap:\s*0;[^}]*border:\s*0;[^}]*box-shadow:\s*none;/s)
   assert.match(treeBlock, /\.wb-blob-avatar\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px;/s)
   assert.match(treeBlock, /\.wb-tree-root\s*\{[^}]*position:\s*relative;[^}]*border-radius:\s*12px;/s)
@@ -123,13 +125,12 @@ test('sessions view preserves Main AI 32px blob avatar, 28px single-line folder 
   assert.match(treeBlock, /\.wb-tree-children\s*\{[^}]*margin:\s*0 0 0 16px;[^}]*padding:\s*4px 0 0 12px;[^}]*border:\s*0;[^}]*gap:\s*4px;/s)
   assert.match(treeBlock, /\.wb-session-select\s*\{[^}]*padding:\s*4px 0;/s)
   assert.match(treeBlock, /\.wb-tree-children \.wb-session-title strong\s*\{[^}]*font-size:\s*14px;[^}]*line-height:\s*20px;[^}]*font-weight:\s*400;/s)
-  // Hidden actions occupy 0px width via absolute positioning and remain keyboard-accessible on :focus-within.
   assert.match(treeBlock, /\.wb-session-row-actions\s*\{[^}]*position:\s*absolute;[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s)
   assert.match(treeBlock, /\.wb-tree-children li:focus-within \.wb-session-row-actions\s*\{[^}]*opacity:\s*1;[^}]*pointer-events:\s*auto;/s)
   assert.doesNotMatch(treeBlock, /border-left\s*:\s*1px|::before|::after|\.wb-row-preview/)
 })
 
-test('workspace view uses real task progress, single truthful workspaceExpanded state (collapsible in splice tab), and per-selected-target terminal guide without cross-target pollution', () => {
+test('workspace view uses real task progress, single truthful workspaceExpanded state, and per-selected-target terminal guide without cross-target pollution', () => {
   assert.match(sessionList, /const taskProgressPct = computed\(\(\) => loadedTasks\.value\.length > 0 \? Math\.round\(\(completedTasks\.value \/ loadedTasks\.value\.length\) \* 100\) : 0\)/)
   assert.match(sessionList, /data-terminal-group="local"/)
   assert.match(sessionList, /data-terminal-group="remote"/)
@@ -138,7 +139,6 @@ test('workspace view uses real task progress, single truthful workspaceExpanded 
   assert.match(sessionList, /data-workspace-context/)
   assert.match(sessionList, /processSamples:\s*null/)
 
-  // Entering splice tab defaults workspaceExpanded=true via watch, while switch/ARIA/panel all bind strictly to workspaceExpanded.
   const spliceBlockTpl = sessionList.slice(
     sessionList.indexOf('<!-- Block 1: 会话工作区'),
     sessionList.indexOf('<!-- Block 2: 本机外部终端')
@@ -149,7 +149,6 @@ test('workspace view uses real task progress, single truthful workspaceExpanded 
   assert.doesNotMatch(spliceBlockTpl, /workspaceExpanded \|\| sectionView === 'splice'/)
   assert.match(sessionList, /watch\(sectionView,\s*next => \{\s*if \(next === 'splice'\)/s)
 
-  // Mixed localTargets [unsupported Claude, ready Codex]: guide text follows selected target strictly.
   const guideFnSource = extractFunctionSource(sessionList, 'resolveTargetGuide')
   const resolveTargetGuide = new Function(`${guideFnSource}; return resolveTargetGuide;`)()
   const labels = { disabled: 'DISABLED', unauthorized: 'UNAUTH', unsupported: 'UNSUPPORTED', ready: 'READY', empty: 'EMPTY' }
@@ -168,6 +167,82 @@ test('workspace view uses real task progress, single truthful workspaceExpanded 
   assert.doesNotMatch(telemetrySource, /messagesBySessionId/)
 })
 
+test('local and remote terminal section switches fold the shared region without changing all or workspace tabs or running business actions', () => {
+  const localToggle = extractFunctionSource(sessionList, 'toggleLocalTerminalSection')
+  const remoteToggle = extractFunctionSource(sessionList, 'toggleRemoteTerminalSection')
+  assert.doesNotMatch(`${localToggle}\n${remoteToggle}`, /sectionView|activeTab|terminalGuide|openTerminalGroup|openLocalSession|selectTarget|openMainTarget|refresh|revoke|authorize|launch|emit/)
+  assert.doesNotMatch(sessionList, /openTerminalGroup|chooseLocalSession|chooseTerminalTarget/)
+  assert.equal((sessionList.match(/localTerminalExpanded\s*=\s*ref\(/g) || []).length, 1)
+  assert.equal((sessionList.match(/remoteTerminalExpanded\s*=\s*ref\(/g) || []).length, 1)
+  assert.match(sessionList, /v-show="sectionView === 'all' \|\| sectionView === 'splice'"[^>]*data-module="splice"/)
+  for (const kind of ['Local', 'Remote']) {
+    const state = `${kind.toLowerCase()}TerminalExpanded`
+    assert.match(sessionList, new RegExp(`:aria-checked="String\\(${state}\\)"`))
+    assert.match(sessionList, new RegExp(`<template v-if="${state}">`))
+    assert.equal((sessionList.match(new RegExp(`@click="toggle${kind}TerminalSection"`, 'g')) || []).length, 1)
+    const group = kind.toLowerCase()
+    const start = sessionList.indexOf(`data-terminal-group="${group}"`)
+    const block = sessionList.slice(start, sessionList.indexOf('</article>', start))
+    const details = block.indexOf(`<template v-if="${state}">`)
+    assert.match(block.slice(0, details), /class="wb-splice-foot"/)
+    assert.doesNotMatch(block.slice(details), /class="wb-splice-foot"/)
+    const summary = block.indexOf(group === 'local' ? '{{ localTerminalStatusText }}' : '{{ remoteStatusText }}')
+    assert.ok(summary >= 0 && summary < details)
+    assert.match(block, new RegExp(`:aria-label="t\\('toggle${kind}Terminals'\\)"`))
+    assert.match(block, new RegExp(`:title="t\\('toggle${kind}Terminals'\\)"`))
+  }
+  assert.doesNotMatch(sessionList, /enableLocalObserve|enableRemoteTerminal/)
+  assert.equal((sessionList.match(/toggleLocalTerminals:/g) || []).length, 2)
+  assert.equal((sessionList.match(/toggleRemoteTerminals:/g) || []).length, 2)
+  const createToggles = new Function('localTerminalExpanded', 'remoteTerminalExpanded', 'sectionView',
+    `${localToggle}\n${remoteToggle}\nreturn [toggleLocalTerminalSection, toggleRemoteTerminalSection]`)
+  for (const tab of ['all', 'splice']) {
+    const local = { value: false }, remote = { value: false }, sectionView = { value: tab }
+    const [toggleLocal, toggleRemote] = createToggles(local, remote, sectionView)
+    toggleLocal(); assert.equal(local.value, true); assert.equal(remote.value, false); assert.equal(sectionView.value, tab)
+    toggleLocal(); assert.equal(local.value, false); assert.equal(sectionView.value, tab)
+    toggleRemote(); assert.equal(remote.value, true); assert.equal(local.value, false); assert.equal(sectionView.value, tab)
+    toggleRemote(); assert.equal(remote.value, false); assert.equal(sectionView.value, tab)
+    toggleLocal(); toggleRemote()
+    sectionView.value = tab === 'all' ? 'splice' : 'all'
+    assert.equal(local.value, true); assert.equal(remote.value, true)
+    toggleLocal(); toggleRemote()
+    assert.equal(local.value, false); assert.equal(remote.value, false)
+    assert.equal(sectionView.value, tab === 'all' ? 'splice' : 'all')
+  }
+  assert.match(sessionList, /@click="openLocalSession\(session\)"/)
+  assert.match(sessionList, /@click="onSelectTerminalTarget\(target, 'local'\)"/)
+  assert.match(sessionList, /@click="onSelectTerminalTarget\(target, 'remote'\)"/)
+  const workspaceToggle = extractFunctionSource(sessionList, 'toggleWorkspaceSection')
+  assert.match(workspaceToggle, /workspaceExpanded\.value = !workspaceExpanded\.value/)
+  assert.match(workspaceToggle, /if \(workspaceExpanded\.value\) ensureWorkspaceLoaded\(\)/)
+})
+
+test('explicit monitor and terminal dock entries expand the intended details without overriding off state on ordinary tab changes', async () => {
+  const monitor = 'async ' + extractFunctionSource(sessionList, 'onCheckMonitor')
+  const dock = 'async ' + extractFunctionSource(sessionList, 'onOpenTerminalDock')
+  const createEntries = new Function('localTerminalExpanded', 'remoteTerminalExpanded', 'sectionView', 'terminalGuide', 'terminalStore',
+    `${monitor}\n${dock}\nreturn [onCheckMonitor, onOpenTerminalDock]`)
+  for (const tab of ['all', 'splice']) {
+    const local = { value: false }, remote = { value: false }, sectionView = { value: tab }, guide = { value: '' }
+    let refreshes = 0
+    const store = { localTargets: [], remoteTargets: [], refresh: async () => { refreshes++ } }
+    const [checkMonitor, openDock] = createEntries(local, remote, sectionView, guide, store)
+    await checkMonitor()
+    assert.equal(local.value, true); assert.equal(remote.value, false); assert.equal(sectionView.value, tab)
+    local.value = false; sectionView.value = tab; store.remoteTargets = [{ targetId: 'remote-target' }]
+    await openDock()
+    assert.equal(remote.value, true); assert.equal(local.value, false); assert.equal(guide.value, 'remote'); assert.equal(sectionView.value, 'splice')
+    remote.value = false; store.localTargets = [{ targetId: 'local-target' }]
+    await openDock()
+    assert.equal(local.value, true); assert.equal(remote.value, false); assert.equal(guide.value, 'local')
+    assert.equal(refreshes, 3)
+  }
+  assert.match(sessionList, /selectedLocalProduct = group\.kind; localTerminalExpanded = true/)
+  const tabWatch = sessionList.slice(sessionList.indexOf('watch(sectionView'), sessionList.indexOf('function toggleWorkspaceSection'))
+  assert.doesNotMatch(tabWatch, /localTerminalExpanded|remoteTerminalExpanded/)
+})
+
 test('shell geometry matches 48/176/320 for AI workbench while protecting 44/180/256 and wb-brand-divider for other 4 pages and applying Main light/dark canvas tokens', () => {
   assert.match(workbenchCss, /--wb-canvas:\s*#ffffff;/)
   assert.match(workbenchCss, /--wb-rail:\s*#f6f6f8;/)
@@ -179,7 +254,6 @@ test('shell geometry matches 48/176/320 for AI workbench while protecting 44/180
   assert.match(workbenchCss, /--wb-surface:\s*#262629;/)
   assert.doesNotMatch(workbenchCss, /#faf8ff|#0d0d11/)
 
-  // Other 4 pages (.module-shell) stay on 44/180/256 and keep their wb-brand-divider; AI workbench hides it.
   assert.match(workbenchCss, /--wb-app-height:\s*44px;/)
   assert.match(workbenchCss, /--wb-fused-app-height:\s*48px;/)
   assert.match(workbenchCss, /--wb-nav-width:\s*180px;/)
@@ -192,21 +266,22 @@ test('shell geometry matches 48/176/320 for AI workbench while protecting 44/180
   assert.match(workbenchCss, /\.workbench-layout:not\(\.module-shell\) \.workbench-app-bar \.wb-brand-divider\s*\{\s*display:\s*none;\s*\}/s)
 })
 
-test('workbench chrome uses neutral tonal separation without borders/shadows, preserves real dark starlight without dead horizon-glow-arc claims, and keeps local JPEG bytes', () => {
+test('workbench chrome uses neutral tonal separation without borders/shadows, keeps 44px touch accessibility and zero-line scope overlays, preserves real dark starlight without dead horizon-glow-arc claims, and keeps local JPEG bytes', () => {
   assert.doesNotMatch(topBar, /border-b border-outline-variant/)
   assert.doesNotMatch(navRail, /border-r border-outline-variant/)
   assert.match(leftPanel, /\.blade-shell\.wb-blade\s*\{\s*border-right:\s*0;\s*box-shadow:\s*none;\s*\}/s)
 
-  // Light-mode surfaces (composer card, overlays, HomeWelcome) separate from white canvas via neutral raised/inset fills (zero border/shadow).
   assert.match(workbenchCss, /\[data-theme="light"\] \.agent-chat-view\.workbench-theme \.wb-composer \.prompt-box\.wb-prompt-card\s*\{[^}]*border:\s*0;[^}]*background:\s*var\(--wb-surface-raised\);[^}]*box-shadow:\s*none;/s)
   assert.match(workbenchCss, /\[data-theme="light"\] \.agent-chat-view\.workbench-theme \.wb-composer \.prompt-box\.wb-prompt-card:focus-within\s*\{[^}]*background:\s*#e7e7ec;[^}]*box-shadow:\s*none;/s)
   assert.match(workbenchCss, /\.el-dialog\.wb-overlay,[\s\S]*?\.scope-panel\.wb-overlay\s*\{[^}]*background:\s*var\(--wb-surface-raised\);[^}]*border:\s*0;[^}]*box-shadow:\s*none;/s)
+  assert.match(workbenchCss, /\.scope-panel\.wb-overlay \.scope-part \+ \.scope-part/)
+  assert.match(workbenchCss, /\.scope-panel\.wb-overlay \.scope-chip\.on\s*\{[^}]*box-shadow:\s*none;/s)
+  assert.match(workbenchCss, /\(any-pointer:\s*coarse\)/)
   assert.match(homeWelcome, /:global\(\[data-theme="light"\]\) \.home-welcome\s*\{[^}]*--home-surface:\s*var\(--nx-surface-deep,\s*#f4f4f6\);[^}]*--home-surface-focus:\s*var\(--nx-surface-hover,\s*#eceef2\);/s)
   assert.match(homeWelcome, /\.welcome-composer\s*\{[^}]*border:\s*0;[^}]*background:\s*var\(--home-surface\);[^}]*box-shadow:\s*none;/s)
   assert.match(homeWelcome, /\.welcome-composer:hover,\s*\.welcome-composer:focus-within\s*\{\s*background:\s*var\(--home-surface-focus\);/s)
   assert.match(homeWelcome, /\.suggestion-pill\.el-button\s*\{[^}]*border:\s*0;[^}]*box-shadow:\s*none;/s)
 
-  // Real dark-mode purple starlight (.wb-dock-stars + .wb-stars-toggle) is preserved; no false horizon-glow-arc DOM or dead CSS.
   assert.match(composer, /v-if="starsVisible" class="wb-dock-stars"/)
   assert.match(composer, /class="wb-stars-toggle"/)
   assert.doesNotMatch(composer, /class="horizon-glow-arc"/)
@@ -220,4 +295,67 @@ test('workbench chrome uses neutral tonal separation without borders/shadows, pr
   }
   const jpg = readFileSync(new URL('../../assets/home-welcome-avatar.jpg', import.meta.url))
   assert.equal(createHash('sha256').update(jpg).digest('hex'), 'c008bdcfc0311a57a3cddad18d4070b8d4252588c263e329a2db1f48210a5a04')
+})
+
+// Regression source only: evaluate the actual display expressions and visible slot binding.
+// This does not replace sessionNavigation's full-DOM assertion or claim a render/CPU PASS.
+test('current knowledge selection is explicit in the always-visible workspace summary, with or without a session or expanded details', () => {
+  const start = sessionList.indexOf('<!-- Block 1: 会话工作区 -->')
+  const end = sessionList.indexOf('<!-- Block 2: 本机外部终端')
+  assert.ok(start >= 0 && end > start)
+  const workspaceBlock = sessionList.slice(start, end)
+  const summary = workspaceBlock.match(/<span class="wb-splice-stat"[^>]*>([\s\S]*?)<\/span>/)
+  assert.ok(summary, 'the existing workspace summary text slot is retained')
+  assert.match(summary[1], /t\('workspaceSummary'/)
+  assert.match(summary[1], /workspaceKbSelectionText/)
+  assert.match(summary[0], /:title="workspaceKbSelectionText \|\| undefined"/)
+  assert.doesNotMatch(summary[0], /selectedRun|activeMessage|fallbackRunView|telemetrySub/)
+  assert.ok(workspaceBlock.indexOf(summary[0]) < workspaceBlock.indexOf('v-if="workspaceExpanded"'), 'selection is outside hidden details')
+  assert.match(sessionList.slice(sessionList.indexOf('data-module="splice"') - 120, start), /sectionView === 'all' \|\| sectionView === 'splice'/)
+
+  const computedExpression = name => {
+    const prefix = `const ${name} = computed(() => `
+    const line = sessionList.split('\n').find(item => item.startsWith(prefix))
+    assert.ok(line?.endsWith(')'), `${name} has a pure display expression`)
+    return line.slice(prefix.length, -1)
+  }
+  const labelExpression = computedExpression('workspaceKbLabel')
+  const textExpression = computedExpression('workspaceKbSelectionText')
+  assert.doesNotMatch(`${labelExpression}\n${textExpression}`, /agentStore|sessionId|workspaceExpanded|selectedRun|send|retry|resume/)
+  const labelFor = new Function('knowledgeStore', 'agentStore', 'workspaceExpanded', `return (${labelExpression})`)
+  const textFor = new Function('workspaceKbLabel', 't', 'agentStore', 'workspaceExpanded', `return (${textExpression})`)
+  const formats = [...sessionList.matchAll(/currentKnowledgeSelection: '([^']+)'/g)].map(match => match[1])
+  assert.deepEqual(formats, ['Current knowledge base selection: {name}', '当前知识库选择：{name}'])
+  for (const sessionId of [null, 'session_with_context']) for (const expanded of [false, true]) {
+    const agent = { sessionId }, details = { value: expanded }
+    const knowledge = { activeKb: { kbId: 'kb1', name: 'Support docs' }, activeKbId: 'kb1' }
+    const label = labelFor(knowledge, agent, details)
+    assert.equal(label, 'Support docs')
+    for (const format of formats) {
+      const translate = (key, values) => { assert.equal(key, 'currentKnowledgeSelection'); return format.replace('{name}', values.name) }
+      assert.equal(textFor({ value: label }, translate, agent, details), format.replace('{name}', 'Support docs'))
+      const empty = labelFor({ activeKb: null, activeKbId: null }, agent, details)
+      assert.equal(textFor({ value: empty }, translate, agent, details), '')
+    }
+  }
+})
+
+test('changing current knowledge selection never supplies a missing historical run KB or changes its recorded KB label', () => {
+  const kbBlock = sessionList.slice(sessionList.indexOf('const selectedRunKbLabel = computed'), sessionList.indexOf('const workspaceKbLabel = computed'))
+  assert.doesNotMatch(stripJsComments(kbBlock), /knowledgeStore\.activeKb/)
+  const body = kbBlock.match(/computed\(\(\) => \{([\s\S]*)\}\)/)?.[1]
+  assert.ok(body, 'the original run-only label resolver remains available')
+  const readRunLabel = new Function('selectedRun', 'fallbackRunView', 'activeMessage', 'knowledgeStore', 'kbSources', `return (() => {${body}})()`)
+  const knowledge = { kbs: [{ kbId: 'used-kb', name: 'Recorded handbook' }, { kbId: 'kb1', name: 'Support docs' }],
+    activeKb: { kbId: 'kb1', name: 'Support docs' }, activeKbId: 'kb1' }
+  const currentMessage = { value: {} }, noFallback = { value: null }
+  const unknownSources = { value: [{ id: 'K1', kind: 'knowledge', title: 'Release notes' }] }
+  const recorded = { value: { linkedKbId: 'used-kb' } }, unknown = { value: { linkedKbId: null } }
+  for (const selected of [{ kbId: 'kb1', name: 'Support docs' }, { kbId: 'next-kb', name: 'Different current choice' }]) {
+    knowledge.activeKb = selected; knowledge.activeKbId = selected.kbId
+    assert.equal(readRunLabel(recorded, noFallback, currentMessage, knowledge, { value: [] }), 'Recorded handbook')
+    assert.equal(readRunLabel(unknown, noFallback, currentMessage, knowledge, unknownSources), '', 'no run/KB identity means no invented historical label')
+    assert.equal(readRunLabel(unknown, noFallback, currentMessage, knowledge, { value: [{ id: 'K2', kind: 'knowledge', kbId: 'used-kb' }] }), 'Recorded handbook')
+    assert.equal(readRunLabel({ value: null }, { value: {} }, { value: { linkedKbId: 'used-kb' } }, knowledge, { value: [] }), 'Recorded handbook')
+  }
 })

@@ -1,7 +1,7 @@
 <template>
   <!-- Shared window chrome; module actions stay separate from AI session actions. -->
   <header
-    class="top-bar workbench-app-bar drag-region shrink-0 h-14 bg-surface/90 backdrop-blur-md flex items-center justify-between px-space-lg select-none"
+    class="top-bar workbench-app-bar drag-region shrink-0 bg-surface/90 backdrop-blur-md flex items-center justify-between px-space-lg select-none"
     :class="{ 'module-bar': activeView !== 'ai', 'wb-mac': isElectron && isMac }"
   >
     <div class="wb-titlebar-left flex items-center gap-space-sm font-label-md text-label-md text-on-surface-variant min-w-0">
@@ -73,7 +73,7 @@
     <div class="top-actions flex items-center gap-space-sm no-drag shrink-0">
       <!-- No health contract exists here: the workbench reports unknown, without an online light. -->
       <div
-        class="workspace-status flex items-center gap-space-xs px-2 py-1 rounded bg-surface-container-low text-on-surface-variant font-code text-code"
+        class="workspace-status flex items-center gap-space-xs px-2.5 py-1 rounded-lg bg-surface-container-low text-on-surface-variant text-label-sm"
         :role="activeView === 'ai' ? 'status' : undefined"
         :title="activeView === 'ai' ? wb('healthUnknownHint') : undefined"
       >
@@ -375,12 +375,12 @@ const status = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--nx-border-subtle);
-  border-radius: 4px;
+  border: 0;
+  border-radius: 8px;
   background: var(--nx-surface);
   color: var(--nx-text-secondary);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .quick-expand-btn:hover {
@@ -396,12 +396,12 @@ const status = computed(() => {
   padding: 2px 8px;
   border-radius: 9999px;
   background: var(--nx-tint-2);
-  border: 1px solid var(--nx-outline-soft);
+  border: 0;
   color: var(--nx-text-secondary);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: inherit;
   font-size: 11px;
   line-height: 16px;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -412,15 +412,15 @@ const status = computed(() => {
   gap: 4px;
   padding: 4px 10px;
   margin-right: 6px;
-  border-radius: 4px;
-  border: 1px solid var(--nx-outline-soft);
+  border-radius: 8px;
+  border: 0;
   background: var(--nx-surface);
   color: var(--nx-text-secondary);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: inherit;
   font-size: 12px;
   line-height: 16px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   flex-shrink: 0;
 }
 
@@ -448,7 +448,7 @@ const status = computed(() => {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: var(--nx-text-muted);
   cursor: pointer;

@@ -39,6 +39,10 @@ public class AgentToolRegistry {
     public static final String CTX_ACTOR = "actorUserId";
     public static final String CTX_TRACE_ID = "traceId";
     public static final String CTX_TRACEPARENT = "traceparent";
+    public static final String CTX_WB_CALLER = "workbenchActualCaller";
+    public static final String CTX_WB_REJECTION = "workbenchRejection";
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.workbench.WorkbenchResourceGuard workbenchGuard;
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final JsonSchemaValidator VALIDATOR = McpJsonDefaults.getSchemaValidator();
@@ -147,7 +151,30 @@ public class AgentToolRegistry {
                     ? Long.valueOf(header)
                     : null;
             Outcome outcome;
-            if (actor == null) {
+            if (context.get(CTX_WB_REJECTION) instanceof com.nexus.chat.service.agent.workbench.WorkbenchException rejected) {
+                outcome = workbenchFailure(rejected);
+            } else if (context.get(CTX_WB_CALLER) instanceof com.fasterxml.jackson.databind.node.ObjectNode capsule) {
+                try {
+                    if (workbenchGuard == null) {
+                        throw com.nexus.chat.service.agent.workbench.WorkbenchException.unavailable("caller_not_ready");
+                    }
+                    var actual = com.nexus.chat.service.agent.workbench.WorkbenchCallerService.caller(capsule, JSON);
+                    actor = actual.actorUserId();
+                    var wb = workbenchGuard.validateCurrent(actual, "mcp:" + annotation.name(),
+                            capsule.path("manifestId").asText(), capsule.path("projectionId").asText(), "node");
+                    if (!capsule.path("corpusViewId").equals(wb.projection().get("corpusViewId"))) {
+                        throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("caller_identity_mismatch");
+                    }
+                    try (var invocation = com.nexus.chat.service.agent.workbench.WorkbenchMcpInvocation.install(wb);
+                         var scope = com.nexus.chat.service.agent.scope.AgentScopeService.runtime((String) context.get(CTX_SCOPE))) {
+                        outcome = invoke(provider, method, schema, resolvers, actor, request.arguments() == null ? Map.of() : request.arguments());
+                    }
+                } catch (com.nexus.chat.service.agent.workbench.WorkbenchException rejected) {
+                    outcome = workbenchFailure(rejected);
+                } catch (Exception rejected) {
+                    outcome = workbenchFailure(com.nexus.chat.service.agent.workbench.WorkbenchException.denied("caller_context_invalid"));
+                }
+            } else if (actor == null) {
                 outcome = failure(AgentToolException.Code.NO_ACTOR, "Missing actor");
             } else {
                 boolean discovery = Set.of("list_my_chats", "find_user_by_username", "find_direct_chat_with_user").contains(annotation.name());
@@ -185,6 +212,14 @@ public class AgentToolRegistry {
             if (!validation.valid()) {
                 return failure(AgentToolException.Code.BAD_ARG, "Invalid arguments: " + validation.errorMessage());
             }
+            if (Set.of("get_chat_history_page", "get_chat_message_part", "get_chat_coverage").contains(method.getAnnotation(AgentTool.class).name())) {
+                for (Parameter parameter : method.getParameters()) {
+                    ToolParam input = parameter.getAnnotation(ToolParam.class);
+                    if (input == null || !INTEGER_TYPES.contains(parameter.getType()) || arguments.get(input.name()) == null) continue;
+                    long maximum = parameter.getType() == Integer.class || parameter.getType() == int.class ? Integer.MAX_VALUE : Long.MAX_VALUE;
+                    com.nexus.chat.service.agent.workbench.WorkbenchJson.integer(JSON.valueToTree(arguments.get(input.name())), 1, maximum, "bad_plan_node");
+                }
+            }
             Object payload = method.invoke(provider, resolvers.stream().map(r -> r.apply(actor, arguments)).toArray());
             return new Outcome("OK", McpSchema.CallToolResult.builder()
                     .structuredContent(payload)
@@ -197,7 +232,21 @@ public class AgentToolRegistry {
         }
     }
 
+    private static Outcome workbenchFailure(com.nexus.chat.service.agent.workbench.WorkbenchException error) {
+        Map<String, Object> value = new LinkedHashMap<>(error.body());
+        value.put("toolError", error.getCode().name());
+        return new Outcome(error.getCode().name(), McpSchema.CallToolResult.builder().isError(true)
+                .structuredContent(value).addTextContent(JSON.valueToTree(value).toString()).build());
+    }
+
     private static Outcome failure(Method method, Throwable cause) {
+        if (cause instanceof com.nexus.chat.service.agent.workbench.WorkbenchException wb) {
+            return workbenchFailure(wb);
+        }
+        if (cause instanceof org.springframework.dao.DataAccessException
+                && Set.of("get_chat_history_page", "get_chat_message_part", "get_chat_coverage").contains(method.getAnnotation(AgentTool.class).name())) {
+            return workbenchFailure(com.nexus.chat.service.agent.workbench.WorkbenchException.fail("reader_config_invalid"));
+        }
         if (cause instanceof org.springframework.web.server.ResponseStatusException e && e.getStatusCode().value() == 403) {
             return failure(AgentToolException.Code.FORBIDDEN, "Scope denied");
         }

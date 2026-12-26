@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createPinia, setActivePinia } from 'pinia'
 
-let server, useAgentStore, api, store, requests, useAgentWorkspaceStore, messageBox, originalConfirm, confirmations
+let server, useAgentStore, useUserStore, api, store, requests, useAgentWorkspaceStore, messageBox, originalConfirm, confirmations
 const storage = new Map()
 const originalStorage = globalThis.localStorage
 const originalFetch = globalThis.fetch
@@ -26,6 +26,7 @@ before(async () => {
     logLevel: 'error'
   })
   ;({ useAgentStore } = await server.ssrLoadModule('/src/stores/agent.js'))
+  ;({ useUserStore } = await server.ssrLoadModule('/src/stores/user.js'))
   ;({ agentAPI: api } = await server.ssrLoadModule('/src/services/agentApi.js'))
   ;({ useAgentWorkspaceStore } = await server.ssrLoadModule('/src/stores/agentWorkspace.js'))
   // agent.js resolves element-plus through Node's own module registry, which is a
@@ -219,6 +220,26 @@ test('invalid options and a failed session create do not send the draft or appen
   await assert.rejects(store.sendMessage('draft'), /session unavailable/)
   assert.deepEqual(store.messages, []); assert.equal(store.streaming, false)
   assert.equal(store.lastError.code, 'SESSION'); assert.deepEqual(requests, [])
+})
+
+test('creation flight retry reuses one request id after an unknown response', async () => {
+  store.sessionId = null
+  const payloads = []
+  let attempts = 0
+  api.createSession = async payload => {
+    payloads.push(payload)
+    attempts++
+    if (attempts === 1) throw Object.assign(new Error('response status unknown'), { code: 'UNKNOWN_RESPONSE' })
+    return ok({ sessionId: 'child_001', parentSessionId: 'parent_001', originRunId: null,
+      creationRequestId: payload.creationRequestId, title: 'child' })
+  }
+  const hierarchy = { parentSessionId: 'parent_001', originRunId: null, creationRequestId: 'cr_flight_001' }
+  await assert.rejects(store.newSession('child', () => true, hierarchy), /unknown/)
+  await store.newSession('child', () => true, hierarchy)
+  assert.equal(payloads.length, 2)
+  assert.equal(payloads[0].creationRequestId, 'cr_flight_001')
+  assert.equal(payloads[1].creationRequestId, 'cr_flight_001')
+  assert.equal(store.sessionId, 'child_001')
 })
 
 for (const [reason, status] of [['length', 'truncated'], ['max_iterations', 'truncated'], ['cancelled', 'cancelled'], ['timeout', 'interrupted'], ['content_filter', 'truncated']]) {
@@ -1053,4 +1074,69 @@ test('transport error projects diagnostic onto assistant message without masquer
   assert.equal(failed.status, 'done')
   assert.equal(failed.transportError, null)
   assert.equal(failed.content, 'recovered')
+})
+
+test('newSession uses the authoritative create response for immediate root and child selection', async () => {
+  const auth = useUserStore()
+  auth.currentUser = { id: 7, username: 'alice' }; auth.token = 'test-token'
+  const payloads = []; let listCalls = 0
+  api.createSession = async payload => {
+    payloads.push(payload)
+    const child = payload.parentSessionId != null
+    return ok({ sessionId: child ? 'as_child001' : 'as_root001', title: payload.title,
+      parentSessionId: payload.parentSessionId ?? null, originRunId: payload.originRunId ?? null })
+  }
+  api.listSessions = async () => { listCalls++; return ok([]) }
+  store.sessions = []
+  const rootId = await store.newSession('Root')
+  assert.equal(rootId, 'as_root001')
+  assert.equal(store.sessionId, rootId)
+  assert.equal(store.sessions[0].parentSessionId, null)
+  const childId = await store.newSession('Child', () => true, { parentSessionId: rootId })
+  assert.equal(childId, 'as_child001')
+  assert.equal(store.sessionId, childId)
+  assert.equal(store.sessions.find(row => row.sessionId === childId).parentSessionId, rootId)
+  assert.deepEqual(payloads.map(payload => [payload.parentSessionId, payload.originRunId]), [[null, null], [rootId, null]])
+  assert.equal(listCalls, 0, 'a stale index refresh cannot remove either just-created row')
+})
+
+test('deletion is singleflight and an A to B to A late success cannot remove the current row or cache', async () => {
+  const auth = useUserStore()
+  const login = (id, token) => {
+    storage.set('user', JSON.stringify({ id, username: `user-${id}` }))
+    storage.set('token', token)
+    auth.currentUser = { id, username: `user-${id}` }
+    auth.token = token
+  }
+  login(7, 'token-a1')
+  const cached = [{ role: 'assistant', content: 'same account A cache' }]
+  storage.set('agent.sessionMessages:7', JSON.stringify({ victim: cached, sibling: [{ role: 'assistant', content: 'sibling' }] }))
+  store.messagesBySessionId = { victim: cached, sibling: [{ role: 'assistant', content: 'sibling' }] }
+  store.sessions = [{ sessionId: 'victim', title: 'A session' }, { sessionId: 'sibling', title: 'Sibling' }]
+  const gate = Promise.withResolvers(); let calls = 0
+  api.deleteSession = () => { calls++; return gate.promise }
+  const first = store.deleteSession('victim')
+  const duplicate = store.deleteSession('victim')
+  assert.equal(calls, 1)
+  assert.equal(store.isDeletingSession('victim'), true)
+  login(8, 'token-b')
+  login(7, 'token-a2')
+  store.sessions = [{ sessionId: 'victim', title: 'A session loaded after relogin' }]
+  gate.resolve(ok({ deleted: true }))
+  assert.deepEqual(await Promise.all([first, duplicate]), [false, false])
+  assert.deepEqual(store.sessions, [{ sessionId: 'victim', title: 'A session loaded after relogin' }])
+  assert.deepEqual(store.messagesBySessionId.victim, cached)
+  assert.ok(storage.get('agent.sessionMessages:7').includes('same account A cache'))
+  assert.equal(store.isDeletingSession('victim'), false)
+})
+
+test('a deletion response must contain literal deleted=true before local data is forgotten', async () => {
+  const cache = [{ role: 'assistant', content: 'keep until confirmed' }]
+  store.sessions = [{ sessionId: 'leaf', title: 'Leaf' }]
+  store.messagesBySessionId = { leaf: cache, other: [{ role: 'assistant', content: 'other' }] }
+  api.deleteSession = async () => ok({ deleted: 1 })
+  await assert.rejects(store.deleteSession('leaf'))
+  assert.equal(store.sessions.some(row => row.sessionId === 'leaf'), true)
+  assert.deepEqual(store.messagesBySessionId.leaf, cache)
+  assert.equal(store.isDeletingSession('leaf'), false)
 })

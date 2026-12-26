@@ -20,7 +20,7 @@
       </div>
 
       <!-- Available Contacts -->
-      <div class="contacts-list" v-loading="loading">
+      <div class="contacts-list" :class="{ 'is-loading': loading }">
         <template v-if="availableContacts.length > 0">
           <div
             v-for="contact in filteredContacts"
@@ -46,6 +46,13 @@
         <div v-else class="empty-state">
           <span class="material-symbols-outlined">group_off</span>
           <p>{{ $t('group.noMoreContacts') }}</p>
+        </div>
+        <div v-if="loading" class="contacts-loading-overlay">
+          <ParticleSphereLoader
+            size="md"
+            :visible="Boolean(loading)"
+            :active="Boolean(loading)"
+          />
         </div>
       </div>
 
@@ -74,6 +81,7 @@
 <script setup>
 import PresenceDot from '@/components/identity/PresenceDot.vue'
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -215,10 +223,27 @@ const handleClose = () => {
 }
 
 .contacts-list {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   min-height: 200px;
   max-height: 300px;
+}
+
+.contacts-list.is-loading {
+  overflow-y: hidden;
+}
+
+.contacts-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--nx-text-strong, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .contact-item {

@@ -35,6 +35,8 @@ public class AgentMessageReader {
     private final ObjectMapper compactMapper;
     private final ZoneId storageZone;
     private final int serverResultBytes;
+    private final com.nexus.chat.service.agent.workbench.WorkbenchReaderAvailability availability;
+    public com.nexus.chat.service.agent.workbench.WorkbenchReaderAvailability availability() { return availability; }
 
     public AgentMessageReader(AgentMessageQueryRepository repository, ObjectMapper mapper,
             @Value("${agent.message-query.storage-zone:}") String configuredStorageZone,
@@ -44,15 +46,19 @@ public class AgentMessageReader {
         // JDBC/session conversion can differ from the JVM zone. T1 must verify
         // and configure that projection convention. Bean creation remains
         // compatible, but new window reads fail closed while it is unknown.
-        this.storageZone = configuredStorageZone == null || configuredStorageZone.isBlank()
-                ? null : MessageWindow.iana(configuredStorageZone);
-        if (this.storageZone != null && !ZoneId.getAvailableZoneIds().contains(this.storageZone.getId())) {
-            throw new IllegalArgumentException("configure an explicit IANA message storage zone");
+        ZoneId zone = null;
+        String reason = null;
+        if (configuredStorageZone == null || configuredStorageZone.isBlank()) reason = "storage_zone_unconfigured";
+        else {
+            try {
+                zone = MessageWindow.iana(configuredStorageZone);
+                if (!ZoneId.getAvailableZoneIds().contains(zone.getId())) reason = "storage_zone_invalid";
+            } catch (IllegalArgumentException e) { reason = "storage_zone_invalid"; }
         }
-        if (serverResultBytes < 1 || serverResultBytes > DEFAULT_RESULT_BYTES) {
-            throw new IllegalArgumentException("message result policy must be within 1..65536 bytes");
-        }
+        if (serverResultBytes < 1 || serverResultBytes > DEFAULT_RESULT_BYTES) reason = "reader_config_invalid";
+        this.storageZone = reason == null ? zone : null;
         this.serverResultBytes = serverResultBytes;
+        this.availability = new com.nexus.chat.service.agent.workbench.WorkbenchReaderAvailability(reason == null, reason, zone, serverResultBytes);
         this.compactMapper = mapper.copy()
                 .disable(SerializationFeature.INDENT_OUTPUT)
                 .disable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);

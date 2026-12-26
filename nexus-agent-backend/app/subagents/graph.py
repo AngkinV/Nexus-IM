@@ -105,7 +105,7 @@ def build_graph(ports: Ports):
     async def finish(state):
         ensure_unsealed(state)
         state['output'] = outcome(state)
-        await ports.t1.persist(state)
+        await ports.t1.finish(state)
         return state
     graph.add_node('finish', finish)
     graph.add_edge(START, 'dispatch')

@@ -119,6 +119,12 @@ public class LocalClaudeSessionRegistry {
     private static boolean positive(JsonNode node, String field) { return node.path(field).isIntegralNumber() && node.path(field).canConvertToLong() && node.path(field).longValue() > 0; }
     public record Record(String id, String sessionId, long pid, long processStartEpochSeconds, long processStartNanos, String instanceId,
                          long generation, long firstSeenAtMs, long observedAtMs, String event, String source,
-                         String cwd, String controllingTty) {}
+                         String cwd, String controllingTty) {
+        public Record(String id, String sessionId, long pid, long processStartEpochSeconds, String instanceId,
+                      long generation, long firstSeenAtMs, long observedAtMs, String event, String source) {
+            this(id, sessionId, pid, processStartEpochSeconds, -1, instanceId, generation, firstSeenAtMs, observedAtMs,
+                    event, source, null, null);
+        }
+    }
     public static final class SetupRequired extends IOException {}
 }

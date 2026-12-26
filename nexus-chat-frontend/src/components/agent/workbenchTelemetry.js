@@ -158,7 +158,13 @@ function parseUsageCandidate(source, attemptId = null) {
   const inputTokens = finiteNonNeg(nested.inputTokens) ? Math.round(nested.inputTokens) : null
   const outputTokens = finiteNonNeg(nested.outputTokens) ? Math.round(nested.outputTokens) : null
   const totalTokens = finiteNonNeg(nested.totalTokens) ? Math.round(nested.totalTokens) : null
-  return { inputTokens, outputTokens, totalTokens, usageReported: reported, usageComplete: complete, usageScope: scope, attemptId }
+  const modelCalls = finiteNonNeg(nested.modelCalls) ? Math.round(nested.modelCalls) : null
+  const usageReportedCalls = finiteNonNeg(nested.usageReportedCalls) ? Math.round(nested.usageReportedCalls) : null
+  const cacheHits = finiteNonNeg(nested.cacheHits) ? Math.round(nested.cacheHits) : null
+  const cacheMisses = finiteNonNeg(nested.cacheMisses) ? Math.round(nested.cacheMisses) : null
+  const cacheLookups = finiteNonNeg(nested.cacheLookups) ? Math.round(nested.cacheLookups) : null
+  const cacheHitRate = finiteNonNeg(nested.cacheHitRate) && nested.cacheHitRate <= 1 ? nested.cacheHitRate : null
+  return { inputTokens, outputTokens, totalTokens, modelCalls, usageReportedCalls, cacheHits, cacheMisses, cacheLookups, cacheHitRate, usageReported: reported, usageComplete: complete, usageScope: scope, attemptId }
 }
 
 function isUsableUsageCandidate(candidate) {
@@ -175,11 +181,27 @@ function isUsableUsageCandidate(candidate) {
 }
 
 function finalizeUsageCandidate(candidate, view, { provenance = 'none', priorReceipt = null } = {}) {
+  const cacheFields = candidate ? {
+    modelCalls: candidate.modelCalls ?? null,
+    usageReportedCalls: candidate.usageReportedCalls ?? null,
+    cacheHits: candidate.cacheHits ?? null,
+    cacheMisses: candidate.cacheMisses ?? null,
+    cacheLookups: candidate.cacheLookups ?? null,
+    cacheHitRate: candidate.cacheHitRate ?? null
+  } : {
+    modelCalls: null,
+    usageReportedCalls: null,
+    cacheHits: null,
+    cacheMisses: null,
+    cacheLookups: null,
+    cacheHitRate: null
+  }
   if (!candidate) {
     return {
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
+      ...cacheFields,
       usageReported: null,
       usageComplete: null,
       usageScope: null,
@@ -196,6 +218,7 @@ function finalizeUsageCandidate(candidate, view, { provenance = 'none', priorRec
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
+      ...cacheFields,
       usageReported: false,
       usageComplete: candidate.usageComplete ?? false,
       usageScope: candidate.usageScope,
@@ -212,6 +235,7 @@ function finalizeUsageCandidate(candidate, view, { provenance = 'none', priorRec
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
+      ...cacheFields,
       usageReported: candidate.usageReported === true ? true : null,
       usageComplete: candidate.usageComplete ?? null,
       usageScope: candidate.usageScope,
@@ -228,6 +252,7 @@ function finalizeUsageCandidate(candidate, view, { provenance = 'none', priorRec
     inputTokens: candidate.inputTokens,
     outputTokens: candidate.outputTokens,
     totalTokens: candidate.totalTokens,
+    ...cacheFields,
     usageReported: candidate.usageReported === true ? true : view?.summary?.usageReported ?? null,
     usageComplete: candidate.usageComplete,
     usageScope: candidate.usageScope,

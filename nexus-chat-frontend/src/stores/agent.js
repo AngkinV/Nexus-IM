@@ -6,7 +6,7 @@ import { retryAtOf } from '@/stores/agentProviders'
 import i18n from '@/locales/i18n'
 import { ElMessageBox } from 'element-plus'
 import { useAgentWorkspaceStore } from './agentWorkspace'
-import { normalizeScope, sameScopeSelection, authorizedScope, observeScope, scopeFailure } from '@/components/agent/scopeSelection.mjs'
+import { normalizeScope, sameScopeSelection, authorizedScope, observeScope, scopeFailure, workbenchSummaryRequest } from '@/components/agent/scopeSelection.mjs'
 import { sameAccountSession } from '@/router/navigation'
 
 export const AI_ASSISTANT_CHAT_ID = 'ai-assistant'
@@ -34,11 +34,19 @@ function turnSettings(input) {
         if (typeof input[key] !== 'boolean') throw new TypeError(`Invalid ${key}`)
         options[key] = input[key]
     }
+    if (input.reasoningEffort != null) options.reasoningEffort = input.reasoningEffort
     const ids = input.attachmentIds ?? []
     if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !id.trim())) {
         throw new RangeError('Select up to four distinct attachment IDs')
     }
-    return { options, attachmentIds: [...ids], linkedKbId: input.linkedKbId ?? null, chatId: input.chatId ?? null }
+    return {
+        options,
+        attachmentIds: [...ids],
+        linkedKbId: input.linkedKbId ?? null,
+        chatId: input.chatId ?? null,
+        operationType: input.operationType || AGENT_OP.ASSISTANT_CHAT,
+        workbench: input.workbench ?? null
+    }
 }
 
 function assistant(fields) {
@@ -152,7 +160,7 @@ function eventReducer(msg, binding = {}) {
             upsertById(msg.artifacts, [data.artifact]); step(name)
         } else if (name === 'usage') {
             msg.usage = { ...data }
-            for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageComplete']) {
+            for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageReportedCalls', 'usageComplete', 'cacheHits', 'cacheMisses', 'cacheLookups', 'cacheHitRate']) {
                 if (Object.hasOwn(data, key)) msg[key] = data[key]
             }
             step(name)
@@ -235,6 +243,8 @@ function restoredRun(run, cached, binding) {
             reasoning: '', resumable: false })
     }
     const msg = assistant({ ...cached, runId: run.runId, input: run.input ?? cached?.input,
+        operationType: run.operationType ?? cached?.operationType, workbench: run.workbench ?? cached?.workbench,
+        workbenchPublication: run.workbenchPublication ?? null,
         providerId: run.providerRef?.providerId ?? run.providerId ?? cached?.providerId ?? null,
         scopeSelection: selection, expectedBindingVersion: run.expectedBindingVersion ?? cached?.expectedBindingVersion ?? null,
         options: run.options ?? cached?.options ?? null, linkedKbId: run.linkedKbId ?? cached?.linkedKbId ?? null,
@@ -278,7 +288,7 @@ function restoredRun(run, cached, binding) {
     if (msg.error && msg.status === 'done') msg.status = msg.error.code === 'STREAM_INCOMPLETE' ? 'interrupted' : 'error'
     if (msg.status === 'done' || msg.finishReason || msg.error) msg.transportError = null
     msg.usage = run.usage ?? msg.usage
-    for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageComplete', 'producerAttemptId']) {
+    for (const key of ['modelCalls', 'toolCallCount', 'reusedToolCallCount', 'usageReported', 'usageReportedCalls', 'usageComplete', 'cacheHits', 'cacheMisses', 'cacheLookups', 'cacheHitRate', 'producerAttemptId']) {
         if (Object.hasOwn(run, key)) msg[key] = run[key]
     }
     msg.elapsedMs = run.elapsedMs ?? msg.elapsedMs
@@ -335,12 +345,28 @@ function reconcile(cached, runs, binding) {
 export const useAgentStore = defineStore('agent', () => {
     const sessionId = ref(null), activeProviderId = ref(null), messages = ref([]), messagesBySessionId = ref({})
     const streaming = ref(false), lastError = ref(null), switching = ref(false), switchingSessionId = ref(null)
-    const sessions = ref([]), sessionsLoading = ref(false)
+    const sessions = ref([]), sessionsLoading = ref(false), deletingSessionIds = ref({})
+    const deletions = new Map(), deletedSessionIds = new Set()
+    const isDeletingSession = sid => !!deletingSessionIds.value[sid]
     const activeSession = computed(() => sessions.value.find(s => s.sessionId === sessionId.value) || null)
     const hasMessages = computed(() => messages.value.length > 0)
     let owner, selection = 0, streamVersion = 0, historyVersion = 0, listVersion = 0
-    let activeStream = null, creation = null
+    let activeStream = null, creation = null, activeSessionCreation = null
     const clearing = new Map()
+    function retireSessionCreation() {
+        const ticket = activeSessionCreation
+        if (!ticket) return
+        ticket.signal?.removeEventListener('abort', ticket.onAbort)
+        activeSessionCreation = null
+    }
+    function settleSessionCreation(ticket, invalidate = false) {
+        ticket.signal?.removeEventListener('abort', ticket.onAbort)
+        if (activeSessionCreation !== ticket) return
+        activeSessionCreation = null
+        if (ticket.version !== selection) return
+        if (invalidate) { ++selection; creation = null }
+        switching.value = false; switchingSessionId.value = null
+    }
     // Unsent input is memory-only, scoped to the current account revision and sid.
     // Navigation may unmount all interactive/pixel resources without persisting secrets.
     const composerStateBySessionId = ref({})
@@ -354,10 +380,10 @@ export const useAgentStore = defineStore('agent', () => {
         const name = composerKey(sid), previous = composerStateBySessionId.value[name]
         if (expectedVersion != null && previous?.version !== expectedVersion) return false
         const next = { draft: state.draft || '', selection: [...(state.selection || [])], web: Boolean(state.web),
-            collaboration: Boolean(state.collaboration), options: { ...(state.options || {}) },
+            collaboration: Boolean(state.collaboration), workbenchSummary: state.workbenchSummary ?? true, options: { ...(state.options || {}) },
             errorText: state.errorText || '', retryFile: state.retryFile || null,
             pendingSend: state.pendingSend ? { ...state.pendingSend, attachmentIds: [...(state.pendingSend.attachmentIds || [])] } : null }
-        if (previous && previous.draft === next.draft && previous.web === next.web && previous.collaboration === next.collaboration &&
+        if (previous && previous.draft === next.draft && previous.web === next.web && previous.collaboration === next.collaboration && previous.workbenchSummary === next.workbenchSummary &&
             previous.errorText === next.errorText && previous.retryFile === next.retryFile && JSON.stringify(previous.pendingSend) === JSON.stringify(next.pendingSend) &&
             JSON.stringify(previous.selection) === JSON.stringify(next.selection) && JSON.stringify(previous.options) === JSON.stringify(next.options)) return previous.version
         composerStateBySessionId.value[name] = { ...next, version: (previous?.version || 0) + 1 }
@@ -419,9 +445,11 @@ export const useAgentStore = defineStore('agent', () => {
         const next = agentOwnerId()
         if (next === owner) return
         ++selection; ++historyVersion; ++listVersion
+        retireSessionCreation()
         leaveStream()
         owner = next
         creation = null; clearing.clear(); composerStateBySessionId.value = {}
+        deletions.clear(); deletedSessionIds.clear(); deletingSessionIds.value = {}
         lastError.value = null; switching.value = sessionsLoading.value = false; switchingSessionId.value = null; sessions.value = []
         let cached
         try { cached = JSON.parse(read('sessionMessages')) } catch { /* malformed/obsolete browser data */ }
@@ -439,7 +467,9 @@ export const useAgentStore = defineStore('agent', () => {
             // A new account revision/token is still a boundary when the numeric
             // owner returns to the same value. This is not a navigation reset.
             ++selection; ++historyVersion; ++listVersion; leaveStream()
+            retireSessionCreation()
             creation = null; clearing.clear(); switching.value = sessionsLoading.value = false; switchingSessionId.value = null
+            deletions.clear(); deletedSessionIds.clear(); deletingSessionIds.value = {}
         }
         composerStateBySessionId.value = {}
     }, { flush: 'sync' })
@@ -449,13 +479,18 @@ export const useAgentStore = defineStore('agent', () => {
     function setActiveProviderId(id) {
         syncOwner(); activeProviderId.value = id || null; write('activeProviderId', id ? String(id) : null)
     }
-    async function createSession(title, version, callerCurrent = () => true) {
+    async function createSession(title, version, callerCurrent = () => true, { boundChatId = null, parentSessionId = null, originRunId = null, creationRequestId, signal } = {}) {
         const account = auth.captureSession(), previousSid = sessionId.value
-        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title') }))
+        const data = agentData(await agentAPI.createSession({ entryMode: AGENT_OP.ASSISTANT_CHAT, title: title || i18n.global.t('agent.title'), boundChatId, parentSessionId, originRunId, creationRequestId }, signal ? { signal } : undefined))
         if (!owned() || !sameAccountSession(account, auth.captureSession())) throw changed()
-        if (!data?.sessionId) throw new Error('Failed to create agent session')
-        if (!sessions.value.some(s => s.sessionId === data.sessionId)) sessions.value.push({ sessionId: data.sessionId, title: data.title || title || i18n.global.t('agent.title') })
-        const maySelect = version === selection && callerCurrent()
+        if (!data?.sessionId || deletedSessionIds.has(data.sessionId)) throw changed()
+        if ((data.boundChatId ?? null) !== boundChatId || (data.parentSessionId ?? null) !== parentSessionId || (data.originRunId ?? null) !== originRunId ||
+            (data.creationRequestId != null && data.creationRequestId !== creationRequestId)) {
+            throw new Error('Invalid session hierarchy response')
+        }
+        ++listVersion; sessionsLoading.value = false
+        if (!sessions.value.some(s => s.sessionId === data.sessionId)) sessions.value.push({ ...data, parentSessionId, originRunId, title: data.title || title || i18n.global.t('agent.title') })
+        const maySelect = version === selection && !signal?.aborted && callerCurrent()
         if (maySelect && !previousSid) {
             const emptyKey = composerKey(null), state = composerStateBySessionId.value[emptyKey]
             if (state) { composerStateBySessionId.value[composerKey(data.sessionId)] = state; delete composerStateBySessionId.value[emptyKey] }
@@ -463,26 +498,38 @@ export const useAgentStore = defineStore('agent', () => {
         if (maySelect) selectSession(data.sessionId)
         return data.sessionId
     }
+    let firstCreation
     async function ensureSession() {
         syncOwner()
-        if (sessionId.value) return sessionId.value
+        if (sessionId.value) { if (isDeletingSession(sessionId.value)) throw changed(); return sessionId.value }
         if (!creation) {
             const version = selection
-            const request = createSession(null, version).finally(() => { if (creation === request) creation = null })
+            if (firstCreation?.version !== version) {
+                firstCreation = { version, creationRequestId: uid('cr'), title: i18n.global.t('agent.title') }
+            }
+            const request = createSession(firstCreation.title, version, undefined, firstCreation).finally(() => {
+                if (creation === request) creation = null
+            })
             creation = request
         }
         return creation
     }
-    async function newSession(title, callerCurrent = () => true) {
-        syncOwner(); leaveStream(); cacheMessages()
+    async function newSession(title, callerCurrent = () => true, hierarchy = {}) {
+        syncOwner()
+        const signal = hierarchy?.signal
+        if (signal?.aborted) throw changed()
+        leaveStream(); cacheMessages(); retireSessionCreation()
         const version = ++selection
         ++historyVersion; creation = null
         switching.value = true; switchingSessionId.value = null
+        const ticket = { version, signal, onAbort: null }
+        ticket.onAbort = () => settleSessionCreation(ticket, true)
+        activeSessionCreation = ticket
+        signal?.addEventListener('abort', ticket.onAbort, { once: true })
+        if (signal?.aborted) { settleSessionCreation(ticket, true); throw changed() }
         try {
-            const sid = await createSession(title, version, callerCurrent)
-            await loadSessions()
-            return sid
-        } finally { if (version === selection) switching.value = false }
+            return await createSession(title, version, callerCurrent, hierarchy)
+        } finally { settleSessionCreation(ticket) }
     }
 
     function executeStream(sid, live, start, user) {
@@ -543,6 +590,7 @@ export const useAgentStore = defineStore('agent', () => {
             if (live.status !== 'done') closeOpenSteps(live, live.status)
             activeStream = null; streaming.value = false; cacheMessages()
             loadSessions().catch(() => {})
+            if (live.workbench && live.status === 'done') refreshActiveSession().catch(() => {})
         }).then(() => live)
     }
     function detachStream() {
@@ -602,15 +650,16 @@ export const useAgentStore = defineStore('agent', () => {
         if (prior) messages.value.splice(messages.value.indexOf(prior) + 1, 0, msg)
         else { user.runId = runId; messages.value.push(user, msg) }
         const live = messages.value.find(m => m.id === msg.id)
-        const payload = { operationType: AGENT_OP.ASSISTANT_CHAT, input: user.content, runId, providerId: providerId ?? undefined,
+        const payload = { operationType: settings.operationType || AGENT_OP.ASSISTANT_CHAT, input: user.content, runId, providerId: providerId ?? undefined,
             options: settings.options, attachmentIds: settings.attachmentIds, linkedKbId: settings.linkedKbId ?? undefined,
-            scopeSelection: settings.scopeSelection, scopeConfirmed: settings.scopeConfirmed, expectedBindingVersion: settings.expectedBindingVersion, retryOfRunId: retryOfRunId ?? undefined }
+            scopeSelection: settings.scopeSelection, scopeConfirmed: settings.scopeConfirmed, expectedBindingVersion: settings.expectedBindingVersion, retryOfRunId: retryOfRunId ?? undefined,
+            ...(settings.workbench ? { workbench: settings.workbench } : {}) }
         return executeStream(sid, live, handlers => streamAgentChat(sid, payload, handlers), prior ? null : user)
     }
     async function sendMessage(text, options = {}) {
         syncOwner()
         const input = (text || '').trim()
-        if (!input || streaming.value || switching.value || clearing.has(sessionId.value)) return
+        if (!input || streaming.value || switching.value || clearing.has(sessionId.value) || isDeletingSession(sessionId.value)) return
         if (input.length > 4000) throw new RangeError('Agent input exceeds 4000 characters')
         const workspace = useAgentWorkspaceStore()
         const initialSid = sessionId.value, account = auth.captureSession(), startOwner = owner, startSelection = selection
@@ -657,6 +706,10 @@ export const useAgentStore = defineStore('agent', () => {
             if (!isSendCurrent(sid)) throw changed()
             if (firstIntent) workspace.restoreFirstScope(firstIntent, sid)
             Object.assign(settings, workspace.takeScope())
+            if (options.workbenchSummary === true && settings.scopeSelection?.targets?.length) {
+                settings.operationType = AGENT_OP.CHAT_SUMMARY
+                settings.workbench = workbenchSummaryRequest(settings.scopeSelection, options.historyMode || workspace.scopeHistoryMode || 'all')
+            }
             return await startTurn(sid, question(input, null, now()), settings, providerId)
         } catch (err) {
             if (owned() && version === streamVersion) { lastError.value = { code: 'SESSION', message: err.message }; streaming.value = false }
@@ -681,8 +734,9 @@ export const useAgentStore = defineStore('agent', () => {
         if (sameScopeSelection(workspace.scopeSelection, original) && (workspace.scopeConfirmed || original.targets.length === 0)) return workspace.takeScope()
         // A different/revoked scope needs an explicit decision; retry never widens it.
         const summary = original.targets.map(target => {
-            const resource = [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups].find(item => item.type === target.type && String(item.id) === String(target.id))
-            return `${i18n.global.t('agentScope.' + target.type)} · ${resource?.label || '#' + target.id} (ID: ${target.id})`
+            const cached = workspace.scopeCandidateCache?.[`${target.type}:${target.id}`]
+            const resource = cached || [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups].find(item => item.type === target.type && String(item.id) === String(target.id))
+            return `${i18n.global.t('agentScope.' + target.type)} · ${resource?.displayName || resource?.label || '#' + target.id} (ID: ${target.id})`
         }).join('\n') || i18n.global.t('agentScope.none')
         const range = original.timeRange
         const ticket = workspace.scopeTicket()
@@ -704,7 +758,7 @@ export const useAgentStore = defineStore('agent', () => {
         const user = messages.value.find(m => m.role === 'user' && (m.id === prior.userMessageId || (prior.runId && m.runId === prior.runId)))
             || (adjacent?.role === 'user' && !adjacent.runId ? adjacent : null)
         if (!user) throw new Error('The original question is unavailable')
-        const settings = turnSettings({ ...prior.options, attachmentIds: prior.attachmentIds, linkedKbId: prior.linkedKbId, chatId: prior.chatId })
+        const settings = turnSettings({ ...prior.options, attachmentIds: prior.attachmentIds, linkedKbId: prior.linkedKbId, chatId: prior.chatId, operationType: prior.operationType, workbench: prior.workbench ?? null })
         const current = runContext(sid, context)
         Object.assign(settings, await confirmRunScope(prior, sid, context))
         if (!current() || streaming.value || switching.value) throw changed()
@@ -727,7 +781,13 @@ export const useAgentStore = defineStore('agent', () => {
         sessionsLoading.value = true
         try {
             const list = agentData(await agentAPI.listSessions())
-            if (current()) sessions.value = list
+            if (!Array.isArray(list)) throw new Error('Invalid session list response')
+            if (current()) {
+                const next = list.filter(s => s?.sessionId && !deletedSessionIds.has(s.sessionId))
+                // Pending DELETE has not confirmed success: even an overlapping list cannot erase its row.
+                for (const s of sessions.value) if (isDeletingSession(s.sessionId) && !next.some(row => row.sessionId === s.sessionId)) next.push(s)
+                sessions.value = next
+            }
         } catch (err) {
             if (current()) lastError.value = { code: 'SESSIONS', message: err.message }
             throw err
@@ -809,7 +869,8 @@ export const useAgentStore = defineStore('agent', () => {
     }
     async function switchSession(sid) {
         syncOwner()
-        if (!sid || sid === sessionId.value) return
+        if (!sid || sid === sessionId.value || isDeletingSession(sid) || deletedSessionIds.has(sid)) return
+        retireSessionCreation()
         leaveStream(); cacheMessages()
         const version = ++selection
         switching.value = true; switchingSessionId.value = sid; lastError.value = null
@@ -847,22 +908,46 @@ export const useAgentStore = defineStore('agent', () => {
         if (owned() && version === selection) { composerStateBySessionId.value = {}; ++selection; selectSession(null) }
     }
     async function renameSession(sid, title) {
-        syncOwner(); const account = owner
+        syncOwner(); const account = auth.captureSession()
+        if (isDeletingSession(sid)) throw changed()
         agentData(await agentAPI.renameSession(sid, title))
-        if (owned() && owner === account) await loadSessions()
+        if (owned() && sameAccountSession(account, auth.captureSession())) await loadSessions()
     }
-    async function deleteSession(sid) {
-        syncOwner(); const account = owner
-        agentData(await agentAPI.deleteSession(sid))
-        if (!owned() || owner !== account) return
-        if (sid === sessionId.value) {
-            leaveStream(); ++selection; ++historyVersion; switching.value = false; switchingSessionId.value = null
-            selectSession(null)
-        }
-        forget(sid); await loadSessions()
+    function deleteSession(sid) {
+        syncOwner()
+        if (!sid || deletedSessionIds.has(sid)) return Promise.resolve(false)
+        if (deletions.has(sid)) return deletions.get(sid).promise
+        const account = auth.captureSession(), task = {}
+        const current = () => owned() && sameAccountSession(account, auth.captureSession()) && deletions.get(sid) === task
+        deletions.set(sid, task); deletingSessionIds.value[sid] = true
+        ++listVersion; sessionsLoading.value = false
+        task.promise = (async () => {
+            try {
+                const result = agentData(await agentAPI.deleteSession(sid))
+                if (result?.deleted !== true) throw new Error(i18n.global.t('agent.history.deleteUnconfirmed'))
+                if (!current()) return false
+                deletedSessionIds.add(sid); ++listVersion; sessionsLoading.value = false
+                sessions.value = sessions.value.filter(s => s.sessionId !== sid)
+                if (sid === sessionId.value) {
+                    const creatingNext = switching.value && switchingSessionId.value == null
+                    leaveStream(); ++historyVersion
+                    // A newer create owns selection; deleting its previous sid cannot cancel that intent.
+                    if (!creatingNext) { ++selection; switching.value = false; switchingSessionId.value = null }
+                    selectSession(null)
+                }
+                forget(sid)
+                const workspace = useAgentWorkspaceStore()
+                if (workspace.sessionId === sid) workspace.select(null)
+                workspace.clearChatSyncRecordsForSession?.(sid)
+                return true
+            } finally {
+                if (deletions.get(sid) === task) { deletions.delete(sid); delete deletingSessionIds.value[sid] }
+            }
+        })()
+        return task.promise
     }
     return { sessionId, activeProviderId, messages, streaming, lastError, switching, switchingSessionId, sessions, sessionsLoading,
-        messagesBySessionId, activeSession, hasMessages, ensureSession, sendMessage, retryMessage, resumeMessage, loadPendingRuns,
+        messagesBySessionId, activeSession, hasMessages, deletingSessionIds, isDeletingSession, ensureSession, sendMessage, retryMessage, resumeMessage, loadPendingRuns,
         cancelStream, clearConversation, resetAll, setActiveProviderId, loadSessions, switchSession, hydrateActiveSession,
         refreshActiveSession, newSession, renameSession, deleteSession, composerStateBySessionId, getComposerState, saveComposerState, forgetComposerState, settleComposerSend }
 })

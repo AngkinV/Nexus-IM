@@ -340,13 +340,14 @@ function createLocalDiscoveryBridge({ home = os.homedir(), execPath = process.ex
     if (state.nativeHelperStatus !== 'ready' || !PRODUCT_ORDER.some(kind => state.products[kind].installed)) {
       return { status: 'setup_required', accountId: state.accountId, authorizationEpoch: state.authorizationEpoch, processes: [], sessions: [] }
     }
-    const snapshot = await call('/processes', token)
+    const products = PRODUCT_ORDER.filter(kind => state.products[kind].installed)
+    const snapshot = await call('/processes', token, 'POST', JSON.stringify({ products }))
     if (!snapshot || !Array.isArray(snapshot.processes) || !Array.isArray(snapshot.sessions)) throw new Error('LOCAL_BRIDGE_INVALID_RESPONSE')
     const after = await setup(token)
     if (!after.authorized || after.accountId !== state.accountId || after.authorizationEpoch !== state.authorizationEpoch) {
       return { status: 'authorization_required', accountId: state.accountId, authorizationEpoch: null, processes: [], sessions: [] }
     }
-    const enabled = PRODUCT_ORDER.filter(kind => after.products[kind]?.installed === true)
+    const enabled = products.filter(kind => after.products[kind]?.installed === true)
     const codex = enabled.includes('codex') ? D.verifiedInstallation(home) : null
     let codexIdentityUnverified = false
     const sessions = snapshot.sessions.filter(row => row && enabled.includes(row.agentKind)).filter(row => {
@@ -462,7 +463,7 @@ function createLocalDiscoveryBridge({ home = os.homedir(), execPath = process.ex
         const p = F.paths(home)
         const directory = expected.agentKind === 'claude-code' ? p.claudeSessions : expected.agentKind === 'pi-cli' ? p.piSessions : p.codexSessions
         const record = F.readJson(path.join(directory, F.sessionKey(expected.sessionId, Number(birth[0]), Number(start[0]), Number(start[1])) + '.json'), 16384, { missing: true })
-        const valid = expected.agentKind === 'claude-code' ? H.validRecord(record) : expected.agentKind === 'pi-cli' ? M.validRecord(record) : CH.validRecord(record)
+        const valid = expected.agentKind === 'claude-code' ? H.validRecord(record) : expected.agentKind === 'pi-cli' ? M.validRecord(record) : CH.validNativeRecord(record)
         return Boolean(valid && record.sessionId === expected.sessionId && record.authorizationEpoch === expected.authorizationEpoch && record.instanceId === expected.instanceId &&
           record.generation === expected.lifecycleGeneration && record.event !== 'SessionEnd' && record.event !== 'session_shutdown' &&
           record.pid === Number(birth[0]) && record.processStartEpochSeconds === Number(start[0]) && record.processStartNanos === Number(start[1]) &&

@@ -43,6 +43,14 @@ public class LocalAgentDiscoveryController {
         access.requireCurrentEpoch(authentication, request, epoch);
         return noStore(result);
     }
+    @PostMapping("/processes")
+    public ResponseEntity<DiscoveryResponse> selectedProcesses(Authentication authentication, HttpServletRequest request,
+                                                               @RequestBody String body) {
+        String epoch = access.requireAuthorization(authentication, request, body);
+        DiscoveryResponse result = discoveryService.discoverAuthorized(epoch, access.readObservationProducts(body));
+        access.requireCurrentEpoch(authentication, request, epoch);
+        return noStore(result);
+    }
     @ExceptionHandler(LocalDiscoveryAccessService.Denied.class)
     public ResponseEntity<Map<String, String>> denied(LocalDiscoveryAccessService.Denied error) {
         return ResponseEntity.status(error.status).cacheControl(CacheControl.noStore())

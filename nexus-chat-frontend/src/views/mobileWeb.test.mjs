@@ -36,7 +36,7 @@ const mainNames = [
   'activeView', 'compactWorkbench', 'NAV_COLLAPSE_KEY', 'LIST_COLLAPSE_KEY', 'paneFold',
   'navCollapsed', 'listCollapsed', 'toggleNav', 'toggleList', 'toggleCinematic',
   'showRightPanel', 'mobileRoleChatOpen', 'viewBeforeTavern', 'chatBeforeTavern',
-  'displayTarget', 'navigationGeneration', 'isAiChat', 'isRoleConversation', 'mobileMiddleVisible', 'returnToMobileList'
+  'displayTarget', 'navigationGeneration', 'contentPending', 'agentCreation', 'isAiChat', 'isRoleConversation', 'mobileMiddleVisible', 'returnToMobileList'
 ]
 const mainCode = productionCode('src/views/Main.vue', mainNames)
 const assistantCode = productionCode('src/stores/agent.js', ['AI_ASSISTANT_CHAT_ID'])
@@ -252,7 +252,7 @@ test('reselecting the active mobile navigation tab returns to its list without c
   const click = new Function('isMobile', 'activeView', 'item', 'returnToMobileList', 'setActiveView', expression)
   const back = () => calls.push('list'), navigate = view => calls.push(view)
   click(true, 'chats', { key: 'chats' }, back, navigate)
-  assert.deepEqual(calls, ['list', 'chats'])
+  assert.deepEqual(calls, ['list'])
   calls.length = 0
   click(true, 'chats', { key: 'companion' }, back, navigate)
   assert.deepEqual(calls, ['companion'])
@@ -462,4 +462,240 @@ test('the changed interface uses existing aligned English and Chinese translatio
   assert.deepEqual(keys(en), keys(zh))
   assert.equal(en.common.close, 'Close')
   assert.equal(zh.common.close, '关闭')
+})
+
+// D UI SOURCE_ONLY / NOT RUN. No new runner/compiler invocation was made in the source window.
+// Extract the actual three SFC callbacks; use real Pinia/API/CORE2 and the existing harness,
+// replacing only HTTP, memory-Dexie nesting/abort and rendered geometry.
+const uiDeferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
+function uiGate() {
+  const entered = uiDeferred(), release = uiDeferred()
+  return { entered: entered.promise, release: release.resolve, wait(signal) {
+    entered.resolve()
+    return new Promise((resolve, reject) => {
+      const cleanup = () => signal?.removeEventListener('abort', abort)
+      const abort = () => { cleanup(); reject(Object.assign(new Error('Synthetic UI HTTP abort'), { code: 'ERR_CANCELED' })) }
+      if (signal?.aborted) return abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      release.promise.then(value => { cleanup(); resolve(value) }, reject)
+    })
+  } }
+}
+async function ownedReadUiFixture(t) {
+  const { createRealFrontendHarness } = await import('../test/support/realFrontendHarness.mjs')
+  const harness = await createRealFrontendHarness()
+  let closeUi = async () => {}
+  t.after(async () => { try { await closeUi() } finally { await harness.close() } })
+  const { watch, nextTick } = await harness.loadPackage('vue')
+  const { useUserStore } = await harness.load('@/stores/user.js')
+  const { useChatStore } = await harness.load('@/stores/chat.js')
+  const { useMessageStore } = await harness.load('@/stores/message.js')
+  const { useContactStore } = await harness.load('@/stores/contact.js')
+  const { useConnectionStore } = await harness.load('@/stores/connection.js')
+  const { default: apiClient, messageAPI, resolveFileUrl } = await harness.load('@/services/api.js')
+  const { default: syncService } = await harness.load('@/services/syncService.js')
+  const { default: offlineStore } = await harness.load('@/services/offlineStore.js')
+  const { getCacheDatabase } = await harness.load('@/services/db.js')
+  const { isValidServerMessageId } = await harness.load('@/components/chat/chatAi.mjs')
+  const userStore = useUserStore(), token = '{{SECRET_7dt48f4v}}'
+  localStorage.clear(); localStorage.setItem('user', '{"id":42}'); localStorage.setItem('token', token)
+  userStore.currentUser = { id: 42 }; userStore.token = token
+  const db = getCacheDatabase(), transaction = db.transaction.bind(db)
+  let scoped
+  t.mock.method(db, 'transaction', function (mode, ...args) {
+    const callback = args.pop()
+    if (scoped) return Promise.resolve().then(() => callback(scoped))
+    return transaction(mode, ...args, async () => {
+      const tx = { active: true, aborted: false, abort() { this.aborted = true } }; scoped = tx
+      try { const result = await callback(tx); if (tx.aborted) throw new Error('Synthetic cache abort'); return result }
+      finally { tx.active = false; scoped = null }
+    })
+  })
+  const chatStore = useChatStore(), messageStore = useMessageStore(), contactStore = useContactStore(), connectionStore = useConnectionStore()
+  const rows = [101, 201].map((id, index) => ({ id, chatId: 7, sequenceNumber: index + 1, revision: 5,
+    author: { type: index ? 'USER' : 'AGENT', id: index ? '9' : 'ui-source-agent' }, senderId: index ? 9 : null,
+    clientMsgId: `ui-${id}`, content: `retained-${id}`, messageType: 'TEXT', createdAt: '2026-12-18T13:34:00',
+    isRead: false, canEdit: false, canRecall: false }))
+  chatStore.chats.push({ id: 7, type: 'GROUP', unreadCount: 2 }); chatStore.activeChat = chatStore.chats[0]
+  messageStore.setMessages(7, rows)
+  await offlineStore.saveMessages(rows); await offlineStore.saveChat({ ...chatStore.chats[0], _socialOwner: 42 })
+  await db.syncMeta.put({ key: 'revision', timestamp: '5' })
+  const f = { harness, userStore, chatStore, messageStore, connectionStore, db, nextTick, calls: [], reads: [], events: [], errors: [], stops: [],
+    visibleIds: [101], context: true, scopeKey: ref('owned-ui-scope'), stateGate: null, invalidDelta: false,
+    rawUnread: 2, unknown: false, refusal: null, didPut: false, through: 101 }
+  const state = () => ({ chatId: 7, reader: { type: 'USER', id: 42 }, userId: 42,
+    proof: f.unknown ? 'UNPROVABLE' : 'PROVEN', readWatermark: f.unknown ? null : f.didPut ? f.through === 201 ? 2 : 1 : 0,
+    readThrough: f.unknown || !f.didPut ? null : { messageId: f.through, sequenceNumber: f.through === 201 ? 2 : 1 },
+    latest: { messageId: 201, sequenceNumber: 2 }, unreadCount: f.unknown ? null : f.didPut ? f.through === 201 ? 0 : 1 : 2,
+    knownUnreadCount: f.unknown ? 1 : f.didPut ? f.through === 201 ? 0 : 1 : 2, unknownMessageCount: f.unknown ? 1 : 0,
+    storedUnreadCount: f.unknown ? 2 : f.didPut ? f.through === 201 ? 0 : 1 : 2,
+    revision: f.didPut ? f.through === 201 ? 12 : 11 : 10, issues: f.unknown ? ['MISSING_READ_STATUS'] : [] })
+  const adapter = apiClient.defaults.adapter
+  t.after(() => { apiClient.defaults.adapter = adapter })
+  apiClient.defaults.adapter = async config => {
+    f.calls.push({ method: config.method, url: config.url, params: { ...config.params } })
+    const stage = config.url.endsWith('/read-state') ? 'state' : config.url.endsWith('/read') ? 'put' : 'other'
+    if (stage === 'state' && f.stateGate) await f.stateGate.wait(config.signal)
+    if (config.url === '/messages/chat/7' && f.historyGate) await f.historyGate.wait(config.signal)
+    if (f.refusal?.stage === stage) throw Object.assign(new Error('Synthetic UI read refusal'), { config, response: { status: f.refusal.status } })
+    let data
+    if (config.url === '/sync/delta') data = { messages: [], chats: [{ id: 7, type: 'GROUP', unreadCount: f.rawUnread }], contacts: [],
+      authoritativeChatIds: [7], bootstrapChatIds: [], removedChatIds: [], upperRevision: 10, nextRevision: 10, nextId: 0,
+      revision: 10, hasMore: false, cursorReliable: !f.invalidDelta }
+    else if (stage === 'state') data = state()
+    else if (stage === 'put') { assert.equal(config.params.throughMessageId != null, true, 'no automatic ALL'); f.didPut = true; f.through = Number(config.params.throughMessageId) }
+    else if (config.url === '/messages/chat/7' || config.url === '/messages/chat/7/around/101') data = rows
+    else assert.match(config.url, /^\/messages\/\d+\/delivered$/, 'no model/agent/message publication or made-up endpoint')
+    return { config, status: stage === 'put' ? 204 : 200, statusText: 'Synthetic', headers: {}, data: structuredClone(data) }
+  }
+  const rectangle = { top: 0, bottom: 400, left: 0, right: 600 }
+  const nodes = () => rows.map(row => ({ dataset: { messageId: String(row.id) }, isConnected: true, offsetHeight: 40,
+    getBoundingClientRect: () => ({ ...rectangle, top: f.visibleIds.includes(row.id) ? 0 : 500, bottom: f.visibleIds.includes(row.id) ? 40 : 540 }) }))
+  const el = { isConnected: true, scrollTop: 0, scrollHeight: 1000, clientHeight: 400,
+    getBoundingClientRect: () => rectangle, querySelectorAll: nodes }
+  t.mock.method(document, 'querySelectorAll', selector => selector === '.message-list' ? [el] : [])
+  const uiSource = readSource('src/components/layout/MiddlePanel.vue')
+  const uiStart = uiSource.indexOf('// D UI: only owned CORE2'), uiEnd = uiSource.indexOf('// End D UI owned-read callbacks.')
+  assert.ok(uiStart > 0 && uiEnd > uiStart)
+  const activeView = ref('chats'), navigationGeneration = ref(1), displayTarget = ref({ kind: 'chat', id: 7 })
+  const currentMessages = computed(() => messageStore.getMessages(chatStore.activeChat?.id))
+  const isImConversation = computed(() => f.context && activeView.value === 'chats')
+  const messageListRef = ref(null), messageLocation = ref(null)
+  const env = { ref, computed, nextTick, watch: (...args) => { const stop = watch(...args); f.stops.push(stop); return stop },
+    document, chatStore, messageStore, userStore, connectionStore, syncService, offlineStore, messageAPI, resolveFileUrl, currentMessages,
+    activeView, navigationGeneration, displayTarget, isImConversation, captureMainContext: () => () => f.context,
+    sameAccountSession, agentStore: { sessionId: 'as_ui_source' }, workspace: { sessionId: 'as_ui_source' },
+    summaryGestureContextKey: f.scopeKey, messageListRef, messageLocation, isValidServerMessageId,
+    AI_ASSISTANT_CHAT_ID: 'ai-assistant', ElMessage: { error: value => f.errors.push(value) }, t: key => key }
+  const history = productionCode('src/components/layout/MiddlePanel.vue', ['beginHistoryRequest', 'normalizeRows', 'persistHistory', 'loadMessages', 'loadMoreMessages', 'handleSummarySource'])
+  f.ui = new Function('env', `const { ref, computed, nextTick, watch, document, chatStore, messageStore, userStore, connectionStore,
+    syncService, offlineStore, messageAPI, resolveFileUrl, currentMessages, activeView, navigationGeneration, displayTarget, isImConversation,
+    captureMainContext, sameAccountSession, agentStore, workspace, summaryGestureContextKey, messageListRef, messageLocation,
+    isValidServerMessageId, AI_ASSISTANT_CHAT_ID, ElMessage, t } = env;
+    let panelAlive = true, historyRequest = 0, nextHistoryPage = 0;
+    const isLoadingMessages = ref(false), loadingOlder = ref(false), hasOlder = ref(false), messageLoadError = ref(false);
+    ${uiSource.slice(uiStart, uiEnd)}
+    const observedReads = [], originalRead = requestReadState;
+    requestReadState = (...args) => { const promise = originalRead(...args); observedReads.push(promise); return promise };
+    ${history}
+    return { requestReadState, refreshReadState, handleVisibleReady, awaitReadOnlyNavigation, handleSummarySource, loadMessages,
+      ownedReadSnapshot, readStateBusy, readStateText, readStateDetail, cancelReadUi, cancelHiddenReads, observedReads };`)(env)
+  const messageCode = productionCode('src/components/chat/MessageList.vue', ['cancelVisibleReady', 'noteUserScroll', 'emitVisibleReady', 'captureAnchor', 'restoreAnchor', 'handleScroll', 'scrollToBottom', 'scrollToMessage'])
+  f.list = new Function('env', `const { ref, nextTick, document, userStore, sameAccountSession, el, props, emit } = env;
+    const listRef = ref(el), pendingNew = ref(0);
+    let followBottom = true, savedAnchor = null, scrollGeneration = 0, disposed = false, userScrollIntent = null, visibleReadyGeneration = 0;
+    ${messageCode}
+    return { cancelVisibleReady, noteUserScroll, emitVisibleReady, handleScroll, scrollToBottom, scrollToMessage };`)
+    ({ ref, nextTick, document, userStore, sameAccountSession, el,
+      props: { get chatId() { return chatStore.activeChat?.id }, hasOlder: false, loadingOlder: false },
+      emit: (name, data) => { f.events.push({ name, data }); if (name === 'visibleReady') void f.ui.handleVisibleReady(data) } })
+  messageListRef.value = f.list
+  f.el = el; f.location = messageLocation
+  f.settleReads = () => Promise.allSettled(f.ui.observedReads)
+  f.assertNoPublish = () => assert.equal(f.calls.some(call => /\/agent\/|\/providers\/|\/chat\/completions/.test(call.url) || call.url === '/messages'), false)
+  closeUi = async () => {
+    f.ui.cancelReadUi(); document.removeEventListener('visibilitychange', f.ui.cancelHiddenReads)
+    for (const stop of f.stops) stop()
+    await f.settleReads()
+  }
+  return f
+}
+
+test('D UI actual open/load/scroll readiness performs finite reads once; programmatic source scroll never becomes a read gesture', async t => {
+  const f = await ownedReadUiFixture(t)
+  assert.equal(f.ui.ownedReadSnapshot.value, null); assert.equal(f.ui.readStateBusy.value, false)
+  assert.equal(await f.list.emitVisibleReady('open'), true); await f.settleReads()
+  assert.deepEqual(f.calls.filter(call => call.method === 'put').map(call => call.params.throughMessageId), ['101'])
+  assert.match(f.ui.readStateText.value, /PROVEN.*水位 1.*准确未读 1/)
+  await f.ui.loadMessages(f.chatStore.activeChat); await f.settleReads()
+  assert.equal(f.calls.filter(call => call.method === 'put').length, 1, 'same loaded boundary is rechecked by real proof, not a permanent bool')
+  f.list.noteUserScroll({ type: 'wheel', isTrusted: true, target: f.el })
+  await f.list.scrollToMessage(201); f.list.handleScroll(); await f.nextTick(); await f.settleReads()
+  assert.equal(f.events.length, 1, 'programmatic source jump consumes no user-scroll readiness')
+  f.visibleIds = [201]
+  f.list.noteUserScroll({ type: 'wheel', isTrusted: true, target: f.el }); f.list.handleScroll(); f.list.handleScroll()
+  await f.nextTick(); await f.settleReads()
+  assert.equal(f.events.length, 2, 'one explicit scroll intent is consumed once')
+  assert.deepEqual(f.calls.filter(call => call.method === 'put').map(call => call.params.throughMessageId), ['101', '201'])
+  assert.equal(f.messageStore.getMessages(7).length, 2); f.assertNoPublish()
+})
+
+test('D UI one real connected transition waits for the shared committed sync and never loops on unchanged connection status', async t => {
+  const f = await ownedReadUiFixture(t), held = uiGate(); f.stateGate = held
+  f.connectionStore.markConnected()
+  await held.entered
+  assert.equal(f.ui.readStateBusy.value, true); assert.equal(f.calls.filter(call => call.method === 'put').length, 0)
+  assert.equal(f.calls[0].url, '/sync/delta'); assert.equal((await f.db.syncMeta.get('revision')).timestamp, '10')
+  held.release(); await f.settleReads()
+  const count = f.calls.length
+  f.connectionStore.markConnected(); await f.nextTick(); await f.settleReads()
+  assert.equal(f.calls.length, count); assert.equal(f.calls.filter(call => call.method === 'put').length, 1)
+  assert.equal(f.ui.readStateBusy.value, false); f.assertNoPublish()
+})
+
+test('D UI read-only navigation cancels queued readiness and old load completion, but never suppresses a later explicit visible gesture', async t => {
+  const f = await ownedReadUiFixture(t)
+  const oldReady = f.list.emitVisibleReady('scroll')
+  await f.ui.awaitReadOnlyNavigation(() => true)
+  assert.equal(await oldReady, false); assert.equal(f.events.length, 0)
+  const history = uiGate(); f.historyGate = history
+  const loading = f.ui.loadMessages(f.chatStore.activeChat)
+  await history.entered
+  try { await f.ui.awaitReadOnlyNavigation(() => true) } finally { history.release() }
+  await loading; await f.settleReads()
+  assert.equal(f.calls.filter(call => call.method === 'put').length, 0, 'old load cannot shadow-write after a source/summary read-only gesture')
+  assert.equal(await f.list.emitVisibleReady('scroll'), true); await f.settleReads()
+  assert.deepEqual(f.calls.filter(call => call.method === 'put').map(call => call.params.throughMessageId), ['101'])
+  assert.equal(f.messageStore.getMessages(7).length, 2); f.assertNoPublish()
+})
+
+test('D UI hidden or late account/chat/Scope cancellation blocks writes and clears only the local Promise loader', async t => {
+  for (const kind of ['hidden', 'account-context', 'chat', 'Scope']) await t.test(kind, async t => {
+    const f = await ownedReadUiFixture(t), held = uiGate(); f.stateGate = held
+    const pending = kind === 'Scope' ? f.ui.handleSummarySource({ owner: '42', sessionId: 'as_ui_source', chatId: 7,
+      source: { chatId: 7, messageId: 101 } }) : f.ui.requestReadState(true)
+    await held.entered; assert.equal(f.ui.readStateBusy.value, true)
+    if (kind === 'hidden') { document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange')) }
+    if (kind === 'account-context') f.userStore.currentUser = { id: 42, nickname: 'new-USER-context' }
+    if (kind === 'chat') f.chatStore.activeChat = { id: 8, type: 'GROUP' }
+    if (kind === 'Scope') f.scopeKey.value = 'different-selected-Scope'
+    held.release()
+    if (kind === 'Scope') assert.equal(await pending, false)
+    else await assert.rejects(pending)
+    await f.settleReads()
+    assert.equal(f.ui.readStateBusy.value, false); assert.equal(f.calls.filter(call => call.method === 'put').length, 0)
+    assert.equal((await f.db.messages.toArray()).length, 2)
+    if (kind === 'hidden') { assert.equal(await f.list.emitVisibleReady('open'), false); document.visibilityState = 'visible' }
+    f.assertNoPublish()
+  })
+})
+
+test('D UI UNKNOWN/issues/403/409 are real owned outcomes and never turn a raw count zero into read success', async t => {
+  for (const kind of ['UNKNOWN', '403', '409']) await t.test(kind, async t => {
+    const f = await ownedReadUiFixture(t); f.rawUnread = 0
+    if (kind === 'UNKNOWN') f.unknown = true
+    else f.refusal = { stage: kind === '409' ? 'put' : 'state', status: Number(kind) }
+    if (kind === 'UNKNOWN') {
+      const result = await f.ui.requestReadState(false)
+      assert.equal(result.status, 'UNKNOWN'); assert.equal(result.state.unreadCount, null)
+      assert.match(f.ui.readStateText.value, /UNKNOWN.*MISSING_READ_STATUS/)
+    } else { await assert.rejects(f.ui.requestReadState(kind === '409')); assert.match(f.ui.readStateText.value, new RegExp(kind)) }
+    assert.equal(f.chatStore.chats[0].unreadCount, 2); assert.equal((await f.db.chats.get(7)).unreadCount, 2)
+    assert.equal(f.messageStore.getMessages(7).length, 2); assert.equal(f.ui.readStateBusy.value, false)
+    f.assertNoPublish()
+  })
+})
+
+test('D UI read-only hole-fill failure cannot jump or publish; original selected source and messages remain', async t => {
+  const f = await ownedReadUiFixture(t); f.invalidDelta = true
+  const event = { owner: '42', sessionId: 'as_ui_source', chatId: 7, source: { chatId: 7, messageId: 101 } }
+  assert.equal(await f.ui.handleSummarySource(event), false)
+  assert.equal(f.location.value, null); assert.equal(f.calls.filter(call => call.url.includes('/around/')).length, 0)
+  assert.equal(f.calls.filter(call => call.method === 'put').length, 0)
+  assert.equal(f.chatStore.chats[0].unreadCount, 2); assert.equal(f.messageStore.getMessages(7).length, 2)
+  assert.equal((await f.db.syncMeta.get('revision')).timestamp, '5'); assert.equal(f.ui.readStateBusy.value, false)
+  f.assertNoPublish()
+  const list = readSource('src/components/chat/MessageList.vue')
+  const watcher = list.slice(list.indexOf('watch(() => [props.chatId'), list.indexOf('onMounted(() => {\n  scrollToBottom()'))
+  assert.doesNotMatch(watcher, /emitVisibleReady|syncChatReadState|markVisibleChatAsRead/)
 })

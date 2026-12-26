@@ -1,9 +1,10 @@
 package com.nexus.chat.service.agent;
 
+import com.nexus.chat.dto.agent.AgentSessionAndChatDtos.CreateSessionRequest;
 import com.nexus.chat.dto.agent.AgentSessionDtos;
+import com.nexus.chat.service.agent.scope.ScopeDtos.Selection;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.nexus.chat.dto.agent.AgentSessionDtos.PresetSnapshot;
-import com.nexus.chat.model.CompanionRole;
-import com.nexus.chat.repository.CompanionRoleRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.persistence.LockModeType;
@@ -13,7 +14,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import com.nexus.chat.exception.agent.AgentErrorCode;
 import com.nexus.chat.exception.agent.AgentException;
+import com.nexus.chat.model.CompanionRole;
 import com.nexus.chat.model.agent.AgentSession;
+import com.nexus.chat.repository.CompanionRoleRepository;
 import com.nexus.chat.repository.agent.AgentSessionRepository;
 import com.nexus.chat.service.agent.memory.AgentMemoryService;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +44,14 @@ public class AgentSessionService {
 
     private final AgentSessionRepository repository;
     private final AgentMemoryService memoryService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.repository.agent.AgentRunRecordRepository hierarchyRuns;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.nexus.chat.service.agent.scope.AgentScopeService hierarchyScopes;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     // Optional only for legacy contexts. Binding/catalog paths require the real owned repository.
     @Autowired(required = false)
@@ -173,6 +184,113 @@ public class AgentSessionService {
         return view;
     }
 
+    private record Creation(String fingerprint, String sessionId) {}
+
+    @Transactional
+    public AgentSessionDtos.SessionView createRequestedSession(Long userId, CreateSessionRequest request, Selection selection) {
+        String key = request.getCreationRequestId();
+        if (key == null) return createRequestedSessionOnce(userId, request, selection);
+        String fingerprint = AgentWorkspaceService.sha256(java.util.Arrays.asList(
+                request.getEntryMode(), request.getBoundChatId(), request.getParentSessionId(), request.getOriginRunId(),
+                request.getPresetId(), request.getExpectedPresetVersion(), request.getTitle()).toString());
+        // Serialize retries on the same key. The mapping survives deletion of the session.
+        jdbc.update("""
+                INSERT INTO agent_session_creation_ledger (owner_user_id, creation_request_id, snapshot_hash)
+                VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE snapshot_hash = snapshot_hash
+                """, userId, key, fingerprint);
+        var creation = jdbc.queryForObject("""
+                SELECT snapshot_hash, session_id FROM agent_session_creation_ledger
+                WHERE owner_user_id = ? AND creation_request_id = ? FOR UPDATE
+                """, (rs, row) -> new Creation(rs.getString(1), rs.getString(2)), userId, key);
+        if (!fingerprint.equals(creation.fingerprint()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Creation request already used with different session parameters");
+        if (creation.sessionId() != null) {
+            var chain = repository.lockOwnedHierarchy(userId, creation.sessionId());
+            var view = toView(chain.get(chain.size() - 1));
+            view.setScope(scopeService.get(userId, creation.sessionId()));
+            return view;
+        }
+        var created = createRequestedSessionOnce(userId, request, selection);
+        jdbc.update("""
+                UPDATE agent_session_creation_ledger SET session_id = ?
+                WHERE owner_user_id = ? AND creation_request_id = ?
+                """, created.getSessionId(), userId, key);
+        return created;
+    }
+
+    private AgentSessionDtos.SessionView createRequestedSessionOnce(Long userId, CreateSessionRequest request, Selection selection) {
+        return createWithScope(userId, request.getTitle(), request.getParentSessionId(), request.getOriginRunId(),
+                request.getPresetId(), request.getExpectedPresetVersion(), request.getBoundChatId(), selection);
+    }
+
+    /** New owned creation preserves hierarchy and preset snapshot in the same binding transaction. */
+    @Transactional
+    public AgentSessionDtos.SessionView createWithScope(Long userId, String title, String parentSessionId, String originRunId,
+            Long presetId, Long expectedPresetVersion, Long chatId,
+            com.nexus.chat.service.agent.scope.ScopeDtos.Selection selection) {
+        if ((parentSessionId != null && !parentSessionId.matches("[A-Za-z0-9_-]{1,64}"))
+                || (originRunId != null && !originRunId.matches("[A-Za-z0-9_-]{8,64}"))
+                || (originRunId != null && parentSessionId == null))
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Invalid parent/origin session metadata");
+        if (parentSessionId == null) return createWithScope(userId, title, presetId, expectedPresetVersion, chatId, selection);
+        if (hierarchyScopes == null || (originRunId != null && hierarchyRuns == null))
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        var chain = repository.lockOwnedHierarchy(userId, parentSessionId);
+        if (chain == null || chain.isEmpty())
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        if (chain.size() > AgentSessionRepository.MAX_HIERARCHY_DEPTH)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Maximum session hierarchy depth exceeded");
+        hierarchyScopes.get(userId, parentSessionId);
+        if (originRunId != null && hierarchyRuns.findByUserIdAndSessionIdAndRunId(userId, parentSessionId, originRunId).isEmpty())
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Origin run does not belong to the owned parent");
+        var created = createWithPreset(userId, title, presetId, expectedPresetVersion);
+        var entity = mustOwn(userId, created.getSessionId());
+        entity.setParentSessionId(parentSessionId); entity.setOriginRunId(originRunId); entity.setBoundChatId(chatId);
+        var saved = repository.saveAndFlush(entity);
+        var binding = hierarchyScopes.initializeSessionBinding(userId, saved.getSessionId(), selection);
+        var view = toView(saved); view.setScope(binding); return view;
+    }
+
+    @Transactional
+    public AgentSessionDtos.SessionView create(Long userId, String title, String parentSessionId, String originRunId) {
+        return create(userId, title, parentSessionId, originRunId, null);
+    }
+
+    @Transactional
+    public AgentSessionDtos.SessionView create(Long userId, String title, String parentSessionId, String originRunId,
+            com.nexus.chat.service.agent.scope.ScopeDtos.Selection initialSelection) {
+        if ((parentSessionId != null && !parentSessionId.matches("[A-Za-z0-9_-]{1,64}"))
+                || (originRunId != null && !originRunId.matches("[A-Za-z0-9_-]{8,64}"))
+                || (originRunId != null && parentSessionId == null)) {
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Invalid parent/origin session metadata");
+        }
+        if (parentSessionId == null) return create(userId, title); // Original root path and constructor remain intact.
+        if (hierarchyScopes == null || (originRunId != null && hierarchyRuns == null))
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        var chain = repository.lockOwnedHierarchy(userId, parentSessionId);
+        if (chain == null || chain.isEmpty()) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        if (chain.size() > AgentSessionRepository.MAX_HIERARCHY_DEPTH)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Maximum session hierarchy depth exceeded");
+        hierarchyScopes.get(userId, parentSessionId); // The parent and all ancestors must still have active owned bindings.
+        if (originRunId != null && hierarchyRuns.findByUserIdAndSessionIdAndRunId(userId, parentSessionId, originRunId).isEmpty())
+            throw new AgentException(AgentErrorCode.AGENT_PARAM_40001, "Origin run does not belong to the owned parent");
+        var entity = new AgentSession(); entity.setUserId(userId);
+        entity.setSessionId("as_" + UUID.randomUUID().toString().replace("-", "")); entity.setTitle(truncate(title));
+        entity.setParentSessionId(parentSessionId); entity.setOriginRunId(originRunId);
+        var saved = repository.saveAndFlush(entity);
+        var view = toView(saved); view.setScope(hierarchyScopes.create(userId, saved.getSessionId(), initialSelection));
+        return view; // No dispatch, retry link, reparent or implicit model/preset binding.
+    }
+
+    @Transactional
+    public List<AgentSessionDtos.SessionView> childrenForUser(Long userId, String parentSessionId) {
+        repository.lockOwnedHierarchy(userId, parentSessionId);
+        if (hierarchyScopes == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        hierarchyScopes.get(userId, parentSessionId);
+        return repository.findByUserIdAndParentSessionIdOrderByUpdatedAtDesc(userId, parentSessionId).stream()
+                .map(AgentSessionService::toView).toList();
+    }
+
     @Transactional
     public void bindEntryChat(Long userId,String sessionId,Long chatId) {
         var entity=mustOwn(userId,sessionId);entity.setBoundChatId(chatId);repository.save(entity);
@@ -185,12 +303,37 @@ public class AgentSessionService {
         return toView(repository.save(entity));
     }
 
+    /** Commit revocation under the hierarchy lock before external cleanup can fail. */
+    @Transactional
+    public void prepareDelete(Long userId, String sessionId) {
+        var chain = repository.lockOwnedHierarchy(userId, sessionId);
+        if (chain == null || chain.isEmpty() || hierarchyScopes == null)
+            throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        if (!repository.lockChildrenByParentSessionId(sessionId).isEmpty())
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Cannot delete a non-leaf agent session");
+        hierarchyScopes.invalidateForDelete(userId, sessionId);
+    }
+
     @Transactional
     public void delete(Long userId, String sessionId) {
-        repository.findBySessionId(sessionId).ifPresent(entity -> {
-            if(!userId.equals(entity.getUserId())) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301,"session does not belong to this user");
-            repository.delete(entity);
-        });
+        delete(userId, sessionId, null);
+    }
+
+    /** The callback is the existing leaf cleanup, invoked only after the locked non-leaf gate. */
+    @Transactional
+    public void delete(Long userId, String sessionId, Runnable leafCleanup) {
+        var found = repository.findBySessionId(sessionId);
+        if (found.isEmpty()) return; // Original idempotent service behavior.
+        if (!userId.equals(found.get().getUserId())) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301,"session does not belong to this user");
+        var chain = repository.lockOwnedHierarchy(userId, sessionId);
+        if (chain == null || chain.isEmpty()) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        var entity = chain.get(chain.size() - 1);
+        if (!repository.lockChildrenByParentSessionId(sessionId).isEmpty())
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Cannot delete a non-leaf agent session");
+        if (hierarchyScopes != null) hierarchyScopes.invalidateForDelete(userId, sessionId);
+        else if (entity.getParentSessionId() != null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+        if (leafCleanup != null) leafCleanup.run();
+        repository.delete(entity);
     }
 
     /**
@@ -214,8 +357,14 @@ public class AgentSessionService {
         return repository.save(entity);
     }
 
+    @Transactional
     public List<Map<String, Object>> messagesOf(Long userId, String sessionId) {
-        mustOwn(userId, sessionId);
+        var entity = mustOwn(userId, sessionId);
+        if (entity.getParentSessionId() != null) {
+            if (hierarchyScopes == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Session hierarchy authority unavailable");
+            hierarchyScopes.get(userId, sessionId);
+        }
+        // This remains the owned history projection, not a new per-message resource grant.
         return memoryService.getShortTermMessages(userId, sessionId).stream()
                 .map(m -> Map.<String, Object>of(
                         "role", m.getOrDefault("role", "unknown"),
@@ -248,6 +397,8 @@ public class AgentSessionService {
     private static AgentSessionDtos.SessionView toView(AgentSession m) {
         AgentSessionDtos.SessionView v = new AgentSessionDtos.SessionView();
         v.setSessionId(m.getSessionId());
+        v.setParentSessionId(m.getParentSessionId());
+        v.setOriginRunId(m.getOriginRunId());
         v.setBoundChatId(m.getBoundChatId());
         v.setScopeContractVersion(m.getScopeContractVersion());
         v.setTitle(m.getTitle());

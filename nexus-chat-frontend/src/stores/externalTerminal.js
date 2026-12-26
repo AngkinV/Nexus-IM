@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
-import { terminalAPI, terminalData, subscribeLocalAgentDiscovery, enabledLocalObservationProducts,
+import { terminalAPI, subscribeLocalAgentDiscovery, enabledLocalObservationProducts,
   LOCAL_OBSERVATION_PRODUCT_IDS, LEGACY_LOCAL_OBSERVATION_PRODUCT_IDS, normalizeLocalObservationProducts } from '@/services/terminalApi'
 import { sameExternalTarget, samePageBinding, mayIssueControl, createTerminalPane, resetTerminalPages,
   mergeTerminalPage, localSessionResumeReason, runningLocalSessions } from '@/components/agent/externalTerminalModel.mjs'
@@ -9,13 +9,39 @@ import { sameExternalTarget, samePageBinding, mayIssueControl, createTerminalPan
 const LOCAL_DISCOVERY_POLL_MS = 30_000
 const AUTO_POLL_DISCOVERY_STATUSES = new Set(['ready', 'degraded', 'unavailable'])
 
-export const useExternalTerminalStore = defineStore('externalTerminal', () => {
+const isClaudeKind = kind => String(kind || '').toLowerCase().includes('claude')
+
+function normalizeLocation(value) {
+  const loc = String(value || '').trim().toLowerCase()
+  if (loc === 'local' || loc === 'remote') return loc
+  return null
+}
+
+function targetBindingKey(target) {
+  if (!target?.targetId) return null
+  return JSON.stringify([
+    target.targetId,
+    target.hostEpoch ?? null,
+    target.instanceId ?? null,
+    target.targetGeneration ?? null
+  ])
+}
+
+function classifyTerminalError(error) {
+  const status = error?.response?.status ?? error?.status
+  const code = error?.response?.data?.code || error?.code || ''
+  const message = error?.response?.data?.message || error?.message || ''
+  if (status === 503 || /TERMINAL_DISABLED/i.test(code) || /TERMINAL_DISABLED/i.test(message)) return 'disabled'
+  if (status === 401 || status === 403 || code === 'TERMINAL_AUTH_REQUIRED') return 'unauthorized'
+  return 'unavailable'
+}
+
+export const useExternalTerminalStore = defineStore('external-terminal', () => {
   const user = useUserStore()
   const targets = ref([]), hosts = ref([]), selected = ref(null), error = ref(''), busy = ref(false)
-  const refreshing = ref(false), loaded = ref(false), serviceState = ref('idle'), lastError = ref(''), lastCheckedAt = ref(null)
-  const loading = computed(() => refreshing.value || busy.value)
+  const refreshing = ref(false), serviceState = ref('idle')
+  let refreshVersion = 0, refreshAbort = null
   const localProcesses = ref([]), localSessions = ref([]), localDiscovery = ref({ status: 'idle' })
-  const selectedTargetBinding = ref(null)
   const localSetup = ref({ status: 'idle' }), localSetupBusy = ref(false), localProductAction = ref({ status: 'idle' })
   const localSessionOpening = ref(false)
   let localSessionOpenSequence = 0
@@ -32,58 +58,14 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
   let timer = 0, localDiscoveryTimer = 0, consumers = 0, running = false
   let localDiscoverySequence = 0, localDiscoveryController = null, localDiscoveryLastAttemptAt = 0
   let localWatchSequence = 0, localWatchController = null, localWatchStop = null, localWatchStreamId = '', localWatchEventSequence = 0, localWatchBinding = ''
-  const readers = new Set()
   let selectionGate = null
+  const readers = new Set()
+  const readCount = ref(0), loaded = ref(false), lastCheckedAt = ref(null)
+  const detailLoadingKey = ref(null)
+  let detailTask = null
   const key = value => value ? `${value.targetId}:${value.instanceId}` : ''
-  const bindingKey = value => value ? JSON.stringify([value.targetId, value.hostEpoch ?? null, value.instanceId ?? null, value.targetGeneration ?? null]) : null
   const selectedKey = computed(() => key(selected.value))
   const pane = computed(() => panes.value[selectedKey.value] || null)
-  const selectedTargetId = computed(() => selected.value?.targetId ?? null)
-  const selectedTarget = computed(() => targets.value.find(target => target.targetId === selectedTargetId.value) || null)
-  const hostLocationById = computed(() => new Map(hosts.value
-    .filter(host => host?.hostId && ['local', 'remote'].includes(host.location))
-    .map(host => [host.hostId, host.location])))
-  const locationOfTarget = target => ['local', 'remote'].includes(target?.location)
-    ? target.location : hostLocationById.value.get(target?.hostId) || null
-  const connectedHosts = computed(() => hosts.value.filter(host => host.connectionState === 'connected'))
-  const localHosts = computed(() => hosts.value.filter(host => host.location === 'local'))
-  const remoteHosts = computed(() => hosts.value.filter(host => host.location === 'remote'))
-  const onlineTargets = computed(() => targets.value.filter(target => target.connectionState === 'connected'))
-  const onlineCount = computed(() => onlineTargets.value.length)
-  const localTargets = computed(() => targets.value.filter(target => locationOfTarget(target) === 'local'))
-  const remoteTargets = computed(() => targets.value.filter(target => locationOfTarget(target) === 'remote'))
-  const localConnected = computed(() => localTargets.value.some(target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason))
-  const remoteConnected = computed(() => remoteTargets.value.some(target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason))
-  const claudeTargets = computed(() => targets.value.filter(target => /claude/i.test(String(target.kind || ''))))
-  const claudeConnected = computed(() => claudeTargets.value.some(target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason))
-  const claudeUnsupportedReason = computed(() => claudeTargets.value.find(target => target.unsupportedReason)?.unsupportedReason || '')
-  const localMonitorActive = computed(() => localHosts.value.some(host => host.connectionState === 'connected') ||
-    localTargets.value.some(target => target.connectionState === 'connected'))
-  const localObservationActive = computed(() => enabledLocalObservationProducts(localSetup.value, user.currentUser?.id).length > 0)
-  const targetEvents = computed(() => pane.value?.events || [])
-  const eventsCursor = computed(() => pane.value?.liveCursorToken || '')
-  const eventsGap = computed(() => Boolean(pane.value?.gap))
-  const eventsHasMore = computed(() => Boolean(pane.value?.liveHasMore || pane.value?.historyHasMore))
-  const eventsLoading = computed(() => Boolean(pane.value?.historyLoading))
-  const eventsError = computed(() => pane.value?.error || '')
-  const groupedOnlineCli = computed(() => {
-    const groups = new Map()
-    for (const target of onlineTargets.value) {
-      const kind = String(target.kind || 'terminal').toLowerCase()
-      const group = groups.get(kind) || { kind, targets: [] }
-      group.targets.push(target); groups.set(kind, group)
-    }
-    return [...groups.values()]
-  })
-  const groupedLocalCli = computed(() => {
-    const groups = new Map()
-    for (const session of liveLocalSessions.value) {
-      const kind = session.agentKind
-      const group = groups.get(kind) || { kind, targets: [] }
-      group.targets.push(session); groups.set(kind, group)
-    }
-    return [...groups.values()]
-  })
   function ensurePane(target) { return panes.value[key(target)] ||= createTerminalPane(target) }
   function account() { return user.captureSession() }
   function accountCurrent(was) {
@@ -133,72 +115,33 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     abortLocalDiscoveryRequest()
   }
   async function read(fn) {
-    const controller = new AbortController(); readers.add(controller)
-    try { return await fn(controller.signal) } finally { readers.delete(controller) }
+    const controller = new AbortController(); readers.add(controller); readCount.value++
+    try { return await fn(controller.signal) } finally { readers.delete(controller); readCount.value-- }
   }
   function setSelectGate(gate) { selectionGate = typeof gate === 'function' ? gate : null }
   function select(target, load = true) {
     if (target != null && selectionGate && selectionGate(target) === false) return false
-    const nextBinding = target ? bindingKey(target) : null
-    if (selectedTargetBinding.value !== nextBinding) clearSelectedTargetEvents()
     if (pane.value) pane.value.historyLoading = false
     ++generation; ++detailSequence; ++historySequence
     abortReaders() // GET transport only. Never sends a control/cancel command.
     selected.value = target ? { targetId: target.targetId, instanceId: target.instanceId } : null
-    selectedTargetBinding.value = nextBinding
     if (target) { ensurePane(target); if (load) refreshDetail().catch(() => {}) }
     return true
   }
-  function selectTarget(target) {
-    const accepted = select(target, false)
-    return accepted ? target?.targetId ?? null : false
-  }
-  function clearSelectedTargetEvents() {
-    abortReaders(); ++detailSequence; ++historySequence
-    selectedTargetBinding.value = null
-    for (const state of Object.values(panes.value)) resetTerminalPages(state)
-  }
-  async function loadTargetEvents(target, { append = false } = {}) {
-    const captured = account()
-    if (!target?.targetId || !captured.token || captured.owner == null) return false
-    if (selected.value?.targetId !== target.targetId || selected.value?.instanceId !== target.instanceId || selectedTargetBinding.value !== bindingKey(target)) select(target, false)
-    const state = ensurePane(target)
-    if (!samePageBinding(state.detail, target)) {
-      resetTerminalPages(state); state.draft = ''
-      state.detail = target
-      if (state.pending && !['accepted', 'rejected', 'interrupted'].includes(state.pending.state)) state.pending.state = 'unknown'
-    } else state.detail = target
-    const ticket = generation, request = ++historySequence
-    const current = () => accountCurrent(captured) && ticket === generation && request === historySequence &&
-      sameExternalTarget(target, selected.value) && selectedTargetBinding.value === bindingKey(target) && samePageBinding(state.detail, target)
-    if (append) return loadMoreHistory()
-    state.historyLoading = true; state.error = ''
-    try {
-      const response = await read(signal => terminalAPI.getTargetEvents(target.targetId, {
-        hostEpoch: target.hostEpoch, instanceId: target.instanceId, targetGeneration: target.targetGeneration,
-        cursor: state.historyInitialized ? state.liveCursorToken : '', limit: 50, token: captured.token, signal
-      }))
-      const page = terminalData(response)
-      if (!current()) return false
-      return mergeTerminalPage(state, page, { initial: !state.historyInitialized })
-    } catch (error) {
-      if (current() && error.name !== 'AbortError') state.error = error.message
-      return false
-    } finally { if (current()) state.historyLoading = false }
-  }
-  function reset() {
+  function clear() {
+    ++refreshVersion; refreshing.value = false
+    if (refreshAbort) { refreshAbort.abort(); refreshAbort = null }
+    serviceState.value = user.isLoggedIn ? 'idle' : 'unauthorized'
     cancelLocalSessionOpen()
-    ++generation; ++listSequence; ++hostSequence; ++detailSequence; ++historySequence; ++localDiscoverySequence
-    stopLocalDiscoveryWatch()
-    clearTimeout(localDiscoveryTimer); localDiscoveryTimer = 0; localDiscoveryLastAttemptAt = 0
-    abortReaders(); abortLocalDiscoveryRequest(); selected.value = null; selectedTargetBinding.value = null
-    targets.value = []; hosts.value = []; localProcesses.value = []; localSessions.value = []; localDiscovery.value = { status: 'idle' }
+    stopLocalDiscoveryWatch(); stopLocalPolling()
+    localProcesses.value = []; localSessions.value = []; localDiscovery.value = { status: 'idle' }
     ++localSetupSequence; localSetup.value = { status: 'idle' }; localProductAction.value = { status: 'idle' }
     suppressedLocalProducts.clear(); localInstallErrors = {}; localSharedRevocationStatus = ''
-    panes.value = {}; error.value = ''; busy.value = false
-    loaded.value = false; serviceState.value = 'idle'; lastError.value = ''; lastCheckedAt.value = null; refreshing.value = false
+    ++generation; ++listSequence; ++hostSequence; ++detailSequence; ++historySequence
+    abortReaders(); selected.value = null
+    targets.value = []; hosts.value = []; panes.value = {}; error.value = ''; busy.value = false
+    loaded.value = false; lastCheckedAt.value = null
   }
-  const clear = reset
   watch(() => [user.currentUser?.id, user.token, user.captureSession().revision], () => {
     clear()
     if (consumers > 0 && isForeground()) { refreshLocalSetup(); refreshLocalProcesses() }
@@ -516,15 +459,14 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
         projection = await terminalAPI.localDiscoverySetup({ token: captured.token, products: [...LOCAL_OBSERVATION_PRODUCT_IDS] })
       } catch (e) {
         // A proved full revoke must not regress merely because an additional read is unavailable.
-        const coversLegacy = LOCAL_OBSERVATION_PRODUCT_IDS.every(kind => localProducts.includes(kind))
         if (!accountCurrent(captured)) return false
-        if ((legacyRevoke || coversLegacy) && ['revoked', 'revocation_pending'].includes(result.status)) {
+        if (sharedRevoke && ['revoked', 'revocation_pending'].includes(result.status)) {
           if (!applyLocalSetupProjection(result, captured)) return false
           localSetup.value = { ...localSetup.value, authorized: false, authorizationEpoch: null }
           await reconcileLocalDiscoveryWatch(captured)
           if (!accountCurrent(captured)) return false
           localDiscovery.value = { status: result.status }
-          return legacyRevoke ? result.status === 'revoked' : selectedProductsRevoked(result)
+          return legacyRevoke ? result.status === 'revoked' && !result.cleanupPending : selectedProductsRevoked(result)
         }
         throw e
       }
@@ -539,7 +481,7 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       if (!enabledProducts.length) localDiscovery.value = { status: localSetup.value.status }
       else if (!localWatchStop) await refreshLocalProcesses()
       if (!accountCurrent(captured)) return false
-      return legacyRevoke ? result.status === 'revoked' : selectedProductsRevoked(projection)
+      return legacyRevoke ? result.status === 'revoked' && !result.cleanupPending : selectedProductsRevoked(projection)
     } catch (e) {
       if (accountCurrent(captured)) {
         localProductAction.value = { ...result, status: 'unavailable', action: 'revoke', selectedProducts: requestedProducts }
@@ -555,47 +497,31 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     const captured = account(), request = ++listSequence
     if (!captured.token || captured.owner == null) return
     try {
-      const response = await read(signal => terminalAPI.listTargets({ token: captured.token, signal }))
-      const data = terminalData(response)
+      const data = await read(signal => terminalAPI.list({ token: captured.token, signal }))
       if (!accountCurrent(captured) || request !== listSequence) return
-      const previousTargets = targets.value
-      const nextTargets = Array.isArray(data?.targets) ? data.targets : []
-      const previous = previousTargets.find(target => target.targetId === selected.value?.targetId)
-      targets.value = nextTargets; error.value = ''; lastError.value = ''
+      const previous = selectedTarget.value
+      targets.value = data.targets || []; error.value = ''
       loaded.value = true; serviceState.value = 'ready'; lastCheckedAt.value = new Date().toISOString()
-      if (selected.value) {
-        const matched = targets.value.find(target => target.targetId === selected.value.targetId)
-        if (!matched) select(null, false)
-        else if (!sameExternalTarget(matched, selected.value)) select(matched)
-        else if (previous && !samePageBinding(previous, matched)) {
-          ++generation; ++detailSequence; ++historySequence; abortReaders()
-          const state = pane.value
-          selectedTargetBinding.value = bindingKey(matched)
-          if (state) {
-            resetTerminalPages(state); state.historyLoading = false; state.detail = matched; state.draft = ''
-            if (state.pending && !['accepted', 'rejected', 'interrupted'].includes(state.pending.state)) state.pending.state = 'unknown'
-          }
-        }
+      const matched = targets.value.find(t => t.targetId === selected.value?.targetId)
+      if (selected.value && !matched) select(null, false)
+      if (matched && (!sameExternalTarget(matched, selected.value) || previous && !samePageBinding(previous, matched))) {
+        const state = ensurePane(matched); resetTerminalPages(state); state.draft = ''
+        if (state.pending && !['accepted', 'rejected', 'interrupted'].includes(state.pending.state)) state.pending.state = 'unknown'
+        select(matched)
       }
     } catch (e) {
       if (accountCurrent(captured) && request === listSequence && e.name !== 'AbortError') {
-        error.value = e.message; lastError.value = e.message; loaded.value = true; lastCheckedAt.value = new Date().toISOString()
-        const status = e.status || e.response?.status
-        const code = e.code || e.response?.data?.code || ''
-        serviceState.value = status === 503 || /TERMINAL_DISABLED/i.test(code + ' ' + e.message) ? 'disabled'
-          : status === 401 || status === 403 ? 'unauthorized' : 'unavailable'
-        targets.value = []; hosts.value = []; selected.value = null; selectedTargetBinding.value = null; panes.value = {}
-        clearSelectedTargetEvents()
+        error.value = e.message; loaded.value = true; serviceState.value = classifyTerminalError(e)
+        lastCheckedAt.value = new Date().toISOString()
       }
     }
   }
-  async function refreshDetail() {
+  async function readSelectedDetail() {
     const target = selected.value, captured = account(), ticket = generation, request = ++detailSequence
     if (!target || !captured.token) return
     const current = () => accountCurrent(captured) && ticket === generation && request === detailSequence && sameExternalTarget(target, selected.value)
     try {
-      const detailResponse = await read(signal => terminalAPI.getTarget(target.targetId, { token: captured.token, signal }))
-      const detail = terminalData(detailResponse)
+      const detail = await read(signal => terminalAPI.detail(target.targetId, { token: captured.token, signal }))
       if (!current()) return
       if (!sameExternalTarget(detail, target)) { select(detail); return }
       const state = ensurePane(detail)
@@ -603,15 +529,10 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
         ++historySequence; resetTerminalPages(state); state.historyLoading = false; state.draft = ''
         if (state.pending && !['accepted', 'rejected', 'interrupted'].includes(state.pending.state)) state.pending.state = 'unknown'
       }
-      selectedTargetBinding.value = bindingKey(detail)
       state.detail = detail
       const initial = !state.historyInitialized
-      state.historyLoading = true
-      const pageResponse = await read(signal => terminalAPI.getTargetEvents(target.targetId, {
-        hostEpoch: detail.hostEpoch, instanceId: detail.instanceId, targetGeneration: detail.targetGeneration,
-        cursor: initial ? '' : state.liveCursorToken, limit: 50, token: captured.token, signal
-      }))
-      const page = terminalData(pageResponse)
+      const page = await read(signal => terminalAPI.events(target.targetId, detail.hostEpoch, detail.instanceId,
+        detail.targetGeneration, initial ? '' : state.liveCursorToken, { token: captured.token, signal }))
       if (!current() || !samePageBinding(state.detail, detail) || !mergeTerminalPage(state, page, { initial })) return
       const commands = await read(signal => terminalAPI.receipts(target.targetId, { token: captured.token, signal }))
       if (!current()) return
@@ -619,15 +540,26 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
         (r.instanceId === detail.instanceId && r.targetGeneration === detail.targetGeneration))
       const pendingReceipt = state.pending && state.receipts.find(r => r.requestId === state.pending.requestId)
       if (pendingReceipt) state.pending.state = pendingReceipt.status
-      if (current()) state.error = ''
+      state.error = ''
     } catch (e) {
       if (current() && e.name !== 'AbortError') {
         const state = ensurePane(target); state.error = e.message
         state.detail = { ...state.detail, connectionState: 'unknown', capabilities: [] }
       }
-    } finally {
-      if (current()) state.historyLoading = false
     }
+  }
+  // Reuse the pending H read started by select(); do not issue a second reader.
+  function refreshDetail() {
+    if (!selected.value || !account().token) return Promise.resolve()
+    const binding = generation + ':' + selectedKey.value
+    if (detailTask?.binding === binding) return detailTask.promise
+    const promise = readSelectedDetail()
+    detailTask = { binding, promise }; detailLoadingKey.value = binding
+    promise.finally(() => {
+      if (detailTask?.promise === promise) detailTask = null
+      if (detailLoadingKey.value === binding) detailLoadingKey.value = null
+    }).catch(() => {})
+    return promise
   }
   async function loadMoreHistory() {
     const state = pane.value, target = selected.value, captured = account(), ticket = generation
@@ -655,33 +587,9 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     const captured = account(), request = ++hostSequence
     if (!captured.token || captured.owner == null) return
     try {
-      const response = await read(signal => terminalAPI.listHosts({ token: captured.token, signal }))
-      const data = terminalData(response)
-      if (accountCurrent(captured) && request === hostSequence) hosts.value = data?.hosts || []
+      const data = await read(signal => terminalAPI.hosts({ token: captured.token, signal }))
+      if (accountCurrent(captured) && request === hostSequence) hosts.value = data.hosts || []
     } catch (e) { if (accountCurrent(captured) && request === hostSequence && e.name !== 'AbortError') throw e }
-  }
-  async function refresh() {
-    const captured = account()
-    if (!captured.token || captured.owner == null) {
-      reset(); serviceState.value = 'unauthorized'
-      return { ok: false, state: 'unauthorized' }
-    }
-    refreshing.value = true
-    try {
-      const results = await Promise.allSettled([refreshHosts(), refreshList()])
-      if (results.some(result => result.status === 'rejected')) {
-        const failure = results.find(result => result.status === 'rejected').reason
-        if (serviceState.value === 'idle' || serviceState.value === 'ready') {
-          serviceState.value = failure?.status === 503 ? 'disabled' : failure?.status === 401 || failure?.status === 403 ? 'unauthorized' : 'unavailable'
-          lastError.value = failure?.message || 'Terminal service unavailable'
-        }
-      }
-      if (accountCurrent(captured)) {
-        await refreshLocalSetup()
-        if (enabledLocalObservationProducts(localSetup.value, captured.owner).length && !localWatchStop) await refreshLocalProcesses()
-      }
-      return { ok: serviceState.value === 'ready', state: serviceState.value, hosts: hosts.value, targets: targets.value }
-    } finally { if (accountCurrent(captured)) refreshing.value = false }
   }
   async function registerHost(body) {
     const captured = account(); ++hostSequence // Invalidate host reads predating this registration.
@@ -706,7 +614,7 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
     return ticket && accountCurrent(ticket.account) && generation === ticket.generation && sameExternalTarget(ticket, detail) &&
       ticket.hostEpoch === detail.hostEpoch && ticket.targetGeneration === detail.targetGeneration &&
       ticket.expectedTurnId === detail.activeTurnId && ticket.taskState === detail.taskState &&
-      selectedTargetBinding.value === bindingKey(detail) && mayIssueControl(detail, ticket.action)
+      selectedTargetBinding.value === targetBindingKey(detail) && mayIssueControl(detail, ticket.action)
   }
   function hasUnresolvedCommand(state) {
     const unresolved = new Set(['issuing', 'queued', 'dispatched', 'executing', 'unknown'])
@@ -763,14 +671,179 @@ export const useExternalTerminalStore = defineStore('externalTerminal', () => {
       if (!consumers) { clearTimeout(timer); abortReaders(); stopLocalDiscoveryWatch(); stopLocalPolling() }
     }
   }
-  onScopeDispose(() => { selectionGate = null; consumers = 0; clearTimeout(timer); abortReaders(); stopLocalDiscoveryWatch(); stopLocalPolling(); clear() })
-  return { targets, hosts, selected, selectedKey, pane, panes, error, busy, loading, refreshing, loaded, serviceState, lastError, lastCheckedAt,
-    selectedTargetId, selectedTarget, selectedTargetBinding, targetEvents, eventsCursor, eventsGap, eventsHasMore, eventsLoading, eventsError,
-    connectedHosts, localHosts, remoteHosts, onlineTargets, onlineCount, localTargets, remoteTargets, localConnected, remoteConnected,
-    claudeTargets, claudeConnected, claudeUnsupportedReason, localMonitorActive, localObservationActive, groupedOnlineCli, groupedLocalCli, locationOfTarget,
-    localProcesses, localSessions, liveLocalSessions, localDiscovery, localOnlineCount, localLiveSessionCount,
-    localSetup, localSetupBusy, localProductAction, localSessionOpening, refreshLocalSetup, setupLocalObservation, revokeLocalObservation,
-    select, selectTarget, setSelectGate, clear, reset, clearSelectedTargetEvents, refresh, refreshList, refreshLocalProcesses, refreshDetail, loadTargetEvents,
+  onScopeDispose(() => { selectionGate = null; consumers = 0; clearTimeout(timer); clear() })
+  const hostLocationById = computed(() => {
+    const map = new Map()
+    for (const host of hosts.value) {
+      const loc = normalizeLocation(host?.location)
+      if (host?.hostId && loc) map.set(host.hostId, loc)
+    }
+    return map
+  })
+
+  function locationOfTarget(target) {
+    return normalizeLocation(target?.location) || (target?.hostId ? hostLocationById.value.get(target.hostId) || null : null)
+  }
+
+  const connectedHosts = computed(() => hosts.value.filter(host => host.connectionState === 'connected'))
+  const localHosts = computed(() => hosts.value.filter(host => normalizeLocation(host.location) === 'local'))
+  const remoteHosts = computed(() => hosts.value.filter(host => normalizeLocation(host.location) === 'remote'))
+
+  const onlineTargets = computed(() => targets.value.filter(target => target.connectionState === 'connected'))
+  const onlineCount = computed(() => onlineTargets.value.length)
+
+  // Strict location-based grouping from Java TerminalDtos (location: 'local' | 'remote').
+  const localTargets = computed(() => targets.value.filter(target => locationOfTarget(target) === 'local'))
+  const remoteTargets = computed(() => targets.value.filter(target => locationOfTarget(target) === 'remote'))
+
+  const localConnected = computed(() =>
+    localTargets.value.some(
+      target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason
+    )
+  )
+  const remoteConnected = computed(() =>
+    remoteTargets.value.some(
+      target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason
+    )
+  )
+
+  const claudeTargets = computed(() => targets.value.filter(target => isClaudeKind(target.kind)))
+  // Per external-terminal-agent-v1.md, plain Claude Code CLI has no attach control surface
+  // and reports unsupported. Never coerce unsupported or missing targets into "connected".
+  const claudeConnected = computed(() =>
+    claudeTargets.value.some(
+      target => target.connectionState === 'connected' && target.taskState !== 'unsupported' && !target.unsupportedReason
+    )
+  )
+  const claudeUnsupportedReason = computed(
+    () => claudeTargets.value.find(target => target.unsupportedReason)?.unsupportedReason || ''
+  )
+
+  const localMonitorActive = computed(() =>
+    localHosts.value.some(host => host.connectionState === 'connected') ||
+    localTargets.value.some(target => target.connectionState === 'connected') || localOnlineCount.value > 0 || localLiveSessionCount.value > 0
+  )
+
+  const selectedTarget = computed(
+    () => targets.value.find(item => sameExternalTarget(item, selected.value)) || pane.value?.detail || null
+  )
+
+  const groupedOnlineCli = computed(() => {
+    const groups = new Map()
+    for (const target of onlineTargets.value) {
+      const kind = String(target.kind || 'terminal').toLowerCase()
+      const existing = groups.get(kind)
+      if (existing) existing.targets.push(target)
+      else groups.set(kind, { kind, targets: [target] })
+    }
+    return [...groups.values()]
+  })
+
+  const groupedLocalCli = computed(() => {
+    const groups = new Map()
+    for (const session of liveLocalSessions.value) {
+      const kind = session.agentKind
+      const group = groups.get(kind) || { kind, targets: [] }
+      group.targets.push(session); groups.set(kind, group)
+    }
+    return [...groups.values()]
+  })
+  // R views project H's one target/pane state; no second buffer or cursor.
+  const loading = computed(() => readCount.value > 0 || refreshing.value)
+  const lastError = computed(() => error.value)
+  const selectedTargetId = computed(() => selected.value?.targetId ?? null)
+  const selectedTargetBinding = computed(() => targetBindingKey(selectedTarget.value))
+  const targetEvents = computed(() => {
+    const state = pane.value
+    if (!state) return []
+    const cursor = state.follow ? state.liveCursor : state.historyCursor
+    return state.events.filter(event => event.cursor <= cursor)
+  })
+  const eventsCursor = computed(() => pane.value ?
+    (pane.value.follow ? pane.value.liveCursorToken : pane.value.historyCursorToken) : '')
+  const eventsGap = computed(() => Boolean(pane.value?.gap))
+  const eventsHasMore = computed(() => Boolean(pane.value &&
+    (pane.value.follow ? pane.value.liveHasMore : pane.value.historyHasMore)))
+  const eventsLoading = computed(() => Boolean(pane.value?.historyLoading) ||
+    Boolean(selected.value && detailLoadingKey.value === generation + ':' + selectedKey.value))
+  const eventsError = computed(() => pane.value?.error || '')
+
+  function selectTarget(target) { return select(target, false) === false ? null : selected.value?.targetId ?? null }
+  function clearSelectedTargetEvents() {
+    // Clear the selected view only. H retains cached history, draft and pending command.
+    select(null)
+  }
+  function reset() { clear() }
+  async function refresh() {
+    const captured = account()
+    if (!captured.token || captured.owner == null || !user.isLoggedIn) {
+      clear(); serviceState.value = 'unauthorized'
+      return { ok: false, state: 'unauthorized' }
+    }
+    const version = ++refreshVersion
+    if (refreshAbort) refreshAbort.abort()
+    const controller = new AbortController()
+    refreshAbort = controller; readers.add(controller)
+    const current = () => accountCurrent(captured) && version === refreshVersion
+    refreshing.value = true; error.value = ''
+    try {
+      const [hostData, targetData] = await Promise.all([
+        terminalAPI.hosts({ token: captured.token, signal: controller.signal }),
+        terminalAPI.list({ token: captured.token, signal: controller.signal })
+      ])
+      if (!current()) return { ok: false, stale: true }
+      const previous = selectedTarget.value
+      hosts.value = hostData.hosts || []; targets.value = targetData.targets || []
+      const matched = targets.value.find(target => target.targetId === selected.value?.targetId)
+      if (selected.value && !matched) select(null, false)
+      if (matched && (!sameExternalTarget(matched, selected.value) || previous && !samePageBinding(previous, matched))) {
+        const state = ensurePane(matched); resetTerminalPages(state); state.draft = ''
+        if (state.pending && !['accepted', 'rejected', 'interrupted'].includes(state.pending.state)) state.pending.state = 'unknown'
+        select(matched, false)
+      }
+      loaded.value = true; serviceState.value = 'ready'; lastCheckedAt.value = new Date().toISOString()
+      await refreshDetail()
+      if (!current()) return { ok: false, stale: true }
+      await refreshLocalSetup()
+      if (!current()) return { ok: false, stale: true }
+      if (enabledLocalObservationProducts(localSetup.value, captured.owner).length && !localWatchStop) await refreshLocalProcesses()
+      if (!current()) return { ok: false, stale: true }
+      return { ok: true, state: serviceState.value, hosts: hosts.value, targets: targets.value }
+    } catch (failure) {
+      if (!current() || failure.name === 'AbortError') return { ok: false, stale: true }
+      clearSelectedTargetEvents(); hosts.value = []; targets.value = []
+      error.value = failure.message; loaded.value = true; serviceState.value = classifyTerminalError(failure)
+      lastCheckedAt.value = new Date().toISOString()
+      return { ok: false, state: serviceState.value }
+    } finally {
+      readers.delete(controller)
+      if (refreshAbort === controller) refreshAbort = null
+      if (current()) refreshing.value = false
+    }
+  }
+  async function loadTargetEvents(target, { append = false } = {}) {
+    const captured = account()
+    if (!captured.token || captured.owner == null || !user.isLoggedIn) return false
+    if (error.value === 'TERMINAL_TARGET_BINDING_REQUIRED') error.value = ''
+    if (!target?.targetId || !target.instanceId || !target.hostEpoch || target.targetGeneration == null) {
+      clearSelectedTargetEvents(); error.value = 'TERMINAL_TARGET_BINDING_REQUIRED'; return false
+    }
+    const same = sameExternalTarget(target, selected.value)
+    if (!same && select(target) === false) return false
+    const ticket = generation
+    if (append && same && pane.value?.historyInitialized) await loadMoreHistory()
+    else await refreshDetail()
+    return accountCurrent(captured) && ticket === generation && sameExternalTarget(target, selected.value)
+  }
+  return { targets, hosts, selected, selectedKey, pane, panes, error, busy, select, clear, refreshList, refreshDetail,
     loadMoreHistory, followLive, hasUnresolvedCommand, refreshHosts, registerHost, revokeHost,
-    confirmation, confirmationCurrent, issue, revokeSelectedGrant, openLocalSession, cancelLocalSessionOpen, observe }
+    confirmation, confirmationCurrent, issue, revokeSelectedGrant, observe,
+    loading, refreshing, loaded, serviceState, lastError, lastCheckedAt, selectedTargetId, selectedTargetBinding, selectedTarget,
+    targetEvents, eventsCursor, eventsGap, eventsHasMore, eventsLoading, eventsError,
+    connectedHosts, localHosts, remoteHosts, onlineTargets, onlineCount, localTargets, remoteTargets,
+    localConnected, remoteConnected, claudeTargets, claudeConnected, claudeUnsupportedReason,
+    localMonitorActive, groupedOnlineCli, groupedLocalCli, locationOfTarget, selectTarget, clearSelectedTargetEvents, refresh, loadTargetEvents, reset,
+    localProcesses, localSessions, liveLocalSessions, localDiscovery, localOnlineCount, localLiveSessionCount, refreshLocalProcesses,
+    localSetup, localSetupBusy, localProductAction, localSessionOpening, refreshLocalSetup, setupLocalObservation, revokeLocalObservation,
+    setSelectGate, openLocalSession, cancelLocalSessionOpen }
 })

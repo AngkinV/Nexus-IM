@@ -90,6 +90,53 @@ def _headers(cfg: ProviderConfig) -> dict:
     return headers
 
 
+def normalize_reasoning_capability(row: dict, model: str, *, anthropic: bool) -> dict:
+    """Project only model-bound Anthropic ModelInfo.capabilities.effort evidence."""
+    result = {'reasoningCapability': None, 'supportedReasoningEfforts': None, 'unreportedReasoningEfforts': None,
+              'reasoningEffortSource': 'not_reported', 'reasoningEffortStatus': 'unreported'}
+    if not anthropic:
+        return result
+
+    def invalid():
+        return {**result, 'reasoningEffortStatus': 'invalid_report'}
+
+    if (type(row) is not dict or type(model) is not str or row.get('id') != model
+            or not model.strip() or len(model) > 512 or any(ord(c) < 32 for c in model)):
+        return invalid()
+    capabilities = row.get('capabilities')
+    if capabilities is None:
+        return result
+    if type(capabilities) is not dict:
+        return invalid()
+    effort = capabilities.get('effort')
+    if effort is None:
+        return result
+    # SDK protocol enums are NOT model support. Require the actual per-level schema.
+    levels = ('low', 'medium', 'high', 'xhigh', 'max')
+    required = {'supported', 'low', 'medium', 'high', 'max'}
+    if (type(effort) is not dict or not required <= set(effort)
+            or set(effort) - (required | {'xhigh'}) or type(effort['supported']) is not bool):
+        return invalid()
+    supported, unreported = [], []
+    for level in levels:
+        value = effort.get(level)
+        if level == 'xhigh' and value is None:  # optional / unreported, not inferred false
+            unreported.append(level)
+            continue
+        if (type(value) is not dict or set(value) != {'supported'}
+                or type(value['supported']) is not bool):
+            return invalid()
+        if value['supported']:
+            supported.append(level)
+    if not effort['supported'] and supported:
+        return invalid()
+    declaration = {'model': model, 'supportedReasoningEfforts': supported, 'source': 'provider_reported',
+                   'unreportedReasoningEfforts': unreported}
+    return {'reasoningCapability': declaration, 'supportedReasoningEfforts': supported,
+            'unreportedReasoningEfforts': unreported, 'reasoningEffortSource': 'provider_reported',
+            'reasoningEffortStatus': 'supported' if supported else 'unreported' if unreported else 'unsupported'}
+
+
 def _runtime_capacities(row: dict, *, gemini: bool) -> dict:
     """Only explicit positive-integer fields in this supplier row are evidence.
     Do not infer a combined window from independent input/output limits or from
@@ -143,7 +190,8 @@ async def catalog(provider: dict | None, *, projection: str = 'picker') -> dict:
                     output_limit = row.get('outputTokenLimit' if gemini else 'max_tokens')
                     entry = {'id':model,'chat':chat,'embedding':embed,
                         'maxInputTokens': input_limit if type(input_limit) is int and input_limit > 0 else None,
-                        'maxOutputTokens': output_limit if type(output_limit) is int and output_limit > 0 else None}
+                        'maxOutputTokens': output_limit if type(output_limit) is int and output_limit > 0 else None,
+                        **normalize_reasoning_capability(row, model, anthropic=anthropic)}
                     if projection == 'runtime':
                         entry.update(_runtime_capacities(row, gemini=gemini))
                     result['models'].append(entry)

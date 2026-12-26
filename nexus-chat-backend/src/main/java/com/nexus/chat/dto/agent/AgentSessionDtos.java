@@ -22,11 +22,18 @@ public final class AgentSessionDtos {
     @Data
     public static class SessionView {
         private com.nexus.chat.service.agent.scope.ScopeDtos.Binding scope;
+        /** Scope reads can be denied after a committed deletion tombstone; never return old grants. */
+        private boolean scopeUnavailable;
+        /** True only while this owned session's tombstone is awaiting cleanup retry. */
+        private boolean deletePending;
         private Long boundChatId;
         /** Server-only projection of the persisted lifecycle fact, never a client flag or grant. */
         @com.fasterxml.jackson.annotation.JsonIgnore
         private Integer scopeContractVersion;
         private String sessionId;
+        /** Hierarchy metadata only; existing service projections leave both fields null. */
+        private String parentSessionId;
+        private String originRunId;
         private String title;
         private String createdAt;
         private String updatedAt;

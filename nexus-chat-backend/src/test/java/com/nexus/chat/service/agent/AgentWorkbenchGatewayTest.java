@@ -407,6 +407,7 @@ class AgentWorkbenchGatewayTest {
             selection.setProviderId(19L); selection.setScopeConfirmed(true); selection.setExpectedBindingVersion(1L);
             var receipt = com.nexus.chat.agent.AgentScopeWireFixture.scope(7L, "as_test", "run_local_01");
             when(runs.list(7L, "as_test")).thenReturn(List.of(Map.of("runId", "run_local_01")));
+            when(runs.messageProviderForResume(7L, "as_test", "run_local_01", 19L)).thenReturn(19L);
             when(runs.resumeWriter(eq(7L), eq("as_test"), eq("run_local_01"), anyString(), any()))
                     .thenReturn(new AgentRunService.ResumeLease("lease_b", receipt));
             doAnswer(i -> { ((OutputStream) i.getArgument(7)).write(frame.getBytes(StandardCharsets.UTF_8)); return null; })

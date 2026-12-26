@@ -56,6 +56,8 @@ class TerminalConnectorTest(TestCase):
         class Socket:
             sock = object()
             closed = False
+            control_authorized = False
+            control_transport_allowed = True
 
             def connect(self):
                 pass
@@ -67,9 +69,9 @@ class TerminalConnectorTest(TestCase):
                 methods.append(method)
                 if method == "initialize":
                     return {"userAgent": "fixture-codex", "codexHome": "/fixture", "platformFamily": "unix", "platformOs": "macos"}
-                if method == "thread/list":
-                    return {"data": [], "nextCursor": None}
-                raise AssertionError("Only the locked initialize/list reads are supported")
+                if method == "thread/loaded/list":
+                    return {"data": [f"thread_{i}" for i in range(16)], "nextCursor": None}
+                raise AssertionError("Only the locked initialize/loaded-list reads are supported")
 
             def close(self):
                 self.sock, self.closed = None, True
@@ -84,7 +86,9 @@ class TerminalConnectorTest(TestCase):
         ids = [f"thread_{i}" for i in range(16)]
         env = {"NEXUS_TERMINAL_BASE_URL": "http://127.0.0.1:8080",
                "NEXUS_TERMINAL_HOST_ID": "host_1", "NEXUS_TERMINAL_HOST_TOKEN": "fixture-only-" * 4,
-               "CODEX_APP_SERVER_WS_URL": "ws://127.0.0.1:9000", "CODEX_THREAD_IDS": ",".join(ids)}
+               "CODEX_APP_SERVER_WS_URL": "ws://127.0.0.1:9000", "CODEX_THREAD_IDS": ",".join(ids),
+               "CODEX_PROTOCOL_COMMIT": connector.PROTOCOL_COMMIT,
+               "CODEX_ALLOWED_USER_AGENTS": json.dumps(["fixture-codex"])}
         output = io.StringIO()
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(connector.time, "monotonic", side_effect=lambda: now[0]), \
@@ -94,7 +98,7 @@ class TerminalConnectorTest(TestCase):
                 patch.object(connector, "EventBuffer", return_value=buffer), redirect_stderr(output):
             connector.run()
         self.assertEqual(["/api/terminal-connector/connect"], posts)
-        self.assertEqual(["initialize", "thread/list"], methods)
+        self.assertEqual(["initialize", "thread/loaded/list"], methods)
         self.assertTrue(ws.closed)
         self.assertEqual(set(ids), buffer.gaps)
         gaps = [event for event in buffer.items if event["taskState"] == "unknown"]
@@ -130,8 +134,8 @@ def hello():
 
 
 def ready_adapter():
-    ws = WireSocket([{"id": 0, "result": hello()}, {"id": 1, "result": {"data": [{"id": "thread_1", "name": "Fixture thread"}], "nextCursor": None}}])
-    adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]])
+    ws = WireSocket([{"id": 0, "result": hello()}, {"id": 1, "result": {"data": ["thread_1"], "nextCursor": None}}])
+    adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]], observation_only=False)
     assert adapter.handshake()
     return ws, adapter
 
@@ -152,7 +156,7 @@ class CodexPinnedAdapterTest(TestCase):
         self.assertTrue(adapter.ready)
         self.assertEqual([
             {"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "nexus-terminal-connector", "version": "1.0.0"}, "capabilities": {"experimentalApi": False}}},
-            {"method": "initialized"}, {"id": 1, "method": "thread/list", "params": {}}
+            {"method": "initialized"}, {"id": 1, "method": "thread/loaded/list", "params": {"limit": 16}}
         ], ws.sent)
         self.assertTrue(all("jsonrpc" not in row for row in ws.sent))
 
@@ -160,7 +164,7 @@ class CodexPinnedAdapterTest(TestCase):
         for field in ("userAgent", "codexHome", "platformFamily", "platformOs"):
             result = hello(); result.pop(field)
             ws = WireSocket([{"id": 0, "result": result}])
-            adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]])
+            adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]], observation_only=False)
             self.assertFalse(adapter.handshake()); self.assertFalse(adapter.ready)
             self.assertEqual([], connector.thread_snapshot(managed_thread(), "instance_1", adapter)["capabilities"])
         for commit, agents in (("unknown-commit", [hello()["userAgent"]]), (connector.PROTOCOL_COMMIT, [])):
@@ -173,9 +177,9 @@ class CodexPinnedAdapterTest(TestCase):
 
     def test_control_transport_must_be_explicitly_enabled(self):
         ws = WireSocket([{"id": 0, "result": hello()},
-                         {"id": 1, "result": {"data": [{"id": "thread_1"}], "nextCursor": None}}],
+                         {"id": 1, "result": {"data": ["thread_1"], "nextCursor": None}}],
                         experimental_ws=False)
-        adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]])
+        adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]], observation_only=False)
         self.assertFalse(adapter.handshake())
         self.assertTrue(adapter.initialized)  # Observation handshake remains available.
         self.assertEqual("CODEX_CONTROL_TRANSPORT_NOT_ALLOWED", adapter.reason)
@@ -187,15 +191,15 @@ class CodexPinnedAdapterTest(TestCase):
 
     def test_unsupported_server_request_during_handshake_is_sticky_readonly(self):
         ws = WireSocket([{"id": 0, "result": hello()},
-                         {"id": 1, "result": {"data": [{"id": "thread_1"}], "nextCursor": None}}])
-        adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]])
+                         {"id": 1, "result": {"data": ["thread_1"], "nextCursor": None}}])
+        adapter = connector.CodexAdapter(ws, connector.PROTOCOL_COMMIT, [hello()["userAgent"]], observation_only=False)
         def latch_unsupported(method, params):
             if method == "codex/server-request-unsupported":
                 adapter.readonly("CODEX_SERVER_REQUEST_UNSUPPORTED")
         ws.on_notification = latch_unsupported
         request = ws.request
         def request_with_unsupported(method, params, deadline=None):
-            if method == "thread/list":
+            if method == "thread/loaded/list":
                 ws._reject_server_request({"id": "server_1", "method": "unsupported/approval", "params": {"threadId": "thread_1"}})
             return request(method, params, deadline)
         ws.request = request_with_unsupported

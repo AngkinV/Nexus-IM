@@ -22,9 +22,90 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     const sessionId = ref(null), attachments = ref([]), tasks = ref([])
     const handoffNotice = ref(null)
     const chatSyncRecords = ref({})
+    const emptyCandidates = () => ({
+        items: [], nextCursor: null, hasMore: false, limit: 20, type: 'all', query: '',
+        directoryVersion: null, loaded: false, loading: false, error: '', staleReset: false
+    })
     const scopeSelection = ref(emptyScope()), scopeConfirmed = ref(false), bindingVersion = ref(null), sessionGeneration = ref(null)
     const scopeResources = ref({ contacts: [], groups: [] }), scopeError = ref(''), scopeLoading = ref(false)
-    let scopeRead = 0, scopeEdit = 0, firstIntent = null
+    const scopeCandidates = ref(emptyCandidates()), scopeCandidateCache = ref({}), scopeHistoryMode = ref('all')
+    let scopeRead = 0, scopeEdit = 0, firstIntent = null, candidateRead = 0, candidateGeneration = 0
+    const CURSOR_REASONS = new Set(['cursor_unknown', 'cursor_foreign', 'cursor_mismatch', 'cursor_expired', 'cursor_stale'])
+    function normalizeCandidate(item) {
+        const type = item?.type === 'group' ? 'group' : 'contact'
+        const id = Number(item?.id)
+        const chatId = item?.chatId == null ? null : Number(item.chatId)
+        const displayName = typeof item?.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : null
+        const username = typeof item?.username === 'string' && item.username.trim() ? item.username.trim() : null
+        const label = displayName || username || (typeof item?.label === 'string' ? item.label : '')
+        const hasChat = typeof item?.hasChat === 'boolean' ? item.hasChat : chatId != null
+        return { type, id, chatId, displayName, username, avatarUrl: item?.avatarUrl ?? null, hasChat, label }
+    }
+    function cacheCandidates(list) {
+        const next = { ...scopeCandidateCache.value }
+        for (const item of list) next[`${item.type}:${item.id}`] = item
+        scopeCandidateCache.value = next
+    }
+    function syncResourcesFromCandidates(list, replace = false) {
+        const contacts = replace ? new Map() : new Map(scopeResources.value.contacts.map(item => [String(item.id), item]))
+        const groups = replace ? new Map() : new Map(scopeResources.value.groups.map(item => [String(item.id), item]))
+        for (const item of list) {
+            const entry = { type: item.type, id: item.id, chatId: item.chatId, label: item.label, displayName: item.displayName, username: item.username, avatarUrl: item.avatarUrl, hasChat: item.hasChat }
+            ;(item.type === 'group' ? groups : contacts).set(String(item.id), entry)
+        }
+        scopeResources.value = { contacts: [...contacts.values()], groups: [...groups.values()] }
+    }
+    function setScopeHistoryMode(mode) {
+        scopeHistoryMode.value = ['day', 'week', 'all', 'custom'].includes(mode) ? mode : 'all'
+    }
+    async function loadScopeCandidates({ query = '', type = 'all', limit = 20, cursor = null, append = false, callerCurrent = () => true, _retried = false } = {}) {
+        if (!callerCurrent()) return null
+        const gen = candidateGeneration, read = ++candidateRead, account = auth.captureSession()
+        const valid = () => gen === candidateGeneration && read === candidateRead && sameAccountSession(account, auth.captureSession()) && callerCurrent()
+        const cleanQuery = typeof query === 'string' ? query.slice(0, 128) : ''
+        const cleanType = ['all', 'contact', 'group'].includes(type) ? type : 'all'
+        const cleanLimit = Number.isInteger(limit) && limit >= 1 && limit <= 50 ? limit : 20
+        scopeCandidates.value = {
+            ...scopeCandidates.value,
+            query: cleanQuery, type: cleanType, limit: cleanLimit,
+            loading: true, error: '',
+            staleReset: append && !_retried ? false : scopeCandidates.value.staleReset
+        }
+        try {
+            const data = agentData(await agentAPI.scopeCandidates({ query: cleanQuery, type: cleanType, limit: cleanLimit, cursor: append ? cursor : null }))
+            if (!valid()) return null
+            if (!Array.isArray(data?.items) || typeof data?.hasMore !== 'boolean') throw new Error('Invalid scope candidates')
+            const pageItems = data.items.map(normalizeCandidate)
+            cacheCandidates(pageItems)
+            const existing = append ? scopeCandidates.value.items : []
+            const seen = new Set(existing.map(item => `${item.type}:${item.id}`))
+            const merged = [...existing, ...pageItems.filter(item => !seen.has(`${item.type}:${item.id}`))]
+            syncResourcesFromCandidates(merged, !append && !cleanQuery.trim() && cleanType === 'all')
+            scopeCandidates.value = {
+                items: merged,
+                nextCursor: data.nextCursor ?? null,
+                hasMore: Boolean(data.hasMore && data.nextCursor),
+                limit: data.limit ?? cleanLimit,
+                type: data.type ?? cleanType,
+                query: cleanQuery,
+                directoryVersion: data.directoryVersion ?? null,
+                loaded: true,
+                loading: false,
+                error: '',
+                staleReset: _retried
+            }
+            return scopeCandidates.value
+        } catch (error) {
+            if (!valid()) return null
+            const reason = String(error?.response?.data?.reason || error?.reason || '')
+            if (append && cursor && !_retried && CURSOR_REASONS.has(reason)) {
+                return loadScopeCandidates({ query: cleanQuery, type: cleanType, limit: cleanLimit, cursor: null, append: false, callerCurrent, _retried: true })
+            }
+            const message = error?.response?.data?.message || reason || error?.message || 'Failed to load candidates'
+            scopeCandidates.value = { ...scopeCandidates.value, loading: false, error: message, nextCursor: CURSOR_REASONS.has(reason) ? null : scopeCandidates.value.nextCursor, hasMore: CURSOR_REASONS.has(reason) ? false : scopeCandidates.value.hasMore }
+            throw error
+        }
+    }
     function scopeTicket() { return { owner: agentOwnerId(), session: sessionId.value, edit: scopeEdit } }
     function scopeCurrent(ticket) { return ticket.owner === agentOwnerId() && ticket.session === sessionId.value && ticket.edit === scopeEdit }
     // A first-send intent belongs to the selection the user confirmed before any
@@ -34,12 +115,12 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
         if (owner !== agentOwnerId()) throw new Error('The workspace has changed')
         const selection = normalizeScope(scopeSelection.value)
         if (selection.targets.length && !scopeConfirmed.value) throw new Error('Confirm the scope before sending')
-        firstIntent = { owner: agentOwnerId(), edit: scopeEdit, selection, confirmed: scopeConfirmed.value }
+        firstIntent = { owner: agentOwnerId(), edit: scopeEdit, selection, confirmed: scopeConfirmed.value, historyMode: scopeHistoryMode.value }
         return firstIntent
     }
     function restoreFirstScope(intent, sid) {
         if (firstIntent !== intent || intent.owner !== agentOwnerId() || !sid || sessionId.value !== sid || intent.edit !== scopeEdit) throw new Error('The workspace has changed')
-        setScope(intent.selection); scopeConfirmed.value = intent.confirmed; firstIntent = null
+        setScope(intent.selection); setScopeHistoryMode(intent.historyMode); scopeConfirmed.value = intent.confirmed; firstIntent = null
     }
     watch(scopeSelection, () => { scopeConfirmed.value = false; ++scopeEdit }, { deep: true, flush: 'sync' })
     function invalidateScope() { scopeConfirmed.value = false; bindingVersion.value = null }
@@ -68,6 +149,11 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
             if (!valid()) return
             if (!Array.isArray(resources?.contacts) || !Array.isArray(resources?.groups)) throw new Error('Invalid scope resources')
             scopeResources.value = resources
+            cacheCandidates([...resources.contacts, ...resources.groups].map(normalizeCandidate))
+            if (typeof agentAPI.scopeCandidates === 'function') {
+                await loadScopeCandidates({ query: scopeCandidates.value.query || '', type: scopeCandidates.value.type || 'all', limit: scopeCandidates.value.limit || 20, cursor: null, append: false, callerCurrent: valid }).catch(() => {})
+                if (!valid()) return
+            }
             if (!sid) return
             const binding = agentData(await agentAPI.getScope(sid))
             if (!valid() || edit !== scopeEdit) return
@@ -158,7 +244,11 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
             tasks.value = []
             if (ownerChanged || handoffNotice.value?.sid !== sid) handoffNotice.value = null
             if (ownerChanged) chatSyncRecords.value = {}
-            ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); sessionGeneration.value = null
+            ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); sessionGeneration.value = null; scopeHistoryMode.value = 'all'
+            if (ownerChanged) {
+                ++candidateGeneration; ++candidateRead
+                scopeCandidates.value = emptyCandidates(); scopeCandidateCache.value = {}
+            }
             scopeResources.value = { contacts: [], groups: [] }; scopeError.value = ''; scopeLoading.value = false
             firstIntent = intent
             if (intent) { intent.session = sid; intent.edit = scopeEdit }
@@ -281,7 +371,7 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     const saveArtifact = (sid, id) => operation(sid, () => agentAPI.saveArtifact(sid, id), saveFile)
 
     const auth = useUserStore()
-    watch(() => [auth.currentUser?.id, auth.token], () => { taskUpdateLocks.clear(); pendingTaskUpdates.value = new Set(); ++generation; owner = agentOwnerId(); handoffNotice.value = null; chatSyncRecords.value = {}; ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
+    watch(() => [auth.currentUser?.id, auth.token], () => { taskUpdateLocks.clear(); pendingTaskUpdates.value = new Set(); ++generation; ++candidateGeneration; ++candidateRead; owner = agentOwnerId(); handoffNotice.value = null; chatSyncRecords.value = {}; ++scopeRead; invalidateScope(); scopeSelection.value = emptyScope(); scopeResources.value = { contacts: [], groups: [] }; scopeCandidates.value = emptyCandidates(); scopeCandidateCache.value = {}; scopeHistoryMode.value = 'all'; sessionGeneration.value = null; scopeError.value = ''; scopeLoading.value = false }, { flush: 'sync' })
     // Independent user-level branch. Session selection never resets MCP state.
     const mcp = ref({ owner: agentOwnerId(), servers: [], catalogs: {}, error: null, loading: false })
     let mcpGeneration = 0, mcpReadVersion = 0, mcpWriteVersion = 0
@@ -420,5 +510,5 @@ export const useAgentWorkspaceStore = defineStore('agentWorkspace', () => {
     }
 
     return { mcp, syncMcpOwner, loadMcpServers, createMcpServer, patchMcpServer, deleteMcpServer, loadMcpTools, loadMcpStatus, probeMcpServer,
-        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, saveScopeSelection, invalidateScope, sessionId, attachments, tasks, handoffNotice, setHandoffNotice, clearHandoffNotice, getChatSyncRecord, setChatSyncRecord, clearChatSyncRecordsForSession, syncSessionTasks, refreshTasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, createTasksFromItems, updateTask, saveArtifact, pendingTaskUpdates, isTaskUpdatePending, claimTaskUpdate, releaseTaskUpdate }
+        scopeTicket, scopeCurrent, captureFirstScope, restoreFirstScope, scopeSelection, scopeConfirmed, bindingVersion, sessionGeneration, scopeResources, scopeCandidates, scopeCandidateCache, scopeHistoryMode, setScopeHistoryMode, loadScopeCandidates, scopeError, scopeLoading, select, setScope, confirmScope, takeScope, loadScope, saveScope, saveScopeSelection, invalidateScope, sessionId, attachments, tasks, handoffNotice, setHandoffNotice, clearHandoffNotice, getChatSyncRecord, setChatSyncRecord, clearChatSyncRecordsForSession, syncSessionTasks, refreshTasks, load, upload, removeAttachment, previewPatch, applyPatch, createTasks, createTasksFromItems, updateTask, saveArtifact, pendingTaskUpdates, isTaskUpdatePending, claimTaskUpdate, releaseTaskUpdate }
 })

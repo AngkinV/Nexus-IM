@@ -1,5 +1,6 @@
 package com.nexus.chat.config;
 
+import com.nexus.chat.model.MessageProtocol;
 import com.nexus.chat.repository.UserSessionRepository;
 import com.nexus.chat.security.JwtTokenProvider;
 import com.nexus.chat.service.PresenceService;
@@ -16,6 +17,8 @@ import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.stereotype.Component;
 
 import java.security.Principal;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * WebSocket Channel Interceptor for JWT-based user authentication.
@@ -75,6 +78,17 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             throw new MessageDeliveryException("Session revoked");
         }
         Long userId = jwtTokenProvider.getUserIdFromToken(token);
+        Map<String, Object> attributes = accessor.getSessionAttributes();
+        if (attributes == null) {
+            attributes = new HashMap<>();
+            accessor.setSessionAttributes(attributes);
+        }
+        try {
+            MessageProtocol.declared(accessor.getNativeHeader(MessageProtocol.HEADER))
+                    .bind(attributes, userId, accessor.getSessionId());
+        } catch (IllegalArgumentException invalid) {
+            throw new MessageDeliveryException("Invalid authenticated message protocol: " + invalid.getMessage());
+        }
         accessor.setUser(new StompPrincipal(String.valueOf(userId)));
         log.info("WebSocket JWT 认证成功: userId={}", userId);
 
@@ -93,8 +107,24 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         Principal user = accessor.getUser();
         String destination = accessor.getDestination();
         // A frame sent without a prior authenticated CONNECT has no user.
-        if (user == null || destination == null) {
-            throw new MessageDeliveryException("Not authenticated");
+        if (user == null || !MessageProtocol.literalDestination(destination)) {
+            throw new MessageDeliveryException("Not authenticated or non-literal destination");
+        }
+        if (accessor.getNativeHeader(MessageProtocol.HEADER) != null) {
+            throw new MessageDeliveryException("Message protocol may only be declared on authenticated CONNECT");
+        }
+        Long userId;
+        MessageProtocol protocol;
+        try {
+            userId = Long.valueOf(user.getName());
+            if (userId < 1 || !userId.toString().equals(user.getName())) throw new IllegalArgumentException("Invalid UID");
+            protocol = MessageProtocol.authenticated(accessor.getSessionAttributes(), user, accessor.getSessionId());
+        } catch (IllegalArgumentException invalid) {
+            throw new MessageDeliveryException("Invalid authenticated destination identity");
+        }
+        if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())
+                && destination.equals(MessageProtocol.typedDestination(userId)) && protocol != MessageProtocol.TYPED_AUTHOR_V1) {
+            throw new MessageDeliveryException("TYPED_AUTHOR_V1 CONNECT declaration required");
         }
         boolean allowed = StompCommand.SEND.equals(accessor.getCommand())
                 // Clients publish to handlers only; a SEND straight to /topic, /queue or /user/{id}

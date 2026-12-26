@@ -25,6 +25,7 @@
       <el-tab-pane :label="$t('agent.providers.tabEmbedding')" name="embedding" />
     </el-tabs>
 
+    <p v-if="store.lastError" role="status">{{ $t('agent.providers.configuration.failed') }}<template v-if="store.loaded"> · {{ $t('agent.providers.configuration.stale') }}</template></p>
     <div class="provider-toolbar">
       <p class="provider-help">
         {{ activeTab === 'embedding'
@@ -49,10 +50,11 @@
         : $t('agent.providers.count', { n: tabProviders.length }) }}</span>
     </div>
 
-    <el-table
-      v-if="tabProviders.length || store.loading" :data="visibleProviders" v-loading="store.loading" stripe size="default"
-      max-height="420" row-key="id" :empty-text="$t('agent.providers.noMatch')"
-    >
+    <div v-if="tabProviders.length || store.loading" class="provider-table-host">
+      <el-table
+        :data="visibleProviders" stripe size="default"
+        max-height="420" row-key="id" :empty-text="$t('agent.providers.noMatch')"
+      >
       <el-table-column prop="displayName" :label="$t('agent.providers.colName')" min-width="190">
         <template #default="{ row }">
           <div class="cell-name">
@@ -72,7 +74,7 @@
       </el-table-column>
       <el-table-column :label="$t('agent.providers.colKey')" width="130">
         <template #default="{ row }">
-          <code v-if="row.hasApiKey" class="key-mask">{{ row.apiKeyMask || '***' }}</code>
+          <span v-if="row.hasApiKey" class="cell-sub">{{ $t('agent.providers.keyConfigured') }}</span>
           <span v-else-if="keyOptionalFor(row)" class="cell-sub">{{ $t('agent.providers.keyNotNeeded') }}</span>
           <span v-else class="missing">{{ $t('agent.providers.noKey') }}</span>
         </template>
@@ -92,7 +94,15 @@
           <el-button link type="danger" size="small" :disabled="store.isTesting(row.id)" @click="removeOne(row)">{{ $t('common.delete') }}</el-button>
         </template>
       </el-table-column>
-    </el-table>
+      </el-table>
+      <div v-if="store.loading" class="provider-loading-overlay">
+        <ParticleSphereLoader
+          size="md"
+          :visible="Boolean(store.loading)"
+          :active="Boolean(store.loading)"
+        />
+      </div>
+    </div>
 
     <el-empty v-if="!store.loading && !tabProviders.length" :description="$t('agent.providers.empty')" />
   </el-dialog>
@@ -194,6 +204,7 @@ import {
 } from '@/stores/agentProviders'
 import { useAgentStore } from '@/stores/agent'
 import ProviderModelPicker from './ProviderModelPicker.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 
 const props = defineProps({ visible: Boolean, initialPurpose: { type:String, default:"chat", validator:v => ["chat","embedding"].includes(v) } })
 const emit = defineEmits(['update:visible'])
@@ -257,18 +268,21 @@ const connectionDirty = computed(() => !form.value.id || !original.value ||
 const incompatible = computed(() => !connectionDirty.value && store.getModelsForProvider(form.value.id)
   .find(m => m.id === form.value.defaultModel.trim())?.[form.value.purpose] === false)
 
-watch([visibleModel, activeTab, () => store.accountId], async ([open, tab, accountId], _, onCleanup) => {
+watch([visibleModel, activeTab, () => store.accountId, () => store.accountEpoch], async ([open, tab, accountId], _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   formDialog.value = false
   form.value = emptyForm(tab)
   original.value = null
+  saving.value = false
   query.value = ''
   if (!open || accountId == null) return
+  // A settings open can share the workbench's in-flight list request.
+  if (store.loading) return
   // Catalogues are read per channel when it is edited: reading every saved
   // channel's model list on open does not scale to dozens of channels.
   await store.fetchAll()
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 
 watch(formDialog, open => { if (!open) form.value.apiKey = '' })
 
@@ -341,6 +355,7 @@ async function save() {
     ElMessage.warning(t('agent.providers.baseUrlRequired'))
     return
   }
+  const accountEpoch = store.accountEpoch
   saving.value = true
   try {
     const payload = {
@@ -365,16 +380,18 @@ async function save() {
     if (!payload.defaultModel) openEdit(store.getById(saved.id) || saved)
     else formDialog.value = false
   } catch (err) {
+    if (accountEpoch !== store.accountEpoch) return
     const reason = err?.response?.data?.details?.reason
     ElMessage.error(reason === 'KEY_REQUIRED_FOR_NEW_ADDRESS'
       ? t('agent.providers.keyRequiredForNewAddress')
       : (err?.response?.data?.message || err.message || t('agent.providers.saveFailed')))
   } finally {
-    saving.value = false
+    if (accountEpoch === store.accountEpoch) saving.value = false
   }
 }
 
 async function removeOne(row) {
+  const accountEpoch = store.accountEpoch
   try {
     await ElMessageBox.confirm(
       t('agent.providers.confirmDelete', { name: row.displayName || row.provider }),
@@ -391,23 +408,27 @@ async function removeOne(row) {
       }
     )
   } catch { return }
+  if (accountEpoch !== store.accountEpoch || !props.visible) return
   try {
     await store.remove(row.id)
-    if (agentStore.activeProviderId === row.id) {
+    if (accountEpoch !== store.accountEpoch) return
+    if (String(agentStore.activeProviderId) === String(row.id)) {
       agentStore.setActiveProviderId(null)
     }
     ElMessage.success(t('agent.providers.deleted'))
   } catch (err) {
-    ElMessage.error(err.message || t('agent.providers.deleteFailed'))
+    if (accountEpoch === store.accountEpoch) ElMessage.error(err.message || t('agent.providers.deleteFailed'))
   }
 }
 
 async function setDefault(row) {
+  const accountEpoch = store.accountEpoch
   try {
     await store.setDefault(row.id)
+    if (accountEpoch !== store.accountEpoch) return
     ElMessage.success(t('agent.providers.defaultUpdated'))
   } catch (err) {
-    ElMessage.error(err.message || t('common.failed'))
+    if (accountEpoch === store.accountEpoch) ElMessage.error(err.message || t('common.failed'))
   }
 }
 
@@ -442,6 +463,20 @@ function testOne(row) {
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
+}
+.provider-table-host {
+  position: relative;
+}
+.provider-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--tg-text-primary, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 .provider-search {
   flex: 1;

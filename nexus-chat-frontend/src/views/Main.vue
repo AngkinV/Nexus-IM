@@ -2,6 +2,7 @@
   <div
     ref="layoutRoot"
     class="main-layout workbench-layout workbench-theme"
+    :data-view="activeView"
     :class="{
       'module-shell': activeView !== 'ai',
       'wb-mobile': isMobile,
@@ -36,21 +37,27 @@
           :inert="isMobile && !mobileMiddleVisible"
           :aria-hidden="isMobile && !mobileMiddleVisible || undefined"
           v-model:welcome-draft="welcomeDraft"
+          :content-pending="contentPending"
           :welcome-busy="welcomeBusy || contentPending || agentStore.streaming || agentStore.switching"
           :welcome-error="welcomeError"
+          :welcome-files="welcomeFiles"
           :welcome-channels="agentProvidersStore.chatProviders"
           :welcome-active-provider-id="welcomeActiveProviderId"
           :welcome-model-label="welcomeModelLabel"
           :welcome-model-configuration="welcomeModelConfiguration"
           :welcome-effort-label="welcomeEffortLabel"
           :welcome-effort-short="welcomeEffortShort"
+          :welcome-options="welcomeOptions"
           :handoff-busy="handoffBusy"
           @open-new-chat="handleOpenNewChat"
           @submit-ai-prompt="sendWelcomePrompt"
           @open-ai="openAiAssistant"
+          @handoff-to-workbench="handleChatAiHandoff"
+          @welcome-add-attachment="handleWelcomeAddAttachment"
+          @welcome-remove-attachment="handleWelcomeRemoveAttachment"
           @welcome-select-provider="handleWelcomeSelectProvider"
           @welcome-manage-providers="handleWelcomeManageProviders"
-          @handoff-to-workbench="handleChatAiHandoff"
+          @welcome-update-options="handleWelcomeUpdateOptions"
         />
         <RightPanel class="panel-right" :class="{ 'collapsed': !showRightPanel || isAiChat }" />
       </div>
@@ -73,8 +80,6 @@
     <!-- Creator's Eye: fullscreen transition played when entering the AI section -->
     <TavernEntrance :sound-enabled="settings.soundEnabled" />
 
-    <AgentProviderSettings v-if="welcomeProvidersOpen" :key="userStore.currentUser?.id" v-model:visible="welcomeProvidersOpen" class="wb-overlay wb-provider-dialog" />
-
     <!-- Mobile overlay for right panel -->
     <div
       v-if="isMobile && showRightPanel && !isAiChat"
@@ -87,6 +92,11 @@
     <OutgoingCallModal />
     <CallView />
     <CallEndModal />
+    <AgentProviderSettings
+      v-if="welcomeProvidersOpen"
+      :key="userStore.currentUser?.id"
+      v-model:visible="welcomeProvidersOpen"
+    />
   </div>
 </template>
 
@@ -96,6 +106,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { mainLocation, readMainState, goBackToMain, hasBlockingOverlay, createNavigationIntent, sameAccountSession } from '@/router/navigation'
 import { resolveHandoffTargets, shouldCancelHandoffOnNavigation } from '@/components/chat/chatAi.mjs'
 import { agentAPI, agentData } from '@/services/agentApi'
+import { creationPaintBarrier } from '@/components/agent/creationPaintBarrier.mjs'
 import { chatAPI } from '@/services/api'
 import NavRail from '@/components/layout/NavRail.vue'
 import TopBar from '@/components/layout/TopBar.vue'
@@ -111,6 +122,7 @@ import CompanionAvatar3D from '@/components/companion/CompanionAvatar3D.vue'
 import RoleChatView from '@/views/companion/RoleChatView.vue'
 import CommandPalette from '@/components/layout/CommandPalette.vue'
 import TavernEntrance from '@/components/warp/TavernEntrance.vue'
+import AgentProviderSettings from '@/components/agent/AgentProviderSettings.vue'
 import { useTavernEntrance, ENTRANCE_PHASE } from '@/composables/useTavernEntrance'
 import { useUserStore } from '@/stores/user'
 import { useContactStore } from '@/stores/contact'
@@ -120,9 +132,9 @@ import { useCallStore, CallStatus } from '@/stores/call'
 import { useCompanionStore } from '@/stores/companion'
 import { useSettingsStore } from '@/stores/settings'
 import { AI_ASSISTANT_CHAT_ID, useAgentStore } from '@/stores/agent'
-import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useAgentProvidersStore } from '@/stores/agentProviders'
-import AgentProviderSettings from '@/components/agent/AgentProviderSettings.vue'
+import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
+import { useExternalTerminalStore } from '@/stores/externalTerminal'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import websocket from '@/services/websocket'
@@ -136,7 +148,6 @@ const callStore = useCallStore()
 const companionStore = useCompanionStore()
 const settings = useSettingsStore()
 const agentStore = useAgentStore()
-const agentProvidersStore = useAgentProvidersStore()
 const tavernEntrance = useTavernEntrance()
 const { t } = useI18n()
 const route = useRoute()
@@ -168,6 +179,7 @@ const resetHandoffState = () => {
 }
 onBeforeUnmount(() => {
   mainAlive = false
+  cancelAgentCreation()
   resetHandoffState()
   navigationIntent.invalidate()
   invalidatePendingNavigation()
@@ -343,6 +355,7 @@ async function resolveMainTarget(ticket, hint = null) {
       const revision = chatStore.captureChatRevision(), identity = contactStore.captureIdentityRevision()
       const chat = (await chatAPI.getChatById(target.id, ticket.account.owner)).data
       if (!current() || !chat || String(chat.id) !== String(target.id) || chat.id === AI_ASSISTANT_CHAT_ID || chat.type === 'AI') return false
+      chatStore.unhideChat(chat.id)
       chatStore.mergeChats([chat], ticket.account.owner, revision, identity)
       chatStore.setActiveChat(chatStore.chats.find(c => String(c.id) === String(target.id)) || chat)
       return showTarget(target, ticket)
@@ -384,7 +397,7 @@ async function resolveMainTarget(ticket, hint = null) {
 }
 function applyMainRoute(ownedTicket = null) {
   const own = ownedTicket && navigationCurrent(ownedTicket)
-  if (!own) { invalidatePendingNavigation(); ++navigationGeneration.value }
+  if (!own) { cancelAgentCreation(); invalidatePendingNavigation(); ++navigationGeneration.value }
   clearDisplayedSelection()
   if (route.name !== 'Main') return Promise.resolve(false)
   const ticket = own ? ownedTicket : {
@@ -393,7 +406,7 @@ function applyMainRoute(ownedTicket = null) {
   ticket.task = resolveMainTarget(ticket, own ? ticket.target : null)
   return ticket.task
 }
-function navigateMain(view, target = null, replace = false) {
+function navigateMain(view, target = null, replace = false, creationTicket = null) {
   if (!mainAlive || route.name !== 'Main') return Promise.resolve(false)
   if (view === 'companion' && activeView.value !== 'companion' && tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) return Promise.resolve(false)
   if (view === 'companion' && activeView.value !== 'companion') {
@@ -402,6 +415,7 @@ function navigateMain(view, target = null, replace = false) {
     chatBeforeTavern.value = selected?.kind === 'agent' ? { id: AI_ASSISTANT_CHAT_ID, sessionId: selected.sessionId }
       : selected?.kind === 'chat' ? chatStore.activeChat : null
   }
+  if (creationFlight && creationTicket !== creationFlight) cancelAgentCreation()
   const state = readMainState(route.query)
   const location = mainLocation(view, route.query, {
     view: viewBeforeTavern.value, chatId: chatBeforeTavern.value?.id, sessionId: chatBeforeTavern.value?.sessionId,
@@ -410,6 +424,7 @@ function navigateMain(view, target = null, replace = false) {
   invalidatePendingNavigation()
   const ticket = { generation: ++navigationGeneration.value, account: userStore.captureSession(), view, committed: false,
     from: route.fullPath, path: router.resolve(location).fullPath, target }
+  if (creationTicket === creationFlight && creationTicket) creationTicket.generation = ticket.generation
   clearDisplayedSelection(); contentPending.value = Boolean(target) || view === 'companion'
   return new Promise(resolve => {
     ticket.finish = resolve; pendingNavigation = ticket
@@ -419,16 +434,28 @@ function navigateMain(view, target = null, replace = false) {
         if (!navigationCurrent(ticket, true)) return
         ticket.committed = true
         if (route.fullPath !== ticket.path) await router[replace ? 'replace' : 'push'](location)
+        if (creationTicket && creationTicket === creationFlight && route.fullPath === ticket.path) creationTicket.path = route.fullPath
         if (!navigationCurrent(ticket)) return
         opened = await (ticket.task || applyMainRoute(ticket))
         if (!navigationCurrent(ticket)) return
         opened = target ? opened : true
       } catch (error) { if (navigationCurrent(ticket, true)) ElMessage.error(error?.message || t('common.failed')) }
-      finally { if (pendingNavigation === ticket) pendingNavigation = null; resolve(opened && navigationCurrent(ticket)) }
+      finally {
+        if (navigationCurrent(ticket, true)) contentPending.value = false
+        if (pendingNavigation === ticket) pendingNavigation = null
+        resolve(opened && navigationCurrent(ticket))
+      }
     }
     if (view === 'companion') {
       const intent = navigationIntent.capture()
-      enterTavern(() => { if (navigationIntent.current(intent)) commit(); else resolve(false) })
+      enterTavern(() => {
+        if (navigationIntent.current(intent)) commit()
+        else {
+          if (navigationCurrent(ticket, true)) contentPending.value = false
+          if (pendingNavigation === ticket) pendingNavigation = null
+          resolve(false)
+        }
+      })
     } else {
       navigationIntent.invalidate()
       if (tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE) tavernEntrance.cancel()
@@ -438,10 +465,10 @@ function navigateMain(view, target = null, replace = false) {
 }
 // Public navigation is bare; content entries use the separate, ordered target commit.
 const setActiveView = view => navigateMain(view)
-function openMainTarget(target, { replace = false } = {}) {
+function openMainTarget(target, { replace = false, creationTicket = null } = {}) {
   const view = { agent: 'ai', chat: 'chats', contact: 'contacts', group: 'groups', role: 'companion' }[target?.kind]
   if (!view || !readMainState(mainLocation(view, {}, {}, target).query).target) return Promise.resolve(false)
-  return navigateMain(view, target, replace)
+  return navigateMain(view, target, replace, creationTicket)
 }
 async function openContactConversation(contact) {
   if (!mainAlive || route.name !== 'Main' || !userStore.isLoggedIn) return false
@@ -463,8 +490,8 @@ const isRoleConversation = computed(() => activeView.value === 'companion' && di
 const mobileMiddleVisible = computed(() => {
   if (!isMobile.value) return false
   if (activeView.value === 'companion') return mobileRoleChatOpen.value && isRoleConversation.value
-  if (activeView.value === 'ai') return isAiChat.value
-  return activeView.value === 'chats' && displayTarget.value?.kind === 'chat' && String(displayTarget.value.id) === String(chatStore.activeChat?.id)
+  if (activeView.value === 'ai') return isAiChat.value || Boolean(agentCreation.value) || contentPending.value || agentStore.switching
+  return activeView.value === 'chats' && (contentPending.value || displayTarget.value?.kind === 'chat' && String(displayTarget.value.id) === String(chatStore.activeChat?.id))
 })
 const returnToMobileList = () => {
   showRightPanel.value = false
@@ -541,37 +568,103 @@ const openAiAssistant = () => openMainTarget({ kind: 'agent', sessionId: agentSt
 
 // Welcome empty-state prompts use the same owned session, scope binding and SSE turn as the workbench.
 // No persisted chat, attachment, KB selection or read authorization is fabricated here.
-const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref(''), welcomeProvidersOpen = ref(false)
-const welcomeModelConfiguration = computed(() => agentProvidersStore.configurationFor(agentStore.activeProviderId))
-const welcomeActiveProviderId = computed(() => welcomeModelConfiguration.value.provider?.id ?? null)
-const welcomeModelLabel = computed(() => {
-  const provider = welcomeModelConfiguration.value.provider
-  return provider ? [provider.displayName || provider.provider, provider.defaultModel].filter(Boolean).join(' · ') : ''
-})
-const welcomeEffortLabel = computed(() => settings.locale === 'en' ? 'Reasoning uses the provider default; no separate control is available.' : '思考档位按服务商默认，当前不可单独调节。')
-const welcomeEffortShort = computed(() => settings.locale === 'en' ? 'default' : '默认')
-function handleWelcomeManageProviders() {
-  if (mainAlive && userStore.isLoggedIn && !welcomeBusy.value) welcomeProvidersOpen.value = true
-}
-function handleWelcomeSelectProvider(id) {
-  if (!mainAlive || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
-  if (agentProvidersStore.chatProviders.some(provider => String(provider.id) === String(id))) agentStore.setActiveProviderId(id)
-}
-watch(() => [userStore.currentUser?.id, userStore.currentUser, userStore.token], () => {
-  if (mainAlive && route.name === 'Main' && userStore.isLoggedIn) void agentProvidersStore.fetchAll()
-}, { immediate: true, flush: 'post' })
-watch(() => [agentProvidersStore.loaded, agentProvidersStore.loading, agentProvidersStore.lastError, agentProvidersStore.chatProviders, agentStore.activeProviderId], () => {
-  if (agentProvidersStore.loaded && !agentProvidersStore.loading && !agentProvidersStore.lastError && agentStore.activeProviderId != null && !agentProvidersStore.chatProviders.some(provider => String(provider.id) === String(agentStore.activeProviderId))) agentStore.setActiveProviderId(null)
-}, { immediate: true, flush: 'sync' })
+const agentProvidersStore = useAgentProvidersStore()
+const { locale: welcomeLocale } = useI18n()
+const welcomeZh = computed(() => String(welcomeLocale.value || '').startsWith('zh'))
+const WELCOME_MAX_FILES = 4
+const WELCOME_MAX_FILE_BYTES = 5 * 1024 * 1024
+const welcomeDraft = ref(''), welcomeBusy = ref(false), welcomeError = ref('')
+const welcomeFiles = ref([])
+const welcomeOptions = ref({ webSearchEnabled: false, collaborationEnabled: false })
+const welcomeProvidersOpen = ref(false)
 const WELCOME_EMPTY_VIEWS = new Set(['chats', 'contacts', 'groups', 'ai'])
-let welcomeRequest = 0, welcomeDestination = null
-const isWelcomeEmptyView = (view) =>
+let welcomeRequest = 0, welcomeDestination = null, welcomePrepared = null
+let welcomeProvidersRequest = 0, welcomeProvidersOwner = null
+const isWelcomeEmptyView = (view = activeView.value) =>
   WELCOME_EMPTY_VIEWS.has(view) &&
   !displayTarget.value && !contentPending.value &&
   !chatStore.activeChat &&
   !isAiChat.value &&
   !(view === 'contacts' && (selectedContactId.value != null || Boolean(route.query?.contactId))) &&
   !(view === 'groups' && (selectedGroupId.value != null || Boolean(route.query?.groupId)))
+const welcomeModelConfiguration = computed(() =>
+  agentProvidersStore.configurationFor(agentStore.activeProviderId)
+)
+const welcomeActiveChannel = computed(() => welcomeModelConfiguration.value.provider || null)
+const welcomeActiveProviderId = computed(() =>
+  welcomeActiveChannel.value?.id ?? null
+)
+const welcomeModelLabel = computed(() => {
+  const channel = welcomeActiveChannel.value
+  return channel ? [channel.displayName || channel.provider, channel.defaultModel].filter(Boolean).join(' · ') : ''
+})
+const welcomeEffortLabel = computed(() =>
+  welcomeZh.value
+    ? '使用供应商默认思考档位；当前不提供独立调节。'
+    : 'Uses the provider’s default reasoning effort; separate adjustment is not available.'
+)
+const welcomeEffortShort = computed(() => welcomeZh.value ? '默认' : 'default')
+const syncWelcomeProviders = async (ownerKey) => {
+  if (!mainAlive || route.name !== 'Main' || !userStore.isLoggedIn || !isWelcomeEmptyView() || agentProvidersStore.loading) return
+  const req = ++welcomeProvidersRequest
+  const account = userStore.captureSession()
+  try {
+    const fetched = await agentProvidersStore.fetchAll()
+    if (!mainAlive || req !== welcomeProvidersRequest || !sameAccountSession(account, userStore.captureSession())) return
+    if (fetched && !agentProvidersStore.lastError) {
+      welcomeProvidersOwner = ownerKey
+      if (agentStore.activeProviderId != null && !agentProvidersStore.chatProviders.some((p) => String(p.id) === String(agentStore.activeProviderId))) {
+        agentStore.setActiveProviderId(agentProvidersStore.defaultProvider?.id ?? null)
+      }
+    }
+  } catch {
+    // Keep store error state intact; never fabricate fallback channels.
+  }
+}
+const handleWelcomeAddAttachment = (picked) => {
+  if (welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const incoming = Array.isArray(picked) ? picked.filter(Boolean) : []
+  if (!incoming.length) return
+  welcomeError.value = ''
+  if (welcomeFiles.value.length + incoming.length > WELCOME_MAX_FILES) {
+    welcomeError.value = welcomeZh.value ? '单轮最多附加 4 个文件' : 'Up to 4 files per turn'
+    return
+  }
+  if (incoming.some((file) => !(file instanceof File) || file.size > WELCOME_MAX_FILE_BYTES)) {
+    welcomeError.value = welcomeZh.value ? '单个文件不能超过 5MB' : 'Each file must be 5 MB or smaller'
+    return
+  }
+  welcomeFiles.value = [...welcomeFiles.value, ...incoming]
+}
+const handleWelcomeRemoveAttachment = (file, index) => {
+  if (welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  welcomeError.value = ''
+  if (typeof index === 'number' && index >= 0 && index < welcomeFiles.value.length) {
+    welcomeFiles.value = welcomeFiles.value.filter((_, i) => i !== index)
+    return
+  }
+  welcomeFiles.value = welcomeFiles.value.filter((item) => item !== file)
+}
+const handleWelcomeSelectProvider = (id) => {
+  if (id === 'settings') {
+    if (userStore.isLoggedIn) welcomeProvidersOpen.value = true
+    return
+  }
+  if (welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const matched = agentProvidersStore.chatProviders.find((p) => String(p.id) === String(id))
+  if (matched) agentStore.setActiveProviderId(matched.id)
+}
+const handleWelcomeManageProviders = () => {
+  if (!mainAlive || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  welcomeProvidersOpen.value = true
+}
+const handleWelcomeUpdateOptions = (next) => {
+  if (!next || typeof next !== 'object') return
+  welcomeOptions.value = {
+    webSearchEnabled: Boolean(next.webSearchEnabled),
+    collaborationEnabled: Boolean(next.collaborationEnabled)
+  }
+}
 watch(() => [route.fullPath, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value], ([path, chatId, contactId, groupId]) => {
   if (welcomeDestination === path && (!chatId || chatId === AI_ASSISTANT_CHAT_ID) && contactId == null && groupId == null) return
   welcomeRequest++; welcomeDestination = null; welcomeBusy.value = false
@@ -601,11 +694,35 @@ watch(() => agentStore.sessionId, (sid) => {
     resetHandoffState()
   }
 }, { flush: 'sync' })
-watch(() => [userStore.currentUser?.id, userStore.token], () => {
-  welcomeRequest++; welcomeDestination = null
-  welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false; welcomeProvidersOpen.value = false
-  resetHandoffState()
-}, { flush: 'sync' })
+watch(
+  () => {
+    const id = userStore.currentUser?.id
+    return [id == null ? '' : typeof id === 'symbol' ? id : String(id), userStore.token]
+  },
+  (nextOwner, prevOwner) => {
+    if (Array.isArray(nextOwner) && Array.isArray(prevOwner) && Object.is(nextOwner[0], prevOwner[0]) && Object.is(nextOwner[1], prevOwner[1])) return
+    welcomeRequest++; welcomeDestination = null
+    welcomeProvidersRequest++; welcomeProvidersOwner = null
+    welcomeDraft.value = ''; welcomeError.value = ''; welcomeBusy.value = false
+    welcomeFiles.value = []
+    welcomeOptions.value = { webSearchEnabled: false, collaborationEnabled: false }
+    welcomePrepared = null
+    welcomeProvidersOpen.value = false
+    resetHandoffState()
+  },
+  { flush: 'sync' }
+)
+watch(
+  () => [userStore.isLoggedIn, userStore.currentUser?.id, userStore.currentUser, userStore.token, agentProvidersStore.accountEpoch, activeView.value, displayTarget.value, contentPending.value, chatStore.activeChat?.id, selectedContactId.value, selectedGroupId.value],
+  () => {
+    if (!userStore.isLoggedIn || !isWelcomeEmptyView()) return
+    const id = userStore.currentUser?.id
+    const ownerKey = [id == null ? '' : typeof id === 'symbol' ? id : String(id), userStore.token, agentProvidersStore.accountEpoch]
+    if (Array.isArray(welcomeProvidersOwner) && Object.is(welcomeProvidersOwner[0], ownerKey[0]) && Object.is(welcomeProvidersOwner[1], ownerKey[1]) && Object.is(welcomeProvidersOwner[2], ownerKey[2])) return
+    void syncWelcomeProviders(ownerKey)
+  },
+  { immediate: true, flush: 'post' }
+)
 
 // Manual workbench handoff from regular chat private AI extraction:
 // reuses an already-synced session (or creates one if needed), commits an explicit owned AI target,
@@ -702,9 +819,24 @@ const handleChatAiHandoff = async ({ chat, title, draftText, sid: syncedSid = nu
     }
   }
 }
-const sendWelcomePrompt = async (value) => {
-  const text = (value || '').trim()
+const sendWelcomePrompt = async (value, payload = {}) => {
+  const text = typeof value === 'string' ? value.trim() : ''
   if (!text || Array.from(text).length > 4000 || !mainAlive || route.name !== 'Main' || !isWelcomeEmptyView(activeView.value) || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || !userStore.isLoggedIn || welcomeBusy.value || agentStore.streaming || agentStore.switching) return
+  const rawFiles = Array.isArray(payload?.files) ? payload.files : welcomeFiles.value
+  if (rawFiles.length > WELCOME_MAX_FILES) {
+    welcomeError.value = welcomeZh.value ? '单轮最多附加 4 个文件' : 'Up to 4 files per turn'
+    return
+  }
+  if (rawFiles.some((file) => !(file instanceof File) || file.size > WELCOME_MAX_FILE_BYTES)) {
+    welcomeError.value = welcomeZh.value ? '单个文件不能超过 5MB' : 'Each file must be 5 MB or smaller'
+    return
+  }
+  const submittedFiles = [...rawFiles]
+  const rawOptions = payload?.options && typeof payload.options === 'object' ? payload.options : welcomeOptions.value
+  const submittedOptions = {
+    webSearchEnabled: Boolean(rawOptions?.webSearchEnabled),
+    collaborationEnabled: Boolean(rawOptions?.collaborationEnabled)
+  }
   if (welcomeModelConfiguration.value.state !== 'configured') { welcomeError.value = t('agent.providers.configuration.' + welcomeModelConfiguration.value.state); return }
   const entryView = activeView.value
   const request = ++welcomeRequest, original = welcomeDraft.value, account = userStore.captureSession(), originCurrent = captureMainContext()
@@ -713,20 +845,108 @@ const sendWelcomePrompt = async (value) => {
   let sid, turnCurrent = preparing
   welcomeBusy.value = true; welcomeError.value = ''
   try {
-    sid = await agentStore.newSession(undefined, preparing)
-    if (!preparing() || agentStore.sessionId !== sid) return
     const workspace = useAgentWorkspaceStore()
-    workspace.select(sid)
-    await workspace.loadScope(sid, preparing)
+    const canReusePrepared =
+      Boolean(welcomePrepared?.sid) &&
+      welcomePrepared.accountRevision === account.revision &&
+      welcomePrepared.accountOwner === account.owner &&
+      agentStore.sessionId === welcomePrepared.sid
+    if (canReusePrepared) {
+      sid = welcomePrepared.sid
+      const needsWorkspaceLoad =
+        workspace.sessionId !== sid ||
+        (welcomePrepared.uploadedByFile.size > 0 && workspace.attachments.length === 0)
+      if (needsWorkspaceLoad) {
+        if (!preparing() || agentStore.sessionId !== sid) return
+        await workspace.load(sid)
+        if (!preparing() || agentStore.sessionId !== sid) return
+      }
+    } else {
+      if (!preparing()) return
+      sid = await agentStore.newSession(undefined, preparing)
+      if (!preparing() || agentStore.sessionId !== sid) return
+      workspace.select(sid)
+      await workspace.loadScope(sid, preparing)
+      if (!preparing() || agentStore.sessionId !== sid) return
+      welcomePrepared = {
+        sid,
+        accountRevision: account.revision,
+        accountOwner: account.owner,
+        uploadedByFile: new Map()
+      }
+    }
+    const attachmentIds = []
+    for (const file of submittedFiles) {
+      if (!preparing() || agentStore.sessionId !== sid) return
+      const cachedId = welcomePrepared.uploadedByFile.get(file)
+      const reusable = cachedId && workspace.sessionId === sid && workspace.attachments.some((item) => item.id === cachedId)
+      if (reusable) {
+        if (!attachmentIds.includes(cachedId)) attachmentIds.push(cachedId)
+        continue
+      }
+      const stored = await workspace.upload(sid, file)
+      if (!preparing() || agentStore.sessionId !== sid) return
+      const storedId = typeof stored?.id === 'string' ? stored.id.trim() : ''
+      if (!storedId) {
+        throw new Error(welcomeZh.value ? '附件上传未返回有效 ID，已取消发送' : 'Attachment upload did not return a valid ID')
+      }
+      welcomePrepared.uploadedByFile.set(file, storedId)
+      if (!attachmentIds.includes(storedId)) attachmentIds.push(storedId)
+    }
     if (!preparing() || agentStore.sessionId !== sid) return
+    if (submittedFiles.length > 0 && attachmentIds.length !== submittedFiles.length) {
+      throw new Error(welcomeZh.value ? '附件未能全部上传，已取消发送' : 'Not all attachments were uploaded')
+    }
     const target = { kind: 'agent', sessionId: sid, verified: true }
     welcomeDestination = router.resolve(mainLocation('ai', route.query, {}, target)).fullPath
     const pending = openMainTarget(target), generation = navigationGeneration.value
     const opened = await pending
     if (!opened || generation !== navigationGeneration.value || request !== welcomeRequest || !sameAccount() || !isAiChat.value || tavernEntrance.state.phase !== ENTRANCE_PHASE.IDLE || agentStore.sessionId !== sid || agentStore.streaming || agentStore.switching) return
     turnCurrent = captureMainContext(); welcomeDestination = null
-    await agentStore.sendMessage(text)
-    if (turnCurrent() && agentStore.sessionId === sid && welcomeDraft.value === original) welcomeDraft.value = ''
+    const live = await agentStore.sendMessage(text, {
+      attachmentIds,
+      webSearchEnabled: submittedOptions.webSearchEnabled,
+      collaborationEnabled: submittedOptions.collaborationEnabled
+    })
+    if (!turnCurrent() || !sameAccount() || agentStore.sessionId !== sid) return
+    const hasUserMessage = Boolean(
+      live &&
+      typeof live.userMessageId === 'string' &&
+      live.userMessageId &&
+      Array.isArray(agentStore.messages) &&
+      agentStore.messages.some((msg) => msg?.role === 'user' && msg.id === live.userMessageId)
+    )
+    if (!hasUserMessage) {
+      throw new Error(
+        agentStore.lastError?.message ||
+        (welcomeZh.value ? '消息未能发送，已保留草稿，请重试' : 'Message was not sent; draft preserved for retry')
+      )
+    }
+    const hasServerTrace = Array.isArray(live.trace) && live.trace.some(
+      (entry) => entry && !entry.transport && entry.scope !== 'transport'
+    )
+    const serverAccepted = Boolean(
+      hasServerTrace ||
+      live.status === 'done' ||
+      live.finishReason != null ||
+      live.resumable === true ||
+      (typeof live.content === 'string' && live.content.length > 0) ||
+      (live.error && !live.error.transport && live.error.scope !== 'transport')
+    )
+    if (!serverAccepted) {
+      const transportEntry = Array.isArray(live.trace)
+        ? live.trace.findLast((entry) => entry && (entry.transport || entry.scope === 'transport') && entry.message)
+        : null
+      throw new Error(
+        agentStore.lastError?.message ||
+        transportEntry?.message ||
+        (welcomeZh.value ? '消息未能送达服务端，已保留草稿，请重试' : 'Message did not reach the server; draft preserved for retry')
+      )
+    }
+    if (welcomeDraft.value === original) welcomeDraft.value = ''
+    const submittedSet = new Set(submittedFiles)
+    welcomeFiles.value = welcomeFiles.value.filter((file) => !submittedSet.has(file))
+    welcomePrepared = null
   } catch (err) {
     if (request !== welcomeRequest || !turnCurrent() || !sameAccount() || sid && agentStore.sessionId !== sid) return
     welcomeError.value = err?.response?.data?.message || err?.message || t('common.failed')
@@ -744,22 +964,97 @@ const focusAgentHistory = () => {
   agentHistoryFocusSignal.value++
 }
 
-const creatingAgentSession = ref(false)
-const newAgentSession = async () => {
-  if (!mainAlive || route.name !== 'Main' || activeView.value !== 'ai' || !userStore.isLoggedIn || creatingAgentSession.value || agentStore.streaming || agentStore.switching) return
-  // New is a fresh content intent even while an older same-module owned GET is pending.
-  invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection()
-  const current = captureMainContext(), account = userStore.captureSession()
+const creatingAgentSession = ref(false), agentCreation = shallowRef(null)
+let creationFlight = null, creationRequest = 0
+function cancelAgentCreation() {
+  const flight = creationFlight
+  if (flight) {
+    flight.controller.abort()
+    creationFlight = null
+    ++creationRequest
+  }
+  agentCreation.value = null; creatingAgentSession.value = false
+}
+function creationCurrent(flight) {
+  return mainAlive && creationFlight === flight && !flight.controller.signal.aborted && route.name === 'Main' &&
+    activeView.value === 'ai' && flight.generation === navigationGeneration.value && route.fullPath === flight.path &&
+    sameAccountSession(flight.account, userStore.captureSession())
+}
+async function performAgentCreation(flight) {
+  if (!creationCurrent(flight) || creatingAgentSession.value) return
+  const current = () => creationCurrent(flight)
+  const paint = creationPaintBarrier({ signal: flight.controller.signal })
   creatingAgentSession.value = true
+  agentCreation.value = { id: flight.id, parentSessionId: flight.parentSessionId, sessionId: flight.sid, phase: 'creating', error: '' }
   try {
-    const sid = await agentStore.newSession(undefined, current)
-    // A late creation remains in owned history. Navigation never deletes or reopens it.
-    if (!current() || sid !== agentStore.sessionId) return
-    const pending = openMainTarget({ kind: 'agent', sessionId: sid, verified: true }), generation = navigationGeneration.value
-    const opened = await pending
-    if (opened && generation === navigationGeneration.value && sameAccountSession(account, userStore.captureSession()) && agentStore.sessionId === sid) ElMessage.success(t('agent.history.created'))
-  } catch (err) { if (current()) ElMessage.error(err?.message || t('common.failed')) }
-  finally { if (mainAlive && sameAccountSession(account, userStore.captureSession())) creatingAgentSession.value = false }
+    // This overlay is outside Middle's target branches. It must paint before
+    // POST or an immediate response can replace the content underneath it.
+    await nextTick(); await paint.painted()
+    if (!current()) return
+    if (!flight.sid) {
+      const sid = await agentStore.newSession(flight.title, current, {
+        parentSessionId: flight.parentSessionId, creationRequestId: flight.creationRequestId, signal: flight.controller.signal
+      })
+      // A late create stays in owned history, never deleted or selected again.
+      if (!current() || sid !== agentStore.sessionId) return
+      flight.sid = sid
+    }
+    agentCreation.value = { ...agentCreation.value, sessionId: flight.sid, phase: 'hydrating' }
+    const opened = await openMainTarget({ kind: 'agent', sessionId: flight.sid, verified: true }, { creationTicket: flight })
+    if (!current()) return
+    if (!opened || !isAiChat.value || agentStore.sessionId !== flight.sid) throw new Error(t('common.failed'))
+    await nextTick()
+    const ready = await middlePanelRef.value?.waitForAgentReady(flight.sid, current)
+    if (!current()) return
+    if (!ready) throw new Error(t('common.failed'))
+    await nextTick(); await paint.reveal()
+    if (!current() || !isAiChat.value || agentStore.sessionId !== flight.sid) return
+    cancelAgentCreation()
+    ElMessage.success(t(flight.parentSessionId == null ? 'agent.history.created' : 'agent.history.childCreated'))
+    return flight.sid
+  } catch (err) {
+    if (current()) {
+      // Keep the same loader visible before presenting an immediate request failure.
+      try { await paint.reveal() } catch { /* an invalidated intent owns no error surface */ }
+      if (!current()) return
+      // Retain a confirmed sid on hydration failure: retry opens the same
+      // server-created session, not a second POST. Previous drafts stay owned.
+      agentCreation.value = { ...agentCreation.value, phase: 'error', error: err?.response?.data?.message || err?.message || t('common.failed') }
+    }
+  } finally { if (creationFlight === flight) creatingAgentSession.value = false }
+}
+const newAgentSession = (options = {}) => {
+  const parentSessionId = options?.parentSessionId ?? null
+  if (parentSessionId != null && (!agentStore.sessions.some(s => s.sessionId === parentSessionId && s.parentSessionId == null) || agentStore.isDeletingSession(parentSessionId))) return
+  if (!mainAlive || route.name !== 'Main' || activeView.value !== 'ai' || !userStore.isLoggedIn || creatingAgentSession.value || agentStore.streaming || agentStore.switching) return
+  cancelAgentCreation()
+  useExternalTerminalStore().select(null)
+  const flight = creationFlight = { id: ++creationRequest, account: userStore.captureSession(), parentSessionId, sid: null,
+    title: t('agent.title'), creationRequestId: globalThis.crypto.randomUUID(),
+    generation: navigationGeneration.value + 1, path: route.fullPath, controller: new AbortController() }
+  // Arm before invalidating display ownership; no welcome/empty frame escapes.
+  agentCreation.value = { id: flight.id, parentSessionId, sessionId: null, phase: 'creating', error: '' }
+  invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection()
+  return performAgentCreation(flight)
+}
+const retryAgentCreation = () => creationFlight && agentCreation.value?.phase === 'error' ? performAgentCreation(creationFlight) : undefined
+const dismissAgentCreation = async () => {
+  const flight = creationFlight
+  if (!flight || creatingAgentSession.value || !creationCurrent(flight)) return false
+  const destination = mainLocation('ai', route.query, {}, null)
+  const path = router.resolve(destination).fullPath
+  if (route.fullPath === path) { cancelAgentCreation(); return true }
+  try {
+    await router.replace(destination)
+    if (route.name !== 'Main' || route.fullPath !== path || !sameAccountSession(flight.account, userStore.captureSession())) return false
+    if (creationFlight === flight) cancelAgentCreation()
+    return true
+  } catch (error) {
+    if (creationFlight === flight && creationCurrent(flight)) {
+      agentCreation.value = { ...agentCreation.value, phase: 'error', error: error?.message || t('common.failed') }
+    }
+    return false
+  }
 }
 
 const markAllRead = () => {
@@ -911,6 +1206,9 @@ provide('focusAgentHistory', focusAgentHistory)
 provide('agentHistoryFocusSignal', agentHistoryFocusSignal)
 provide('newAgentSession', newAgentSession)
 provide('creatingAgentSession', creatingAgentSession)
+provide('agentCreation', agentCreation)
+provide('retryAgentCreation', retryAgentCreation)
+provide('dismissAgentCreation', dismissAgentCreation)
 
 // Sibling panes share this ancestor-owned dispatcher, never ChatView's private state.
 // Opening an existing panel does not send a turn, confirm scope, or save anything.
@@ -978,7 +1276,7 @@ watch(() => [route.name, route.fullPath], () => {
   applyMainRoute(owned)
 }, { immediate: true, flush: 'sync' })
 watch(() => [userStore.currentUser?.id, userStore.token], () => {
-  invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection(); creatingAgentSession.value = false
+  cancelAgentCreation(); invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection()
 }, { flush: 'sync' })
 watch(() => agentStore.sessionId, async (sid, previous) => {
   const before = displayTarget.value
@@ -1001,7 +1299,7 @@ watch(() => [chatStore.activeChat?.id, agentStore.sessionId], () => {
   const lost = target.kind === 'agent' ? chatStore.activeChat?.id !== AI_ASSISTANT_CHAT_ID || target.sessionId !== (agentStore.sessionId || null)
     : target.kind === 'chat' ? String(target.id) !== String(chatStore.activeChat?.id) : false
   // RoleList owns its asynchronous role-data transition; that is not navigation.
-  if (lost) { invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection() }
+  if (lost) { cancelAgentCreation(); invalidatePendingNavigation(); ++navigationGeneration.value; clearDisplayedSelection() }
 }, { flush: 'sync' })
 
 // Title-bar and palette actions open the same contact dialog.
@@ -1169,7 +1467,7 @@ onUnmounted(() => {
   width: 25%;
   min-width: 280px;
   max-width: 380px;
-  border-left: 1px solid var(--nx-outline-faint);
+  border-left: 0;
   height: 100%;
   background: var(--nx-bg);
   z-index: 5;

@@ -51,9 +51,9 @@ export function localSessionResumeReason(session, { setup, accountId, discoveryE
   if (!isLiveLocalSession(session)) return 'LOCAL_SESSION_NOT_RUNNING'
   if (!bridgeAvailable) return 'LOCAL_SESSION_BRIDGE_REQUIRED'
   if (platform !== 'darwin') return 'LOCAL_SESSION_TERMINAL_UNSUPPORTED_PLATFORM'
-  if (setup.nativeHelperStatus !== 'ready') return 'LOCAL_SESSION_NATIVE_HELPER_UNAVAILABLE'
   if (!setup?.authorized || setup.status !== 'ready' || setup.observationOnly !== true || setup.accountId !== String(accountId) ||
       !LOCAL_UUID.test(setup.authorizationEpoch || '') || setup.authorizationEpoch !== discoveryEpoch) return 'LOCAL_SESSION_AUTHORIZATION_CHANGED'
+  if (setup.nativeHelperStatus !== 'ready') return 'LOCAL_SESSION_NATIVE_HELPER_UNAVAILABLE'
   const product = setup.products?.[session.agentKind]
   if (!product?.available || !product.installed || product.status !== 'installed' ||
       Object.hasOwn(setup.installErrors || {}, session.agentKind) ||
@@ -88,7 +88,8 @@ export function requestStillCurrent(ticket, state) {
 }
 
 export function mayIssueControl(target, action) {
-  if (!target || target.location !== 'remote' || target.kind !== 'codex' || target.connectionState !== 'connected' || target.unsupportedReason) return false
+  if (!target || target.observationOnly === true || !['local', 'remote'].includes(target.location) ||
+      target.kind !== 'codex' || target.connectionState !== 'connected' || target.unsupportedReason) return false
   if (target.protocolCommit !== CODEX_PROTOCOL_COMMIT || target.controlSemantics?.[action] !== CONTROL_SEMANTICS[action]) return false
   if (!Array.isArray(target.capabilities) || !target.capabilities.includes(action)) return false
   if (action === 'send' || action === 'stop') return target.taskState === 'running' && Boolean(target.activeTurnId)

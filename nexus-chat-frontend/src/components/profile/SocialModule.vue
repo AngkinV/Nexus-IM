@@ -163,7 +163,7 @@
           </div>
           <span v-if="blacklist.length > 0" class="req-count red">{{ blacklist.length }}</span>
         </div>
-        <div class="row-list" v-loading="loadingBlacklist">
+        <div class="row-list blacklist-row-list" :class="{ 'is-loading': loadingBlacklist }">
           <div v-if="!loadingBlacklist && blacklist.length === 0" class="list-empty tall">
             {{ $t('profile.blacklistEmpty') }}
           </div>
@@ -181,6 +181,13 @@
               {{ $t('profile.removeAction') }}
             </button>
           </div>
+          <div v-if="loadingBlacklist" class="blacklist-loading-overlay">
+            <ParticleSphereLoader
+              size="sm"
+              :visible="Boolean(loadingBlacklist)"
+              :active="Boolean(loadingBlacklist)"
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -189,6 +196,7 @@
 
 <script setup>
 import IdentityAvatar from '@/components/identity/IdentityAvatar.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { mainLocation } from '@/router/navigation'
@@ -597,6 +605,27 @@ onMounted(async () => {
 .row-list {
   display: flex;
   flex-direction: column;
+}
+
+.blacklist-row-list {
+  position: relative;
+}
+
+.blacklist-row-list.is-loading {
+  min-height: 84px;
+}
+
+.blacklist-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--nx-text-strong, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .row {

@@ -36,4 +36,20 @@ class AgentExceptionHandlerTest {
         assertNotNull(body);
         assertFalse(body.containsKey("details"));
     }
+
+    @Test
+    void handlesScopeBindingConflictWith40902() {
+        AgentException ex = new AgentException(AgentErrorCode.AGENT_SCOPE_40902, "Binding version conflict");
+        ResponseEntity<Map<String, Object>> response = handler.handleAgentException(ex);
+
+        assertEquals(409, response.getStatusCode().value());
+        Map<String, Object> body = response.getBody();
+        assertNotNull(body);
+        assertEquals("AGENT_SCOPE_40902", body.get("code"));
+        assertEquals("Binding version conflict", body.get("message"));
+        assertNotNull(body.get("requestId"));
+        assertNotNull(body.get("timestamp"));
+        assertFalse(body.containsKey("details"));
+        assertFalse(body.containsKey("reason"));
+    }
 }

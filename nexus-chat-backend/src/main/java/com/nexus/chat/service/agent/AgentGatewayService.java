@@ -57,6 +57,9 @@ public class AgentGatewayService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private AgentSessionService sessionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentRunService workbenchRuns;
+
     @Value("${agent.python.base-url:http://localhost:8100}")
     private String pythonBaseUrl;
 
@@ -528,6 +531,47 @@ public class AgentGatewayService {
                                                 AgentSessionAndChatDtos.SessionChatRequest request) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (request.getAuthorizedScope() == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Explicit scope required");
+        var summary = request.getSummaryContext();
+        if (request.getSummarySource() != null || request.getAnchorMessageId() != null || summary != null
+                || request.getOperationType() == AgentEnums.OperationType.CHAT_SUMMARY
+                    && request.getRequiredMessageIds() != null && !request.getRequiredMessageIds().isEmpty()) {
+            var ids = request.getRequiredMessageIds();
+            if (request.getOperationType() != AgentEnums.OperationType.CHAT_SUMMARY || summary == null
+                    || ids == null || ids.isEmpty() || ids.size() > 2 || ids.stream().anyMatch(id -> id == null || id < 1)
+                    || !ids.get(0).equals(request.getAnchorMessageId())
+                    || request.getChatContext() == null || request.getChatContext().getChatId() == null
+                    || !request.getChatContext().getChatId().equals(summary.get("chatId"))
+                    || !request.getAuthorizedScope().chatIds().equals(java.util.List.of(request.getChatContext().getChatId()))
+                    || !actorUserId.equals(summary.get("actorUserId")) || !sessionId.equals(summary.get("sessionId"))
+                    || !java.util.Objects.equals(request.getRunId(), summary.get("runId"))
+                    || !request.getAuthorizedScope().scopeKey().equals(summary.get("scopeKey"))
+                    || !(summary.get("anchor") instanceof Map<?, ?> anchorRef) || !ids.get(0).equals(anchorRef.get("messageId"))
+                    || !(summary.get("through") instanceof Map<?, ?> throughRef) || !ids.get(ids.size() - 1).equals(throughRef.get("messageId"))) {
+                throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Anchored summary requires the Java-owned run snapshot");
+            }
+            if (summary.get("origin") != null && (!"READ_WATERMARK".equals(summary.get("origin"))
+                    || request.getSummarySource() != AgentSessionAndChatDtos.SummarySource.READ_WATERMARK)
+                    || request.getSummarySource() == AgentSessionAndChatDtos.SummarySource.READ_WATERMARK
+                    && (!"READ_WATERMARK".equals(summary.get("origin")) || !(summary.get("schemaVersion") instanceof Number version)
+                        || !(version instanceof Integer || version instanceof Long) || version.longValue() != 1
+                        || !(summary.get("bindingVersion") instanceof Number binding) || binding.longValue() != request.getAuthorizedScope().bindingVersion()
+                        || !(summary.get("authorizationVersion") instanceof Number authorization) || authorization.longValue() != request.getAuthorizedScope().authorizationVersion()
+                        || !(summary.get("sessionGeneration") instanceof Number generation) || generation.longValue() != request.getAuthorizedScope().sessionGeneration()
+                        || !(summary.get("readCursor") instanceof Map<?, ?> cursor)
+                        || !request.getAuthorizedScope().grantId().equals(cursor.get("grantId"))
+                        || !(cursor.get("reader") instanceof Map<?, ?> reader) || !"USER".equals(reader.get("type"))
+                        || !actorUserId.toString().equals(reader.get("id"))
+                        || !(cursor.get("readWatermark") instanceof Number watermark)
+                        || !(watermark instanceof Integer || watermark instanceof Long) || watermark.longValue() < 0
+                        || !(summary.get("anchor") instanceof Map<?, ?> readAnchor) || !(readAnchor.get("sequenceNumber") instanceof Number sequence)
+                        || !(sequence instanceof Integer || sequence instanceof Long) || sequence.longValue() <= watermark.longValue()
+                        || !(summary.get("references") instanceof java.util.List<?> refs) || refs.isEmpty()
+                        || refs.size() > AgentToolService.MAX_ANCHORED_SUMMARY_MESSAGES
+                        || !(refs.get(0) instanceof Map<?, ?> first) || !ids.get(0).equals(first.get("messageId"))
+                        || !(refs.get(refs.size() - 1) instanceof Map<?, ?> last) || !ids.get(ids.size() - 1).equals(last.get("messageId")))) {
+                throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "READ_WATERMARK requires the Java-owned current read cursor and complete range");
+            }
+        }
         body.put("scope", request.getAuthorizedScope());
         // The client's run id when it has one: a retry must be a new run of the same question,
         // and the record of it already exists on this side.
@@ -548,6 +592,8 @@ public class AgentGatewayService {
             session.put("linkedKbId", request.getLinkedKbId());
         }
         body.put("session", session);
+        if (scopeService == null) throw new AgentException(AgentErrorCode.AGENT_AUTHZ_40301, "Scope authority unavailable");
+        scopeService.validate(actorUserId, sessionId, String.valueOf(body.get("runId")), request.getAuthorizedScope());
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("text", request.getInput());
         if (request.getLinkedKbId() != null && !request.getLinkedKbId().isBlank()) {
@@ -560,8 +606,16 @@ public class AgentGatewayService {
                 input.put("knowledgeResult", Map.of("status", "failed", "chunks", java.util.List.of()));
             }
         }
-        if (contextMemory != null) input.put("contextMemory", contextMemory.context(request.getAuthorizedScope(),request.getInput()));
+        // Both summary sources use the SAME v1 canonical range. origin/readCursor stay in Java, never Python input or memory.
+        if (contextMemory != null && summary == null) input.put("contextMemory", contextMemory.context(request.getAuthorizedScope(),request.getInput()));
         input.put("chatId", request.getChatContext() != null ? request.getChatContext().getChatId() : null);
+        if (request.getRequiredMessageIds() != null) {
+            input.put("requiredMessageIds", request.getRequiredMessageIds());
+            Long anchor = request.getOperationType() == AgentEnums.OperationType.CHAT_SUMMARY && !request.getRequiredMessageIds().isEmpty()
+                    ? request.getRequiredMessageIds().get(0)
+                    : request.getReplyToMessageId() != null ? request.getReplyToMessageId() : request.getSourceMessageId();
+            if (anchor != null) input.put("targetMessageId", anchor);
+        }
         if (request.getResolvedAttachments() != null && !request.getResolvedAttachments().isEmpty()) {
             // Only what the workspace resolved; a client cannot put its own text here.
             input.put("attachments", request.getResolvedAttachments());
@@ -573,7 +627,19 @@ public class AgentGatewayService {
         options.put("temperature", request.getOptions() != null && request.getOptions().getTemperature() != null ? request.getOptions().getTemperature() : 0.2);
         options.put("collaborationEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getCollaborationEnabled()));
         options.put("webSearchEnabled", request.getOptions() != null && Boolean.TRUE.equals(request.getOptions().getWebSearchEnabled()));
+        if (request.getOptions() != null) {
+            request.getOptions().validateReasoningEffort();
+            if (request.getOptions().getReasoningEffort() != null) {
+                options.put("reasoningEffort", request.getOptions().getReasoningEffort());
+            }
+        }
         body.put("options", options);
+        if (request.getWorkbench() != null) {
+            // Only the server @JsonIgnore value produced by the complete root parser.
+            body.put("workbench", objectMapper.convertValue(request.getWorkbench(), Map.class));
+            if (workbenchRuns == null) throw com.nexus.chat.service.agent.workbench.WorkbenchException.fail("bootstrap_incomplete");
+            body.put("workbenchBootstrap", workbenchRuns.workbenchBootstrap(actorUserId, sessionId, request.getRunId()));
+        }
         return body;
     }
 
@@ -673,6 +739,10 @@ public class AgentGatewayService {
                                              String traceId,
                                              String bodyJson,
                                              AgentProviderService.ResolvedProvider provider) throws Exception {
+        // Both existing manual caller mappings feed this seam. Absent/null effort does no catalogue I/O.
+        if (provider != null && objectMapper.readTree(bodyJson).path("options").hasNonNull("reasoningEffort")) {
+            provider = providerService.withReasoningCapability(actorUserId, provider);
+        }
         return InternalRequestSigner.headers(signingSecret, actorUserId, traceId, bodyJson, provider);
     }
 }

@@ -250,7 +250,12 @@
           <!-- Loading and "nothing said yet" are different rooms. Without the
                spinner the tavern looks frozen for the first second. -->
           <div v-if="isLoadingRoleData" class="role-loading">
-            <span class="role-loading-spinner"></span>
+            <ParticleSphereLoader
+              size="sm"
+              :visible="isLoadingRoleData"
+              :active="isLoadingRoleData"
+              decorative
+            />
             <span>{{ $t('companion.loadingConversation') }}</span>
           </div>
           <p v-else-if="!streamItems.length && !openingPreview" class="role-chat-empty">{{ $t('companion.chatEmpty') }}</p>
@@ -454,6 +459,7 @@ import RoleSkillsPanel from '@/components/companion/RoleSkillsPanel.vue'
 import MindOrbit from '@/components/companion/MindOrbit.vue'
 import ModelSettingsPanel from '@/components/companion/ModelSettingsPanel.vue'
 import TavernBusy from '@/components/companion/TavernBusy.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { mountTavernStage, mountTavernMini, characterModelSource } from '@/components/companion/tavernStage'
 import { characterPortrait } from '@/components/companion/rolePortrait'
 import { stageReplyMeta, interruptedStageReply } from '@/components/companion/tavernEvents'
@@ -1171,7 +1177,7 @@ function stop() {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--nx-bg);
+  background: var(--nx-bg-chat);
   container: role-chat / inline-size;
 }
 
@@ -1736,14 +1742,14 @@ function stop() {
   height: 5px;
   flex-shrink: 0;
   border-radius: 9999px;
-  background: #ffffff;
+  background: var(--rc-stage-dot, #1d1d1f);
   /* Dim and still until there is something live to mark. */
   opacity: 0.32;
 }
 
 .role-stage-live-dot.is-on {
   opacity: 1;
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
+  box-shadow: 0 0 6px var(--rc-stage-dot-glow, rgba(0, 122, 255, 0.45));
   animation: role-mini-node-pulse 1.8s ease-in-out infinite;
 }
 
@@ -1756,25 +1762,24 @@ function stop() {
   align-items: center;
   gap: 4px;
   height: 27px;
-  padding: 0 9px;
-  border: 1px solid rgba(68, 71, 72, 0.48);
+  padding: 0 10px;
+  border: none;
   border-radius: 9999px;
-  background: rgba(42, 42, 45, 0.88);
-  color: #e4e1e6;
+  background: var(--rc-stage-chip, rgba(255, 255, 255, 0.86));
+  color: var(--rc-text-primary, #1d1d1f);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .role-stage-collapse:hover {
-  border-color: rgba(255, 255, 255, 0.55);
-  background: #353438;
+  background: var(--rc-stage-chip-hover, #ffffff);
 }
 
 .role-stage-collapse:focus-visible {
-  outline: 1px solid #ffffff;
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--rc-focus-ring, 0 0 0 3px rgba(0, 122, 255, 0.22));
 }
 
 .role-stage-collapse .material-symbols-outlined {
@@ -1799,26 +1804,26 @@ function stop() {
   align-self: flex-start;
   gap: 4px;
   margin: -4px 0 8px;
-  padding: 2px 7px 2px 5px;
-  border: 1px solid rgba(68, 71, 72, 0.4);
+  padding: 3px 9px 3px 7px;
+  border: none;
   border-radius: 9999px;
-  background: transparent;
-  color: rgba(196, 199, 200, 0.82);
+  background: var(--rc-stage-chip, rgba(255, 255, 255, 0.86));
+  color: var(--rc-text-secondary, #86868b);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .role-stage-memory:hover {
-  border-color: rgba(255, 255, 255, 0.5);
-  color: #ffffff;
+  background: var(--rc-stage-chip-hover, #ffffff);
+  color: var(--rc-text-primary, #1d1d1f);
 }
 
 .role-stage-memory:focus-visible {
-  outline: 1px solid #ffffff;
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--rc-focus-ring, 0 0 0 3px rgba(0, 122, 255, 0.22));
 }
 
 .role-stage-memory .material-symbols-outlined {
@@ -1826,10 +1831,200 @@ function stop() {
 }
 
 .role-stage-kicker {
-  color: rgba(142, 145, 146, 0.78);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
+  color: var(--rc-text-secondary, #86868b);
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+/* Batch 5: unified 5-page macOS palette & tonal surfaces for RoleChatView */
+.role-chat {
+  --rc-chrome: var(--nx-bg);
+  --rc-canvas: var(--nx-bg-chat);
+  --rc-surface: var(--nx-surface-raised);
+  --rc-surface-hover: var(--nx-surface-hover);
+  --rc-text-primary: var(--nx-text-primary);
+  --rc-text-secondary: var(--nx-text-secondary);
+  --rc-accent: var(--nx-accent);
+  --rc-own-bg: var(--tg-message-out);
+  --rc-own-fg: var(--tg-message-out-text);
+  --rc-send-bg: var(--nx-primary);
+  --rc-send-fg: var(--nx-on-primary);
+  --rc-send-hover: var(--nx-primary-hover);
+  --rc-stage-bg: var(--nx-surface-raised);
+  --rc-stage-chip: var(--nx-floating-bg);
+  --rc-stage-chip-hover: var(--nx-surface-hover);
+  --rc-stage-dot: var(--nx-text-primary);
+  --rc-stage-dot-glow: var(--nx-focus-glow);
+  --rc-focus-ring: 0 0 0 3px var(--nx-focus-glow);
+  background: var(--rc-canvas);
+  color: var(--rc-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+.role-chat .role-chat-head {
+  background: var(--rc-canvas);
+  border-bottom: none;
+}
+
+.role-chat .role-chat-avatar {
+  border: none;
+  background: var(--rc-surface);
+}
+
+.role-chat .role-mini-badge,
+.role-chat .role-mini-visual {
+  border: none;
+}
+
+.role-chat .role-mini-badge.is-visible {
+  border-width: 0;
+  background: var(--rc-surface);
+}
+
+.role-chat .role-mini-badge.is-visible:hover {
+  background: var(--rc-surface-hover);
+}
+
+.role-chat .role-chat-tool {
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--rc-text-secondary);
+}
+
+.role-chat .role-chat-tool:hover:not(:disabled),
+.role-chat .role-chat-tool.is-active {
+  background: var(--rc-surface);
+  color: var(--rc-text-primary);
+}
+
+.role-chat .role-tools-note {
+  border-bottom: none;
+  background: var(--rc-surface);
+  color: var(--rc-text-secondary);
+}
+
+.role-chat .role-model-capsule {
+  border: none;
+  border-radius: 12px;
+  background: var(--rc-surface);
+  color: var(--rc-text-primary);
+}
+
+.role-chat .role-model-capsule:hover {
+  background: var(--rc-surface-hover);
+}
+
+.role-chat .role-chat-switch {
+  border: none;
+  border-radius: 10px;
+  background: var(--rc-surface);
+  color: var(--rc-text-primary);
+}
+
+.role-chat .role-chat-switch:hover {
+  background: var(--rc-surface-hover);
+}
+
+.role-chat .role-stage-frame {
+  border: none;
+  border-radius: 16px;
+  background: var(--rc-stage-bg);
+}
+
+.role-chat .role-stage-metric {
+  border: none;
+  border-radius: 10px;
+  background: var(--rc-stage-chip);
+}
+
+.role-chat .role-stage-metric span {
+  color: var(--rc-text-secondary);
+}
+
+.role-chat .role-stage-metric strong {
+  color: var(--rc-text-primary);
+}
+
+.role-chat .role-mini-value,
+.role-chat .role-model-sub,
+.role-chat .role-stage-sync,
+.role-chat .role-stage-mesh {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.role-chat .role-tag {
+  border: none;
+  border-radius: 8px;
+  background: var(--rc-surface);
+  color: var(--rc-text-secondary);
+}
+
+.role-chat .role-msg.is-user .role-bubble {
+  background: var(--rc-own-bg);
+  color: var(--rc-own-fg);
+  border: none;
+  border-radius: 16px;
+}
+
+.role-chat .role-msg.is-role .role-bubble {
+  background: var(--rc-surface);
+  color: var(--rc-text-primary);
+  border: none;
+  border-radius: 16px;
+}
+
+.role-chat .role-composer-box {
+  background: var(--rc-surface);
+  border: none;
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+.role-chat .role-composer-box:hover {
+  background: var(--rc-surface-hover);
+  box-shadow: none;
+}
+
+.role-chat .role-composer-box:focus-within {
+  background: var(--rc-surface);
+  box-shadow: var(--rc-focus-ring);
+}
+
+.role-chat .role-send {
+  background: var(--rc-send-bg);
+  color: var(--rc-send-fg);
+  border: none;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.role-chat .role-send:hover:not(:disabled) {
+  background: var(--rc-send-hover);
+}
+
+.role-chat .role-send.is-stop {
+  background: var(--rc-surface-hover);
+  color: var(--rc-text-primary);
+  box-shadow: none;
+}
+
+.role-chat .role-send.is-stop:hover {
+  background: var(--rc-surface);
+  box-shadow: none;
+}
+
+.role-chat .role-mini-badge:focus-visible,
+.role-chat .role-chat-tool:focus-visible,
+.role-chat .role-model-capsule:focus-visible,
+.role-chat .role-chat-switch:focus-visible,
+.role-chat .role-chat-icon:focus-visible,
+.role-chat .role-chat-back:focus-visible,
+.role-chat .role-send:focus-visible {
+  outline: none;
+  box-shadow: var(--rc-focus-ring);
 }
 
 .role-stage-title {
@@ -1937,6 +2132,7 @@ function stop() {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  background: var(--rc-canvas);
 }
 
 .role-chat-stream::-webkit-scrollbar {
@@ -2144,19 +2340,6 @@ function stop() {
   font-size: 12.5px;
 }
 
-.role-loading-spinner {
-  width: 13px;
-  height: 13px;
-  border: 1.5px solid var(--nx-border);
-  border-top-color: var(--nx-primary);
-  border-radius: 9999px;
-  animation: role-loading-spin 0.8s linear infinite;
-}
-
-@keyframes role-loading-spin {
-  to { transform: rotate(360deg); }
-}
-
 .role-chat-empty {
   margin: auto;
   color: var(--nx-text-subtle);
@@ -2353,6 +2536,7 @@ function stop() {
 .role-composer {
   flex-shrink: 0;
   padding: 0 24px 14px;
+  background: var(--rc-canvas);
 }
 
 .role-composer-box {

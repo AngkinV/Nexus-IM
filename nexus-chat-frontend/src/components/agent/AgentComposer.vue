@@ -1,9 +1,9 @@
 <template>
   <footer class="composer-foot" :class="{ 'wb-composer': isWorkbench, 'stars-on': starsVisible }" :data-purpose="isWorkbench ? 'bottom-input-dock' : undefined">
-    <div v-if="starsVisible" class="wb-dock-stars" aria-hidden="true"></div>
-    <div v-if="isWorkbench && (settings.resolvedTheme === 'dark' || starNotice)" class="wb-dock-heading">
+    <div v-if="starsVisible" class="wb-dock-stars" :class="{ 'is-reduced-motion': reducedMotion }" aria-hidden="true"></div>
+    <div v-if="isWorkbench" class="wb-dock-heading">
       <span v-if="starNotice" class="wb-stars-feedback" role="status">{{ starNotice }}</span>
-      <button v-if="settings.resolvedTheme === 'dark'" type="button" class="wb-stars-toggle" :disabled="!starOwner || !starsReady" :aria-pressed="starsEnabled" :title="t('starsHint')" @click="toggleStars">
+      <button v-if="isWorkbench" type="button" class="wb-stars-toggle" :disabled="!starOwner || !starsReady" :aria-pressed="starsEnabled" :title="t('starsHint')" @click="toggleStars">
         <span>{{ t(starsEnabled ? 'hideStars' : 'showStars') }}</span>
         <span aria-hidden="true">{{ starsEnabled ? '×' : '+' }}</span>
       </button>
@@ -18,6 +18,7 @@
         <button v-for="file in selected" :key="file.id" type="button" :title="t('removeContext')" @click="toggle(file)"><span aria-hidden="true" class="material-symbols-outlined">draft</span>{{ file.fileName }} <span aria-hidden="true">×</span></button>
         <template v-if="isWorkbench">
           <button v-if="workspace.scopeSelection.targets.length" type="button" class="wb-ctx-chip" :class="{ pending: scopePending }" :title="t('scopeAbout')" @click="openScope"><span class="material-symbols-outlined" aria-hidden="true">mark_chat_read</span>{{ scopeChipText }}</button>
+          <button v-if="workspace.scopeSelection.targets.length" type="button" class="wb-ctx-chip" :class="{ active: workbenchSummary }" :aria-pressed="workbenchSummary" :title="t('fullHistorySummaryHint')" @click="workbenchSummary = !workbenchSummary"><span class="material-symbols-outlined" aria-hidden="true">summarize</span>{{ workbenchSummary ? t('fullHistorySummaryOn') : t('fullHistorySummaryOff') }}</button>
           <button v-if="knowledge.activeKb" type="button" class="wb-ctx-chip" :title="t('clearKb')" @click="knowledge.setActiveKb(null)"><span class="material-symbols-outlined" aria-hidden="true">menu_book</span>{{ knowledge.activeKb.name }} <span aria-hidden="true">×</span></button>
           <button v-if="web" type="button" class="wb-ctx-chip" :title="t('webHint')" @click="web = false"><span class="material-symbols-outlined" aria-hidden="true">language</span>{{ t('web') }} <span aria-hidden="true">×</span></button>
           <button v-if="collaboration" type="button" class="wb-ctx-chip" :title="t('collaborationHint')" @click="collaboration = false"><span class="material-symbols-outlined" aria-hidden="true">hub</span>{{ t('collaboration') }} <span aria-hidden="true">×</span></button>
@@ -179,8 +180,8 @@ const props = defineProps({
 const emit = defineEmits(['manage-kb', 'select-provider', 'manage-providers'])
 const { t: g } = useI18n({ useScope: 'global' })
 const { t } = useI18n({ useScope: 'local', messages: {
-  en: { prompt:'Message', attach:'Attach context files', attachAndTools:'Attachments & tools', menuAttachments:'Files & workspace', menuContext:'Context & knowledge', menuCapabilities:'Capabilities', on:'ON', off:'OFF', clearKb:'Unlink knowledge base', scopeNoneShort:'None', scopePendingShort:'Selected {n} · confirm scope', scopeConfirmedShort:'Selected {n} · confirmed', scopeNextPending:'{n} selected; confirm this reading scope.', scopeAfterFailure:'Last request failed; {n} remain selected. This reading scope still needs confirmation.', scopeAbout:'Confirm selected chats and time once for this conversation; changing scope requires confirmation.', removeContext:'Remove from this prompt', web:'Web search', webHint:'Web search sends your question, not attachment contents, to the search service.', collaboration:'Collaboration', collaborationHint:'Collaboration runs three analyses and a synthesis using the selected model.', workspace:'Session files and tasks', mcp:'MCP services', uploading:'Uploading…', maxFiles:'Choose up to four files for this message.', fileSize:'Each attachment must be 5 MB or less.', files:'Context files', noFiles:'No files in this session.', tasks:'Session tasks', noTasks:'No tasks created from artifacts.', taskSaving:'Saving task…', taskSaveUnconfirmed:'Task save was not confirmed. The last known state is shown; refresh to check.', taskStateUnreported:'No authoritative task state was returned. Refresh to check.', retry:'Retry', deleteFile:'Remove this file from the session?', sendFailed:'Could not send the message.', voiceUnavailable:'Voice input is not connected.', hideStars:'Hide stars', showStars:'Show stars', starsDarkOnly:'Stars are shown only in dark mode.', starsHint:'Local to this account; shown only in dark mode. Reduced motion hides decoration. Cloud sync is not connected.', starsReadFailed:'Could not read the local preference; stars are off.', starsWriteFailed:'Changed for this page only; the local preference was not saved.' },
-  zh: { prompt:'消息', attach:'上传上下文附件', attachAndTools:'添加附件与工具', menuAttachments:'附件与工作区', menuContext:'上下文与知识库', menuCapabilities:'推理能力与工具', on:'已开启', off:'关闭', clearKb:'取消关联知识库', scopeNoneShort:'未选', scopePendingShort:'已选 {n} 个 · 范围待确认', scopeConfirmedShort:'已选 {n} 个 · 已确认', scopeNextPending:'已选 {n} 个对象，请确认当前读取范围。', scopeAfterFailure:'本次请求失败，已保留 {n} 个对象；当前读取范围尚未确认。', scopeAbout:'确认聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。', removeContext:'从本轮移除', web:'联网检索', webHint:'联网检索只向搜索服务发送问题，不发送附件内容。', collaboration:'多智能体协同', collaborationHint:'协同模式将使用所选模型分别执行三次分析，再汇总回答。', workspace:'会话文件与任务', mcp:'MCP 服务', uploading:'正在上传…', maxFiles:'每轮最多选择四个文件。', fileSize:'单个附件不能超过 5 MB。', files:'上下文文件', noFiles:'会话中暂无文件。', tasks:'会话任务', noTasks:'尚未从产物创建任务。', taskSaving:'正在保存任务…', taskSaveUnconfirmed:'任务保存未确认，已显示最近已知状态，请刷新核对。', taskStateUnreported:'未返回权威任务状态，请刷新核对。', retry:'重试', deleteFile:'从本会话移除这个文件？', sendFailed:'消息未发送。', voiceUnavailable:'语音输入未接入。', hideStars:'隐藏星光', showStars:'显示星光', starsDarkOnly:'星光仅在暗色主题显示。', starsHint:'仅本账号本地保存、暗色显示；减少动态效果时关闭装饰，云同步未接入。', starsReadFailed:'本地偏好读取失败，星光已关闭。', starsWriteFailed:'仅本页生效，本地偏好未保存。' }
+  en: { fullHistorySummaryOn:'Full-history summary · ON', fullHistorySummaryOff:'Full-history summary · OFF', fullHistorySummaryHint:'Runs the workbench full-history summary pipeline with server keyset pagination and permission/cache verification for the selected contacts and groups.', prompt:'Message', attach:'Attach context files', attachAndTools:'Attachments & tools', menuAttachments:'Files & workspace', menuContext:'Context & knowledge', menuCapabilities:'Capabilities', on:'ON', off:'OFF', clearKb:'Unlink knowledge base', scopeNoneShort:'None', scopePendingShort:'Selected {n} · confirm scope', scopeConfirmedShort:'Selected {n} · confirmed', scopeNextPending:'{n} selected; confirm this reading scope.', scopeAfterFailure:'Last request failed; {n} remain selected. This reading scope still needs confirmation.', scopeAbout:'Confirm selected chats and time once for this conversation; changing scope requires confirmation.', removeContext:'Remove from this prompt', web:'Web search', webHint:'Web search sends your question, not attachment contents, to the search service.', collaboration:'Collaboration', collaborationHint:'Collaboration runs three analyses and a synthesis using the selected model.', workspace:'Session files and tasks', mcp:'MCP services', uploading:'Uploading…', maxFiles:'Choose up to four files for this message.', fileSize:'Each attachment must be 5 MB or less.', files:'Context files', noFiles:'No files in this session.', tasks:'Session tasks', noTasks:'No tasks created from artifacts.', taskSaving:'Saving task…', taskSaveUnconfirmed:'Task save was not confirmed. The last known state is shown; refresh to check.', taskStateUnreported:'No authoritative task state was returned. Refresh to check.', retry:'Retry', deleteFile:'Remove this file from the session?', sendFailed:'Could not send the message.', voiceUnavailable:'Voice input is not connected.', hideStars:'Hide stars', showStars:'Show stars', starsDarkOnly:'Stars are shown only in dark mode.', starsHint:'Local to this account; shown only in dark mode. Reduced motion hides decoration. Cloud sync is not connected.', starsReadFailed:'Could not read the local preference; stars are off.', starsWriteFailed:'Changed for this page only; the local preference was not saved.' },
+  zh: { fullHistorySummaryOn:'全历史摘要 · 已开启', fullHistorySummaryOff:'全历史摘要 · 已关闭', fullHistorySummaryHint:'对已选联系人与群组调用工作台全历史摘要链，按服务端游标分页读取并校验证据与缓存权限。', prompt:'消息', attach:'上传上下文附件', attachAndTools:'添加附件与工具', menuAttachments:'附件与工作区', menuContext:'上下文与知识库', menuCapabilities:'推理能力与工具', on:'已开启', off:'关闭', clearKb:'取消关联知识库', scopeNoneShort:'未选', scopePendingShort:'已选 {n} 个 · 范围待确认', scopeConfirmedShort:'已选 {n} 个 · 已确认', scopeNextPending:'已选 {n} 个对象，请确认当前读取范围。', scopeAfterFailure:'本次请求失败，已保留 {n} 个对象；当前读取范围尚未确认。', scopeAbout:'确认聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。', removeContext:'从本轮移除', web:'联网检索', webHint:'联网检索只向搜索服务发送问题，不发送附件内容。', collaboration:'多智能体协同', collaborationHint:'协同模式将使用所选模型分别执行三次分析，再汇总回答。', workspace:'会话文件与任务', mcp:'MCP 服务', uploading:'正在上传…', maxFiles:'每轮最多选择四个文件。', fileSize:'单个附件不能超过 5 MB。', files:'上下文文件', noFiles:'会话中暂无文件。', tasks:'会话任务', noTasks:'尚未从产物创建任务。', taskSaving:'正在保存任务…', taskSaveUnconfirmed:'任务保存未确认，已显示最近已知状态，请刷新核对。', taskStateUnreported:'未返回权威任务状态，请刷新核对。', retry:'重试', deleteFile:'从本会话移除这个文件？', sendFailed:'消息未发送。', voiceUnavailable:'语音输入未接入。', hideStars:'隐藏星光', showStars:'显示星光', starsDarkOnly:'星光仅在暗色主题显示。', starsHint:'仅本账号本地保存、暗色显示；减少动态效果时关闭装饰，云同步未接入。', starsReadFailed:'本地偏好读取失败，星光已关闭。', starsWriteFailed:'仅本页生效，本地偏好未保存。' }
 } })
 const agent = useAgentStore(), knowledge = useKnowledgeStore(), workspace = useAgentWorkspaceStore(), user = useUserStore(), settings = useSettingsStore()
 const activeView = inject('activeView', ref('ai'))
@@ -198,7 +199,7 @@ function composerContext() {
 }
 const starsEnabled = ref(false), starsReady = ref(false), starNotice = ref(''), reducedMotion = ref(true)
 const starOwner = computed(() => user.isLoggedIn && user.currentUser?.id != null ? String(user.currentUser.id) : null)
-const starsVisible = computed(() => uiVisible() && isWorkbench && settings.resolvedTheme === 'dark' && starOwner.value != null && starsEnabled.value && !reducedMotion.value)
+const starsVisible = computed(() => uiVisible() && isWorkbench && starOwner.value != null && starsEnabled.value)
 // Follow nexus.settings.<owner>'s account-bucket convention, but never rewrite that settings bucket.
 const starKey = owner => `nexus.workbench.stars.${encodeURIComponent(owner)}`
 watch(starOwner, owner => {
@@ -226,7 +227,7 @@ onMounted(() => syncMotion(isWorkbench))
 watch(() => isWorkbench, syncMotion, { flush: 'sync' })
 onBeforeUnmount(() => syncMotion(false))
 const draft = ref(''), input = ref(null), picker = ref(null), composing = ref(false)
-const selection = ref([]), web = ref(false), collaboration = ref(false), workspaceOpen = ref(false)
+const selection = ref([]), web = ref(false), collaboration = ref(false), workbenchSummary = ref(true), workspaceOpen = ref(false)
 const mcpOpen = ref(false), scopePanel = ref(null), modelPicker = ref(null), toolsMenuOpen = ref(false), attachMenuHost = ref(null)
 const submitting = ref(false), uploading = ref(false), clearingScope = ref(false), errorText = ref(''), retryFile = ref(null), pendingSend = ref(null)
 const editingTaskId = ref(null), taskScheduleValue = ref(''), taskBusyIds = ref(new Set())
@@ -239,7 +240,7 @@ const markTaskBusy = (id, active) => {
   taskBusyIds.value = next
 }
 const count = computed(() => Array.from(draft.value).length)
-const busy = computed(() => agent.switching || submitting.value || agent.streaming || Boolean(pendingSend.value))
+const busy = computed(() => agent.switching || submitting.value || agent.streaming || Boolean(pendingSend.value) || Boolean(agent.isDeletingSession?.(agent.sessionId)))
 const selected = computed(() => workspace.attachments.filter(f => selection.value.includes(f.id)))
 const activeHandoff = computed(() => workspace.handoffNotice && workspace.handoffNotice.sid === agent.sessionId ? workspace.handoffNotice : null)
 const taskProgress = computed(() => summarizeTaskProgress(workspace.tasks))
@@ -282,7 +283,7 @@ function openKbManagerFromMenu() { toolsMenuOpen.value = false; emit('manage-kb'
 const composerAccount = user.captureSession()
 let composerSid = agent.sessionId, restoringComposer = false, composerOptions = { ...props.options }
 function composerSnapshot() {
-  return { draft: draft.value, selection: [...selection.value], web: web.value, collaboration: collaboration.value,
+  return { draft: draft.value, selection: [...selection.value], web: web.value, collaboration: collaboration.value, workbenchSummary: workbenchSummary.value,
     options: { ...composerOptions }, retryFile: retryFile.value, errorText: errorText.value, pendingSend: pendingSend.value }
 }
 function persistComposer(sid = composerSid) {
@@ -295,12 +296,12 @@ function restoreComposer(sid) {
   try {
     composerOptions = { ...props.options, ...(state?.options || {}) }
     draft.value = state?.draft || ''; selection.value = [...(state?.selection || [])]
-    web.value = Boolean(state?.web); collaboration.value = Boolean(state?.collaboration)
+    web.value = Boolean(state?.web); collaboration.value = Boolean(state?.collaboration); workbenchSummary.value = state?.workbenchSummary ?? true
     retryFile.value = state?.retryFile || null; errorText.value = state?.errorText || ''; pendingSend.value = state?.pendingSend || null
   } finally { restoringComposer = false }
 }
 restoreComposer(composerSid)
-watch(() => [draft.value, [...selection.value], web.value, collaboration.value, retryFile.value, errorText.value, pendingSend.value], () => {
+watch(() => [draft.value, [...selection.value], web.value, collaboration.value, workbenchSummary.value, retryFile.value, errorText.value, pendingSend.value], () => {
   if (alive && !restoringComposer && composerSid === agent.sessionId) persistComposer()
 }, { flush: 'sync' })
 watch(() => ({ ...props.options }), options => {
@@ -406,7 +407,7 @@ async function send() {
   const attachmentIds = [...selection.value]
   submitting.value = true; errorText.value = ''; pendingSend.value = { token, text: original, attachmentIds }; draft.value = ''
   try {
-    await agent.sendMessage(text, { attachmentIds, linkedKbId: knowledge.activeKbId, webSearchEnabled: web.value, collaborationEnabled: collaboration.value, ...props.options })
+    await agent.sendMessage(text, { attachmentIds, linkedKbId: knowledge.activeKbId, webSearchEnabled: web.value, collaborationEnabled: collaboration.value, workbenchSummary: Boolean(workbenchSummary.value && workspace.scopeSelection.targets.length > 0), historyMode: workspace.scopeHistoryMode || 'all', ...props.options })
     agent.settleComposerSend?.(token, null, account)
     if (current()) { selection.value = selection.value.filter(id => !attachmentIds.includes(id)); pendingSend.value = null }
   } catch (e) {
@@ -540,8 +541,8 @@ async function useSyncedContextOnly() {
 </script>
 
 <style scoped>
-.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,var(--nx-bg));min-width:0}
-.prompt-box{padding:6px;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
+.composer-foot{flex:none;padding:4px max(16px,calc((100% - 768px)/2)) max(10px,var(--composer-bottom-inset,env(safe-area-inset-bottom,0px)));background:var(--wb-base,var(--nx-bg));min-width:0;max-width:100%;box-sizing:border-box}
+.prompt-box{padding:6px;min-width:0;max-width:100%;box-sizing:border-box;background:var(--field-bg);border-radius:22px;box-shadow:0 0 0 1px var(--field-ring) inset;transition:box-shadow var(--field-ease)}
 .prompt-box:hover{box-shadow:0 0 0 1px var(--field-ring-hover) inset}
 .prompt-box:focus-within{box-shadow:0 0 0 1px var(--field-ring-focus) inset}
 .prompt-row{display:flex;align-items:flex-end;gap:8px}
@@ -572,7 +573,7 @@ textarea::placeholder{color:var(--field-placeholder)}
 .count{padding:0 4px;color:var(--field-placeholder)}
 .disclosure{display:flex;gap:6px;flex-wrap:wrap;margin:4px 8px 0}
 .selected-files{flex-wrap:wrap;padding:2px 2px 6px}
-.selected-files button{display:flex;align-items:center;gap:4px;border-radius:13px;padding:3px 9px;font-size:11px;color:var(--field-btn-ink);background:var(--field-btn-bg);transition:background-color var(--field-ease),color var(--field-ease)}
+.selected-files button{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;overflow-wrap:anywhere;border-radius:13px;padding:3px 9px;font-size:11px;color:var(--field-btn-ink);background:var(--field-btn-bg);transition:background-color var(--field-ease),color var(--field-ease)}
 .selected-files button:hover{color:var(--nx-text-strong);background:var(--field-btn-bg-hover)}
 .selected-files .material-symbols-outlined{font-size:14px}
 .feedback button,.file-row button{text-decoration:underline}
@@ -584,8 +585,8 @@ textarea::placeholder{color:var(--field-placeholder)}
 .scope-reason-banner{justify-content:flex-start;color:var(--nx-text-secondary)}
 .scope-guide-btn,.scope-primary-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--nx-border);background:var(--nx-surface);color:var(--nx-text-primary);font-size:11.5px;font-weight:500;cursor:pointer}
 .scope-guide-btn:hover:not(:disabled){background:var(--nx-surface-hover);color:var(--nx-text-strong)}
-.scope-primary-btn{border-color:var(--wb-text-strong,var(--nx-primary));background:var(--wb-text-strong,var(--nx-primary));color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
-.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-canvas,var(--nx-on-primary,#2f3131))}
+.scope-primary-btn{border-color:var(--wb-text-strong,var(--nx-text-strong,var(--nx-primary)));background:var(--wb-text-strong,var(--nx-text-strong,var(--nx-primary)));color:var(--wb-canvas,var(--nx-on-primary))}
+.scope-primary-btn:hover:not(:disabled){opacity:.92;color:var(--wb-canvas,var(--nx-on-primary))}
 .scope-guide-close{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;color:var(--nx-text-secondary)}
 .scope-guide-close:hover{background:var(--nx-surface-hover);color:var(--nx-text-strong)}
 .workspace h4{font-weight:600;margin:14px 0 6px}

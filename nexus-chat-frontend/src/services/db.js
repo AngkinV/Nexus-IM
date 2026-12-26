@@ -7,6 +7,7 @@ import Dexie from 'dexie'
 let owner = null
 const databases = new Map()
 export function setCacheOwner(id) { owner = id == null ? null : String(id) }
+export function getCacheOwner() { return owner }
 export function getCacheDatabase() {
   if (!owner) throw new Error('No cache owner')
   if (!databases.has(owner)) databases.set(owner, createDatabase(owner))

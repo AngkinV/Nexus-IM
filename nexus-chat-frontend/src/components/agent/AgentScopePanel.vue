@@ -29,33 +29,65 @@
           <p v-if="bindingError" class="scope-error" role="alert">{{ bindingError }}</p>
         </section>
 
+        <section v-if="chatId != null" class="scope-part" aria-labelledby="agent-message-author-title">
+          <h4 id="agent-message-author-title">助手消息作者</h4>
+          <p class="scope-note">只使用已选中的会话与服务端列出的助手、对话通道；绑定不是发送授权。</p>
+          <p v-if="!messageAuthorContext && !messageAuthorLoading" class="scope-note" role="status">可选择已绑定到本聊天的助手会话，再点击上方加载；也可在下方新建。新建不会确认读取范围或发送消息。</p>
+          <button v-if="!messageAuthorContext" type="button" class="scope-btn" :disabled="frozen" :aria-busy="creating" @click="createAuthorSession">为本聊天新建助手会话</button>
+          <p v-if="messageAuthorLoading" class="scope-note" role="status">正在读取服务端绑定…</p>
+          <p v-if="messageAuthorError" class="scope-error" role="alert">{{ messageAuthorError }}</p>
+          <template v-if="messageAuthorContext">
+            <p class="scope-note">会话：{{ messageAuthorContext.sessionId }}</p>
+            <label for="agent-message-author">助手</label>
+            <el-select id="agent-message-author" v-model="selectedAuthor" aria-label="助手消息作者" :teleported="false" :disabled="frozen" @change="emit('messageAuthorSelectionChanged')">
+              <el-option v-for="actor in messageAuthorContext.agents" :key="actor.id" :value="actor.id" :label="actor.displayName || actor.id" />
+            </el-select>
+            <label for="agent-message-channel">对话通道</label>
+            <el-select id="agent-message-channel" v-model="selectedChannel" aria-label="助手对话通道" :teleported="false" :disabled="frozen" @change="emit('messageAuthorSelectionChanged')">
+              <el-option v-for="channel in messageAuthorContext.providers" :key="channel.id" :value="channel.id" :label="`${channel.displayName || channel.provider} · ${channel.defaultModel}`" />
+            </el-select>
+            <el-button :disabled="!canBindAuthor" @click="bindSelectedAuthor">明确绑定助手与通道</el-button>
+            <p v-if="messageAuthorContext.binding" class="scope-note">已存绑定 v{{ messageAuthorContext.binding.bindingVersion }} · {{ messageAuthorContext.binding.agentId }} · {{ messageAuthorContext.binding.modelName }}</p>
+          </template>
+        </section>
+
         <section class="scope-part" aria-labelledby="agent-scope-targets">
           <div class="scope-line">
             <h4 id="agent-scope-targets">{{ t('agentScope.targets') }}</h4>
             <span class="scope-note">{{ t('agentScope.selectedCount', { n: count }) }}</span>
             <button type="button" class="scope-link" :disabled="frozen || !count" @click="choose([])">{{ t('agentScope.clear') }}</button>
           </div>
+          <div class="scope-presets" role="group" :aria-label="t('agentScope.targets')">
+            <button type="button" class="scope-chip" :class="{ on: candidateType === 'all' }" :aria-pressed="candidateType === 'all'" :disabled="frozen" @click="pickCandidateType('all')">{{ t('agentScope.filterAll') }}</button>
+            <button type="button" class="scope-chip" :class="{ on: candidateType === 'contact' }" :aria-pressed="candidateType === 'contact'" :disabled="frozen" @click="pickCandidateType('contact')">{{ t('agentScope.contact') }}</button>
+            <button type="button" class="scope-chip" :class="{ on: candidateType === 'group' }" :aria-pressed="candidateType === 'group'" :disabled="frozen" @click="pickCandidateType('group')">{{ t('agentScope.group') }}</button>
+          </div>
           <label class="nx-field-shell" :class="{ 'nx-field-lg': roomy }">
             <span class="material-symbols-outlined" aria-hidden="true">search</span>
-            <input type="search" :value="query" :placeholder="t('agentScope.search')" :aria-label="t('agentScope.search')" @input="query = $event.target.value" />
+            <input type="search" :value="query" :placeholder="t('agentScope.search')" :aria-label="t('agentScope.search')" @input="onQueryInput($event.target.value)" />
           </label>
+          <p v-if="workspace.scopeCandidates?.staleReset" class="scope-note" role="status">{{ t('agentScope.directoryRefreshed') }}</p>
+          <p v-if="count >= MAX_WORKBENCH_TARGETS" class="scope-note" role="status">{{ t('agentScope.maxTargets', { n: MAX_WORKBENCH_TARGETS }) }}</p>
           <div class="scope-list">
             <template v-for="group in groups" :key="group.type">
               <h5>{{ t(`agentScope.${group.type}`) }}</h5>
               <ul>
                 <li v-for="item in group.rows" :key="keyOf(item)" class="scope-item">
                   <label>
-                    <input type="checkbox" :checked="chosen.has(keyOf(item))" :disabled="frozen" @change="toggle(item)" />
-                    <span class="scope-item-name">{{ item.label || t(`agentScope.${item.type}`) }}</span>
+                    <input type="checkbox" :checked="chosen.has(keyOf(item))" :disabled="frozen || (!chosen.has(keyOf(item)) && count >= MAX_WORKBENCH_TARGETS)" @change="toggle(item)" />
+                    <span class="scope-item-name">{{ item.displayName || item.label || t(`agentScope.${item.type}`) }}</span>
+                    <span v-if="item.type === 'contact' && item.username && item.username !== (item.displayName || item.label)" class="scope-item-id">({{ item.username }})</span>
                     <span class="scope-item-id">#{{ item.id }}</span>
+                    <span v-if="item.type === 'contact' && item.hasChat === false && !item.missing" class="scope-item-id">{{ t('agentScope.noDirectChat') }}</span>
                     <span v-if="item.missing" class="scope-item-id">{{ t('agentScope.missing') }}</span>
                   </label>
-                  <button v-if="item.type === 'group' && !item.missing" type="button" class="scope-link" :title="`${t('agentScope.openGroup')} · ${item.label}`" :aria-label="`${t('agentScope.openGroup')} · ${item.label}`" @click="enterGroup(item)"><span class="material-symbols-outlined" aria-hidden="true">forum</span>{{ t('agentScope.openGroup') }}</button>
+                  <button v-if="item.type === 'group' && !item.missing" type="button" class="scope-link" :title="`${t('agentScope.openGroup')} · ${item.displayName || item.label}`" :aria-label="`${t('agentScope.openGroup')} · ${item.displayName || item.label}`" @click="enterGroup(item)"><span class="material-symbols-outlined" aria-hidden="true">forum</span>{{ t('agentScope.openGroup') }}</button>
                 </li>
               </ul>
             </template>
             <p v-if="!groups.length" class="scope-note" role="status">{{ t(!loaded ? 'agentScope.notLoaded' : query.trim() ? 'agentScope.noMatch' : 'agentScope.empty') }}</p>
           </div>
+          <button v-if="workspace.scopeCandidates?.hasMore && workspace.scopeCandidates?.nextCursor" type="button" class="scope-btn scope-more" :disabled="frozen" @click="loadMoreCandidates">{{ workspace.scopeCandidates.loading ? t('agentScope.loadingMore') : t('agentScope.loadMore') }}</button>
           <p v-if="groupError" class="scope-error" role="alert">{{ displayError(groupError) }}</p>
           <p class="scope-note">{{ t('agentScope.candidate') }}</p>
         </section>
@@ -139,10 +171,32 @@ import { useAgentStore } from '@/stores/agent'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
+import { isGroup } from '@/components/identity/presentation.mjs'
 import { sameAccountSession } from '@/router/navigation'
 import { canonicalZone, lastDay, utcToWall, wallRange, weekToDate } from './scopeTime.mjs'
+import { MAX_WORKBENCH_TARGETS } from './scopeSelection.mjs'
 
-const props = defineProps({ submitting: { type: Boolean, default: false }, workbench: Boolean })
+const props = defineProps({
+  submitting: { type: Boolean, default: false }, workbench: Boolean,
+  chatId: { type: [String, Number], default: null },
+  messageAuthorContext: { type: Object, default: null }, messageAuthorLoading: Boolean,
+  messageAuthorError: { type: String, default: '' }
+})
+const emit = defineEmits(['messageAuthorLoad', 'messageAuthorBind', 'messageAuthorSelectionChanged'])
+const expectedView = computed(() => props.chatId == null ? 'ai' : 'chats')
+const selectedAuthor = ref(null), selectedChannel = ref(null)
+watch(() => props.messageAuthorContext, info => {
+  selectedAuthor.value = info?.binding?.agentId ?? null
+  selectedChannel.value = info?.binding?.providerId ?? null
+}, { flush: 'sync' })
+const canBindAuthor = computed(() => !frozen.value && props.messageAuthorContext?.sessionId === agent.sessionId
+  && props.messageAuthorContext.agents.some(actor => actor.id === selectedAuthor.value)
+  && props.messageAuthorContext.providers.some(channel => channel.id === selectedChannel.value))
+function bindSelectedAuthor() {
+  if (!canBindAuthor.value) return
+  emit('messageAuthorBind', { agentId: selectedAuthor.value, providerId: selectedChannel.value,
+    expectedBindingVersion: props.messageAuthorContext.binding?.bindingVersion ?? 0 })
+}
 const { t } = useI18n({ useScope: 'local', messages: {
   en: { agentScope: { about: 'Choose chats and a time range. Confirm once to keep using this scope in this conversation; changing scope requires confirmation.', state: { confirmed: '{n} selected · scope confirmed' }, status: { confirmed: 'This scope is confirmed. Keep chatting without confirming every message; changes to the scope require confirmation.' }, reloadNote: 'Reload reads the saved scope. An unchanged scope keeps its confirmation.', confirmNext: 'Confirm reading scope', saveNote: 'Save this scope for the conversation. Saving an unchanged confirmed scope does not consume its confirmation.', saved: 'Default scope saved. The unchanged reading scope remains confirmed.', saveFailed: 'The default scope was not saved. Authorization failures require confirmation again.', confirm: 'Confirm reading scope', confirmed: 'Confirmed for this conversation while the reading scope stays unchanged' } },
   zh: { agentScope: { about: '选择聊天和时间范围，确认后可在当前会话连续使用；修改范围后重新确认。', state: { confirmed: '{n} 个对象 · 范围已确认' }, status: { confirmed: '当前范围已确认，可连续问答；修改范围后需重新确认。' }, reloadNote: '重新加载读取已保存范围；同一范围保留确认，范围改变后需重新确认。', confirmNext: '确认当前读取范围', saveNote: '保存为当前会话的默认范围；保存同一范围不会消耗已有确认。', saved: '默认范围已保存，同一读取范围仍可连续使用。', saveFailed: '默认范围未保存；真实授权失效时需重新确认。', confirm: '确认当前读取范围', confirmed: '当前会话的同一读取范围可持续使用' } }
@@ -158,9 +212,9 @@ const zones = [...new Set([Intl.DateTimeFormat().resolvedOptions().timeZone, 'UT
 
 // A load starts at the click. The store only reports the part after the session
 // exists, and creating that session is a request of its own.
-const saving = ref(false), loading = ref(false)
+const saving = ref(false), loading = ref(false), creating = ref(false)
 const running = computed(() => props.submitting || agent.streaming)
-const reading = computed(() => loading.value || workspace.scopeLoading)
+const reading = computed(() => creating.value || loading.value || workspace.scopeLoading || Boolean(workspace.scopeCandidates?.loading) || props.messageAuthorLoading)
 // A scope in flight cannot change under the request that carries it.
 const frozen = computed(() => running.value || agent.switching || reading.value || saving.value)
 const count = computed(() => workspace.scopeSelection.targets.length)
@@ -181,7 +235,7 @@ function clipBox() {
   return clip
 }
 function measure() {
-  narrow.value = window.innerWidth <= 480
+  narrow.value = window.innerWidth <= 768 || window.matchMedia('(max-width: 1024px) and (max-height: 480px) and (pointer: coarse)').matches
   roomy.value = narrow.value || window.matchMedia('(pointer: coarse)').matches
   // The panel cannot leave the box that clips it: it is left-aligned with the button,
   // pulled back inside that box, and never taller than the room above the button.
@@ -192,7 +246,7 @@ function measure() {
 const capture = { capture: true }
 const outside = event => { if (!anchor.value.contains(event.target) && !panel.value?.contains(event.target)) close() }
 function show(focusTarget = null) {
-  if (!alive || activeView.value !== 'ai' || !anchor.value) return false
+  if (!alive || activeView.value !== expectedView.value || !anchor.value) return false
   returnFocus = focusTarget?.focus ? focusTarget : trigger.value
   measure(); open.value = true; return true
 }
@@ -211,15 +265,20 @@ watch(open, async shown => {
   sizes.observe(clip)
   const mine = epoch, generation = navigationGeneration.value, account = user.captureSession()
   await nextTick()
-  if (alive && open.value && mine === epoch && generation === navigationGeneration.value && activeView.value === 'ai' && sameAccountSession(account, user.captureSession())) heading.value?.focus()
+  if (alive && open.value && mine === epoch && generation === navigationGeneration.value && activeView.value === expectedView.value && sameAccountSession(account, user.captureSession())) {
+    heading.value?.focus()
+    if (props.chatId == null && typeof workspace.loadScopeCandidates === 'function' && !workspace.scopeCandidates?.loaded && !workspace.scopeCandidates?.loading) {
+      fetchCandidates({ append: false })
+    }
+  }
 })
-onBeforeUnmount(() => { alive = false; ++epoch; open.value = false; release() })
+onBeforeUnmount(() => { alive = false; ++epoch; clearTimeout(searchTimer); open.value = false; release() })
 function onKey(event) {
   if (!open.value) return
   if (event.key === 'Escape') { event.stopPropagation(); close(true); return }
   // The bottom sheet covers the page, so Tab stays inside it.
   if (event.key !== 'Tab' || !narrow.value) return
-  const stops = [...panel.value.querySelectorAll('button:not(:disabled), input:not(:disabled), summary')]
+  const stops = [...panel.value.querySelectorAll('button:not(:disabled), input:not(:disabled), summary, [tabindex="0"]')]
   const edge = event.shiftKey ? stops[0] : stops.at(-1)
   if (document.activeElement !== edge && document.activeElement !== heading.value) return
   event.preventDefault(); (event.shiftKey ? stops.at(-1) : stops[0]).focus()
@@ -230,15 +289,41 @@ defineExpose({ open: show, close })
 // ── Binding and resources ──
 const loadError = ref(''), saveError = ref(''), groupError = ref(''), savedKey = ref('')
 const resources = computed(() => [...workspace.scopeResources.contacts, ...workspace.scopeResources.groups])
-const loaded = computed(() => workspace.bindingVersion != null || resources.value.length > 0)
+const candidateRows = computed(() => workspace.scopeCandidates?.loaded ? workspace.scopeCandidates.items : resources.value)
+const loaded = computed(() => workspace.bindingVersion != null || Boolean(workspace.scopeCandidates?.loaded) || resources.value.length > 0)
 // A refused turn reports through the store; a failed save is already shown beside its button.
-const bindingError = computed(() => displayError(loadError.value || (workspace.scopeError !== saveError.value ? workspace.scopeError : '')))
+const bindingError = computed(() => displayError(loadError.value || workspace.scopeCandidates?.error || (workspace.scopeError !== saveError.value ? workspace.scopeError : '')))
 // What a request reports belongs to the account and session it was made for. Each
 // change of either starts a new epoch; an answer from an earlier one is dropped.
-let epoch = 0
+let epoch = 0, authorCreation = null
 function scopeContext() {
   const mine = epoch, generation = navigationGeneration.value, account = user.captureSession(), view = activeView.value
-  return () => alive && mine === epoch && generation === navigationGeneration.value && view === 'ai' && activeView.value === view && sameAccountSession(account, user.captureSession())
+  const target = props.chatId, sid = agent.sessionId
+  return () => alive && mine === epoch && generation === navigationGeneration.value && view === expectedView.value && activeView.value === view
+    && sameAccountSession(account, user.captureSession()) && (target == null || (String(target) === String(props.chatId) && sid === agent.sessionId))
+}
+async function createAuthorSession() {
+  const chatId = Number(props.chatId), account = user.captureSession(), generation = navigationGeneration.value
+  if (frozen.value || props.chatId == null || props.messageAuthorContext || !user.isLoggedIn || !Number.isSafeInteger(chatId) || chatId < 1) return
+  if (!authorCreation || authorCreation.chatId !== chatId || authorCreation.generation !== generation || !sameAccountSession(authorCreation.account, account)) {
+    authorCreation = { chatId, account, generation, title: t('agent.title'), creationRequestId: crypto.randomUUID() }
+  }
+  const request = authorCreation
+  // Creating must survive selecting the new sid; scopeContext captures the old one.
+  const current = () => alive && authorCreation === request && generation === navigationGeneration.value && activeView.value === 'chats'
+    && Number(props.chatId) === chatId && String(chatStore.activeChat?.id) === String(chatId) && sameAccountSession(account, user.captureSession())
+  if (!current()) return
+  creating.value = true; loadError.value = ''; saveError.value = ''
+  let selected = false
+  try {
+    const sid = await agent.newSession(request.title, current, { boundChatId: chatId, creationRequestId: request.creationRequestId })
+    if (!current() || !sid || sid !== agent.sessionId) return
+    selected = true
+    await load()
+  } catch (error) { if (current()) loadError.value = messageOf(error) }
+  finally {
+    if (authorCreation === request) { creating.value = false; if (selected || !current()) authorCreation = null }
+  }
 }
 async function load() {
   const current = scopeContext()
@@ -246,10 +331,16 @@ async function load() {
   loading.value = true; loadError.value = ''; saveError.value = ''
   let sid
   try {
-    sid = await agent.ensureSession()
+    if (props.chatId != null) {
+      sid = agent.sessionId
+      if (!sid) throw new Error('请先选择已绑定到本聊天的助手会话')
+    } else {
+      sid = await agent.ensureSession()
+    }
     if (!current() || sid !== agent.sessionId) return
     await workspace.loadScope(sid, current)
     if (!current() || sid !== agent.sessionId) return
+    if (props.chatId != null) emit('messageAuthorLoad', { sessionId: sid })
   }
   catch (error) { if (current() && (!sid || sid === agent.sessionId)) loadError.value = messageOf(error) }
   finally { if (current()) loading.value = false }
@@ -263,25 +354,89 @@ async function save() {
   const current = scopeContext(), sid = agent.sessionId, key = selectionKey.value
   if (!current() || !sid) return
   saving.value = true; saveError.value = ''; savedKey.value = ''
-  // Saving the same reading scope preserves consent; leaving the view never saves scope.
-  try { await workspace.saveScope(sid); if (current() && sid === agent.sessionId && key === selectionKey.value) savedKey.value = key }
+  try {
+    await workspace.saveScope(sid)
+    if (current() && sid === agent.sessionId && key === selectionKey.value) {
+      savedKey.value = key
+      if (props.chatId != null) emit('messageAuthorLoad', { sessionId: sid })
+    }
+  }
   catch (error) { if (current() && sid === agent.sessionId) saveError.value = messageOf(error) }
   finally { if (current()) saving.value = false }
 }
 
 // ── Targets: only what the server listed, plus what is selected but no longer listed ──
-const query = ref('')
+const query = ref(''), candidateType = ref('all')
+let searchTimer = 0
+function candidateActive() {
+  const mine = epoch, generation = navigationGeneration.value, account = user.captureSession(), view = activeView.value
+  return () => alive && mine === epoch && generation === navigationGeneration.value && view === expectedView.value && activeView.value === view && sameAccountSession(account, user.captureSession())
+}
+async function fetchCandidates({ append = false } = {}) {
+  if (typeof workspace.loadScopeCandidates !== 'function') return
+  const current = candidateActive()
+  if (!current()) return
+  loadError.value = ''
+  try {
+    await workspace.loadScopeCandidates({
+      query: query.value.trim(),
+      type: candidateType.value,
+      limit: 20,
+      cursor: append ? workspace.scopeCandidates?.nextCursor || null : null,
+      append,
+      callerCurrent: current
+    })
+  } catch (error) {
+    if (current()) loadError.value = messageOf(error)
+  }
+}
+function onQueryInput(value) {
+  query.value = value
+  if (typeof workspace.loadScopeCandidates !== 'function') return
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => { fetchCandidates({ append: false }) }, 220)
+}
+function pickCandidateType(nextType) {
+  if (candidateType.value === nextType) return
+  candidateType.value = nextType
+  clearTimeout(searchTimer)
+  fetchCandidates({ append: false })
+}
+function loadMoreCandidates() {
+  if (!workspace.scopeCandidates?.hasMore || !workspace.scopeCandidates?.nextCursor) return
+  fetchCandidates({ append: true })
+}
 const keyOf = item => `${item.type}:${item.id}`
 const chosen = computed(() => new Set(workspace.scopeSelection.targets.map(keyOf)))
 const groups = computed(() => {
   const needle = query.value.trim().toLowerCase()
-  const listed = new Set(resources.value.map(keyOf))
-  const missing = workspace.scopeSelection.targets.filter(target => !listed.has(keyOf(target))).map(target => ({ ...target, label: '', missing: true }))
-  return ['contact', 'group'].map(type => ({ type, rows: [...resources.value, ...missing].filter(item => item.type === type && (!needle || item.label.toLowerCase().includes(needle) || String(item.id).includes(needle))) })).filter(group => group.rows.length)
+  const useServer = Boolean(workspace.scopeCandidates?.loaded)
+  const listed = new Set(candidateRows.value.map(keyOf))
+  const fullUnfiltered = !needle && candidateType.value === 'all' && (!useServer || !workspace.scopeCandidates?.hasMore)
+  const missing = workspace.scopeSelection.targets
+    .filter(target => !listed.has(keyOf(target)) && (candidateType.value === 'all' || candidateType.value === target.type))
+    .map(target => {
+      const cached = workspace.scopeCandidateCache?.[keyOf(target)]
+      if (cached && !fullUnfiltered) return cached
+      return { ...target, label: cached?.label || '', displayName: cached?.displayName || null, username: cached?.username || null, chatId: cached?.chatId ?? null, hasChat: cached?.hasChat, missing: fullUnfiltered || !cached }
+    })
+  const rows = [...candidateRows.value, ...missing]
+  const visibleTypes = candidateType.value === 'all' ? ['contact', 'group'] : [candidateType.value]
+  return visibleTypes.map(type => ({
+    type,
+    rows: rows.filter(item => {
+      if (item.type !== type) return false
+      if (useServer || !needle) return true
+      const name = String(item.displayName || item.label || '').toLowerCase()
+      const uname = String(item.username || '').toLowerCase()
+      return name.includes(needle) || uname.includes(needle) || String(item.id).includes(needle)
+    })
+  })).filter(group => group.rows.length)
 })
 function choose(targets) { workspace.setScope({ ...workspace.scopeSelection, targets }) }
 function toggle(item) {
   const key = keyOf(item)
+  if (!chosen.value.has(key) && workspace.scopeSelection.targets.length >= MAX_WORKBENCH_TARGETS) return
   choose(chosen.value.has(key) ? workspace.scopeSelection.targets.filter(target => keyOf(target) !== key) : [...workspace.scopeSelection.targets, { type: item.type, id: item.id }])
 }
 // A scope row is an authorization candidate, not a conversation, so the entry
@@ -296,11 +451,16 @@ async function enterGroup(item) {
   const chatId = item.chatId ?? item.id
   let group = groupChatOf(chatId)
   if (!group) {
-    try { await chatStore.fetchChats(account.owner) } catch (error) { if (current() && sid === agent.sessionId) groupError.value = messageOf(error) }
-    if (!current() || sid !== agent.sessionId) return
-    group = groupChatOf(chatId)
+    try {
+      const snapshot = await chatStore.fetchChats(account.owner)
+      if (!current() || sid !== agent.sessionId) return
+      // A locally hidden group still appears in the server's membership list.
+      group = groupChatOf(chatId) ?? snapshot?.find(chat => String(chat.id) === String(chatId) && isGroup(chat.type))
+    } catch (error) {
+      if (current() && sid === agent.sessionId) groupError.value = messageOf(error)
+      return
+    }
   }
-  if (!current() || sid !== agent.sessionId) return
   if (!group) { groupError.value = t('agentScope.groupUnavailable'); return }
   close()
   // Resolving the real group is not selecting, confirming or saving read authority.
@@ -345,6 +505,7 @@ watch(open, shown => { if (shown && (walls.value.from.bad || walls.value.to.bad)
 // A preset is remembered only for the exact range it produced.
 const picked = ref({ kind: 'all', at: 0, key: '' })
 const mode = computed(() => picked.value.key === rangeKey.value ? picked.value.kind : range.value.fromInclusive || range.value.toExclusive ? 'custom' : 'all')
+watch(mode, next => { workspace.setScopeHistoryMode?.(next) }, { immediate: true, flush: 'sync' })
 function commit(kind, at) {
   // Any edit, even one that is refused, ends the previous confirmation.
   workspace.scopeConfirmed = false
@@ -380,14 +541,19 @@ function changeZone(event, settled) {
   // its original click, custom entries keep their digits.
   commit(mode.value, picked.value.at)
 }
+// Retrying the same creation keeps its UUID, but account/navigation/chat changes retire it.
+watch(() => [user.currentUser, user.token, navigationGeneration.value, activeView.value, props.chatId, chatStore.activeChat?.id], () => {
+  authorCreation = null; creating.value = false
+}, { flush: 'sync' })
 // Synchronous, so the epoch has moved before any late answer can run. A session that
 // comes into being under a load or a send is the same conversation, not a new one.
 watch(() => [user.currentUser?.id, user.token, agent.sessionId], (now, was) => {
   if (now[0] !== was[0] || now[1] !== was[1] || (was[2] && was[2] !== now[2])) { epoch++; loading.value = false; saving.value = false }
-  query.value = ''; loadError.value = ''; saveError.value = ''; groupError.value = ''; savedKey.value = ''
+  clearTimeout(searchTimer)
+  query.value = ''; candidateType.value = 'all'; loadError.value = ''; saveError.value = ''; groupError.value = ''; savedKey.value = ''
 }, { flush: 'sync' })
-watch(() => [navigationGeneration.value, activeView.value], () => {
-  ++epoch; loading.value = saving.value = false; close(); release()
+watch(() => [navigationGeneration.value, activeView.value, props.chatId], () => {
+  ++epoch; clearTimeout(searchTimer); loading.value = saving.value = false; close(); release()
 }, { flush: 'sync' })
 watch(() => agent.sessionId, follow)
 </script>
@@ -430,6 +596,7 @@ watch(() => agent.sessionId, follow)
 .scope-error{color:var(--nx-text-strong,#fff);font-size:12px;padding:6px 10px;border:1px solid var(--nx-border-hover,#6f7274);border-radius:8px;background:var(--nx-surface-raised,#232326);overflow-wrap:anywhere}
 .scope-btn,.scope-primary,.scope-chip{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:500;transition:background-color var(--field-ease),color var(--field-ease)}
 .scope-btn{flex:none;background:var(--field-btn-bg);color:var(--field-btn-ink)}
+.scope-more{justify-self:start}
 .scope-btn:hover:not(:disabled){background:var(--field-btn-bg-hover);color:var(--nx-text-strong,#fff)}
 .scope-primary{background:var(--nx-primary,#fff);color:var(--nx-on-primary,#2f3131);min-height:36px;font-size:13px}
 .scope-primary:hover:not(:disabled){background:var(--nx-primary-hover,#e2e2e2)}

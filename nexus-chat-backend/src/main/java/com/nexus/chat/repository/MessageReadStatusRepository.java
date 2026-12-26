@@ -30,9 +30,20 @@ public interface MessageReadStatusRepository extends JpaRepository<MessageReadSt
     @Modifying
     @Query("UPDATE MessageReadStatus mrs SET mrs.isRead = true, mrs.readAt = :readAt " +
            "WHERE mrs.userId = :userId AND mrs.isRead = false AND mrs.messageId IN " +
-           "(SELECT m.id FROM Message m WHERE m.chatId = :chatId AND m.senderId != :userId)")
+           "(SELECT m.id FROM Message m WHERE m.chatId = :chatId AND (m.senderId IS NULL OR m.senderId <> :userId)) " +
+           "AND EXISTS (SELECT cm.id FROM ChatMember cm WHERE cm.chatId = :chatId AND cm.userId = :userId)")
     int bulkMarkAsRead(@Param("chatId") Long chatId,
                        @Param("userId") Long userId,
                        @Param("readAt") LocalDateTime readAt);
+
+    /** Only the server's captured, explicitly unread rows. Never insert/COALESCE missing historical statuses. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE MessageReadStatus r SET r.isRead = true, r.readAt = :readAt " +
+            "WHERE r.userId = :user AND r.isRead = false AND r.messageId IN :ids " +
+            "AND r.messageId IN (SELECT m.id FROM Message m WHERE m.chatId = :chat " +
+            "AND (m.senderId IS NULL OR m.senderId <> :user)) " +
+            "AND EXISTS (SELECT cm.id FROM ChatMember cm WHERE cm.chatId = :chat AND cm.userId = :user)")
+    int markSelectedAsRead(@Param("chat") Long chat, @Param("user") Long user,
+                           @Param("ids") List<Long> ids, @Param("readAt") LocalDateTime readAt);
 
 }

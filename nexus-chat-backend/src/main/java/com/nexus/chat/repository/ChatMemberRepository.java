@@ -22,6 +22,11 @@ public interface ChatMemberRepository extends JpaRepository<ChatMember, Long> {
 
     boolean existsByChatIdAndUserId(Long chatId, Long userId);
 
+    /** D uses the existing human membership row, locked through the same clock transaction and commit. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select cm from ChatMember cm where cm.chatId = :chat and cm.userId = :user")
+    Optional<ChatMember> lockReadMember(@Param("chat") Long chat, @Param("user") Long user);
+
     /**
      * Delete member from chat
      */
@@ -73,5 +78,11 @@ public interface ChatMemberRepository extends JpaRepository<ChatMember, Long> {
     @Query("UPDATE ChatMember cm SET cm.unreadCount = cm.unreadCount + 1 " +
            "WHERE cm.chatId = :chatId AND cm.userId != :senderId")
     void incrementUnreadForOthers(@Param("chatId") Long chatId, @Param("senderId") Long senderId);
+
+    /** AGENT has no human sender: every real chat member receives an unread/read/delivery row. */
+    @Transactional
+    @Modifying
+    @Query("UPDATE ChatMember cm SET cm.unreadCount = cm.unreadCount + 1 WHERE cm.chatId = :chatId")
+    void incrementUnreadForAll(@Param("chatId") Long chatId);
 
 }

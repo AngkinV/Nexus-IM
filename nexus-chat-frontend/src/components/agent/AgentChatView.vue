@@ -15,7 +15,7 @@
         </div>
         <!-- Strictly 2 primary controls matching code.html: model pill + right panel button -->
         <div class="header-actions wb-chat-right">
-          <ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :configuration="modelConfiguration" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" variant="header" workbench :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
+          <ModelChannelSwitcher ref="headerModel" :channels="providers.chatProviders" :active-id="selectedProviderId" :label="modelLabel" :configuration="modelConfiguration" :effort-label="effortLabel" :effort-short="options.reasoningEffort || t('effortShort')" variant="header" workbench :disabled="agent.streaming || agent.switching" @select="selectProvider" @manage="providersOpen = true" />
           <el-dropdown trigger="click" placement="bottom-end" popper-class="wb-overlay wb-chat-menu" @command="more">
             <button ref="boardTrigger" type="button" class="wb-panel-btn" :title="`${t('rightPanel')} · ⌘E`" :aria-label="t('rightPanel')" :aria-expanded="executionBoard?.expanded ?? false" :aria-controls="executionBoard?.detailsId">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3.75 5.25h16.5m-16.5 13.5h16.5M15 5.25v13.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -73,7 +73,7 @@
               <p v-else-if="['interrupted','cancelled','limited','failed','partial','stop_requested'].includes(stateOfRun(msg))" class="diagnostic">{{ t('state.' + stateOfRun(msg)) }}<span v-if="msg.finishReason && stateOfRun(msg) !== 'stop_requested'"> · {{ msg.finishReason }}</span></p>
               <CompanionContextNote v-if="msg.scopeState !== 'unavailable'" :show-skills="false" :receipt="msg.trace?.findLast(s => s.kind === 'context') || null" />
               <div v-if="msg.artifacts?.length" class="reply-files"><button v-for="f in msg.artifacts" :key="f.id" type="button" @click="openArtifact(f)"><span class="material-symbols-outlined" aria-hidden="true">draft</span>{{ f.name }}</button></div>
-              <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
+              <div v-if="msg.status !== 'streaming'" class="reply-actions"><button type="button" :disabled="!msg.content" @click="copyAnswer(msg)"><span class="material-symbols-outlined" aria-hidden="true">content_copy</span>{{ t('copy') }}</button><button type="button" :aria-label="t('retry')" :disabled="agent.streaming || agent.switching" @click="retry(msg)"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>{{ t('retry') }}</button><button type="button" :aria-label="t('sources')" @click="openSources(msg)"><span class="material-symbols-outlined" aria-hidden="true">link</span>{{ t('sources') }}</button><button v-if="msg.resumable && msg.runId" :disabled="agent.streaming || agent.switching || waitSeconds(msg.retryAt) > 0" type="button" @click="resume(msg)">{{ waitSeconds(msg.retryAt) > 0 ? g('modelError.retryAfter', { seconds: waitSeconds(msg.retryAt) }) : g('agent.resume') }}</button><button v-if="msg.error && describeModelError(msg.error).settings" type="button" @click="providersOpen = true"><span class="material-symbols-outlined" aria-hidden="true">tune</span>{{ g('modelError.openSettings') }}</button><button v-if="isWorkbench && msg.status === 'done' && msg.workbenchPublication" type="button" :disabled="!!publicationBusy || agent.switching || !agent.sessionId || !msg.runId || !user.isLoggedIn || publicationSent.has(publicationKey(msg))" :aria-busy="publicationBusy === publicationKey(msg)" @click="sendPublication(msg)"><span class="material-symbols-outlined" aria-hidden="true">send</span>{{ t(publicationSent.has(publicationKey(msg)) ? 'publicationSent' : publicationBusy === publicationKey(msg) ? 'publicationSending' : 'publicationSend') }}</button><small v-if="msg.createdAt">{{ time(msg.createdAt) }}</small></div>
             </div>
           </div>
         </template>
@@ -87,18 +87,23 @@
         <span class="wb-run-arrow" aria-hidden="true">›</span>
       </button>
     </div>
-    <AgentComposer ref="composer" :options="options" :channels="providers.chatProviders" :active-provider-id="selectedProviderId" :model-label="modelLabel" :model-configuration="modelConfiguration" :effort-label="t('effortUnavailable')" :effort-short="t('effortShort')" :workbench="isWorkbench" @select-provider="selectProvider" @manage-providers="providersOpen = true" @manage-kb="kbOpen = true" />
+    <AgentComposer ref="composer" :options="options" :channels="providers.chatProviders" :active-provider-id="selectedProviderId" :model-label="modelLabel" :model-configuration="modelConfiguration" :effort-label="effortLabel" :effort-short="options.reasoningEffort || t('effortShort')" :workbench="isWorkbench" @select-provider="selectProvider" @manage-providers="providersOpen = true" @manage-kb="kbOpen = true" />
     <AgentArtifactDrawer v-if="isWorkbench || drawerOpen" :key="user.currentUser?.id" v-model:visible="drawerOpen" :session-id="agent.sessionId || ''" :artifact="selectedFile" :run="fileRun" :artifacts="files" :class="isWorkbench ? 'wb-overlay wb-artifact-drawer' : undefined" @select="openArtifact" />
     <AgentProviderSettings v-if="isWorkbench || providersOpen" :key="user.currentUser?.id" v-model:visible="providersOpen" :class="isWorkbench ? 'wb-overlay wb-provider-dialog' : undefined" />
     <KnowledgeBaseManager v-if="isWorkbench || kbOpen" :key="user.currentUser?.id" v-model:visible="kbOpen" :class="isWorkbench ? 'wb-overlay wb-knowledge-dialog' : undefined" />
     <el-dialog v-model="memoryOpen" :title="t('memories')" width="min(600px,94vw)" append-to-body destroy-on-close :class="isWorkbench ? 'wb-overlay wb-memory-dialog' : undefined"><AgentMemoryPanel v-if="memoryOpen" :session-id="agent.sessionId || ''" :class="isWorkbench ? 'wb-overlay wb-memory-panel' : undefined" /></el-dialog>
-    <el-dialog v-model="tuneOpen" :title="t('tune')" width="min(460px, 92vw)" append-to-body :class="isWorkbench ? 'wb-overlay wb-tune-dialog' : undefined"><form class="params" @submit.prevent="saveTuning"><label>{{ t('temperature') }}<input v-model.number="tuning.temperature" name="temperature" type="number" step="0.1" min="0" max="2" required></label><el-form-item :label="t('tokens')"><el-checkbox :model-value="tuning.maxOutputTokens === null" @change="tuning.maxOutputTokens = $event ? null : 8192">{{ t('autoOutput') }}</el-checkbox><el-input-number v-if="tuning.maxOutputTokens !== null" v-model="tuning.maxOutputTokens" :min="1" :precision="0" :aria-label="t('tokens')" /></el-form-item><p>{{ g('companion.modelSettings.outputNote') }}</p><label>{{ t('iterations') }}<input v-model.number="tuning.maxIterations" name="maxIterations" type="number" min="1" max="12" required></label><button type="submit" class="action-primary">{{ g('common.confirm') }}</button></form></el-dialog>
+    <el-dialog v-model="tuneOpen" :title="t('tune')" width="min(460px, 92vw)" append-to-body :class="isWorkbench ? 'wb-overlay wb-tune-dialog' : undefined"><form class="params" @submit.prevent="saveTuning"><label>{{ t('temperature') }}<input v-model.number="tuning.temperature" name="temperature" type="number" step="0.1" min="0" max="2" required></label><el-form-item :label="t('tokens')"><el-checkbox :model-value="tuning.maxOutputTokens === null" @change="tuning.maxOutputTokens = $event ? null : 8192">{{ t('autoOutput') }}</el-checkbox><el-input-number v-if="tuning.maxOutputTokens !== null" v-model="tuning.maxOutputTokens" :min="1" :precision="0" :aria-label="t('tokens')" /></el-form-item><p>{{ g('companion.modelSettings.outputNote') }}</p><label v-if="efforts.length">{{ t('effort') }}
+        <select v-model="tuning.reasoningEffort">
+          <option :value="null">{{ t('effortShort') }}</option>
+          <option v-for="level in efforts" :key="level" :value="level">{{ level }}</option>
+        </select>
+      </label><label>{{ t('iterations') }}<input v-model.number="tuning.maxIterations" name="maxIterations" type="number" min="1" max="12" required></label><button type="submit" class="action-primary">{{ g('common.confirm') }}</button></form></el-dialog>
     <el-dialog v-model="sourceOpen" :title="t('sources')" width="min(560px, 92vw)" append-to-body :class="isWorkbench ? 'wb-overlay wb-source-dialog' : undefined"><div class="source-list"><p v-if="!sourceItems.length">{{ t('noSources') }}</p><section v-for="s in sourceItems" :key="s.id"><strong>[{{ s.id }}] {{ s.title }}</strong><small>{{ s.kind }}</small><p v-if="s.excerpt">{{ s.excerpt }}</p><a v-if="webUrl(s.url)" :href="webUrl(s.url)" target="_blank" rel="noopener noreferrer">{{ s.url }}</a></section></div></el-dialog>
   </section>
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
@@ -108,7 +113,7 @@ import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspace'
 import { useSettingsStore } from '@/stores/settings'
-import { agentOwnerId } from '@/services/agentApi'
+import { agentAPI, agentData, agentOwnerId } from '@/services/agentApi'
 import { executeWorkbenchHandoff, isLivePendingAgentReply } from '@/components/chat/chatAi.mjs'
 import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 import { sameAccountSession, hasBlockingOverlay } from '@/router/navigation'
@@ -128,8 +133,8 @@ import { sameScopeSelection } from './scopeSelection.mjs'
 
 const { t: g } = useI18n({ useScope:'global' })
 const { t } = useI18n({ useScope:'local', messages: {
-  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',scopeNone:'No scope selected',scopePending:'Selected {n} · confirm scope',scopePendingAfterFail:'Selected {n} · scope unconfirmed',scopeConfirmed:'Selected {n} · confirmed',scopeLastFailedNote:'The previous request failed, not the chat selection. An unchanged confirmed scope can keep being used.',scopeAbout:'Confirm once for this conversation and reading scope; changes require confirmation.',board:'Execution board',hideBoard:'Hide execution board'},
-  zh:{state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',scopeNone:'未选读取范围',scopePending:'已选 {n} 个 · 范围待确认',scopePendingAfterFail:'已选 {n} 个 · 范围待确认',scopeConfirmed:'已选 {n} 个 · 范围已确认',scopeLastFailedNote:'本次请求失败不代表没有选择聊天；已确认的同一范围可继续使用。',scopeAbout:'确认当前聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。',board:'执行看板',hideBoard:'收起执行看板'}
+  en:{state:processMessages.en.state,sessions:'Show or hide sessions',server:'Server default',reload:'Reload conversation',tune:'Tune request',more:'More actions',rightPanel:'Right panel & actions',fullscreen:'Toggle fullscreen',outputs:'Preview artifacts',copy:'Copy answer',retry:'Retry answer',sources:'Sources',noSources:'No sources were recorded for this answer.',temperature:'Temperature',tokens:'Maximum output tokens',autoOutput:'Auto (provider contract)',iterations:'Maximum model rounds',memories:'Session memory',today:'Today',yesterday:'Yesterday',waitingContent:'Waiting for reply content…',locateRun:'Locate this run in the conversation',effortUnavailable:'Reasoning uses the provider default; no separate control is available.',effortShort:'default',effort:'Reasoning effort',scopeNone:'No scope selected',scopePending:'Selected {n} · confirm scope',scopePendingAfterFail:'Selected {n} · scope unconfirmed',scopeConfirmed:'Selected {n} · confirmed',scopeLastFailedNote:'The previous request failed, not the chat selection. An unchanged confirmed scope can keep being used.',scopeAbout:'Confirm once for this conversation and reading scope; changes require confirmation.',board:'Execution board',hideBoard:'Hide execution board',publicationSend:'Send to chat',publicationSending:'Sending…',publicationSent:'Sent to chat',publicationSources:'Source chats',publicationRange:'Time range (start included, end excluded)',publicationAnyStart:'No start limit',publicationAnyEnd:'No end limit',publicationRun:'Assistant session / run',publicationTarget:'Send to',publicationAuthor:'Sender',publicationContent:'Message to send',publicationInvalid:'Unable to verify the message or send receipt.',publicationUncertain:'No send receipt received. You can retry.'},
+  zh:{publicationSend:'发送到聊天',publicationSending:'发送中…',publicationSent:'已发送到聊天',publicationSources:'来源聊天',publicationRange:'时间范围（含起点，不含终点）',publicationAnyStart:'起点不限',publicationAnyEnd:'终点不限',publicationRun:'助手会话 / 本次回答',publicationTarget:'发送到',publicationAuthor:'发送者',publicationContent:'发送内容',publicationInvalid:'无法确认发送内容或发送结果。',publicationUncertain:'未收到发送回执，可重试。',state:processMessages.zh.state,sessions:'展开或收起会话列表',server:'服务端默认模型',reload:'刷新会话',tune:'参数调优',more:'更多操作',rightPanel:'右侧面板与操作',fullscreen:'切换全屏',outputs:'预览产物',copy:'复制全文',retry:'重新推理',sources:'引用溯源',noSources:'这条回答没有记录可核查的来源。',temperature:'温度',tokens:'最大输出 Tokens',autoOutput:'自动（按服务商合同）',iterations:'最大调用轮数',memories:'会话记忆',today:'今天',yesterday:'昨天',waitingContent:'等待回复内容…',locateRun:'定位本轮消息',effortUnavailable:'思考档位按服务商默认，当前不可单独调节。',effortShort:'默认',effort:'推理档位',scopeNone:'未选读取范围',scopePending:'已选 {n} 个 · 范围待确认',scopePendingAfterFail:'已选 {n} 个 · 范围待确认',scopeConfirmed:'已选 {n} 个 · 范围已确认',scopeLastFailedNote:'本次请求失败不代表没有选择聊天；已确认的同一范围可继续使用。',scopeAbout:'确认当前聊天和时间范围后，可在本会话连续使用；修改范围后重新确认。',board:'执行看板',hideBoard:'收起执行看板'}
 } })
 const agent = useAgentStore(), providers = useAgentProvidersStore(), workspace = useAgentWorkspaceStore(), chat = useChatStore(), user = useUserStore(), settings = useSettingsStore()
 const isMobile = inject('isMobile', ref(false)), toggleList = inject('toggleList', () => {}), listCollapsed = inject('listCollapsed', ref(false)), activeView = inject('activeView', ref('ai'))
@@ -164,7 +169,7 @@ const memoryOpen = ref(false)
 const drawerOpen = ref(false), sourceOpen = ref(false), kbOpen = ref(false), providersOpen = ref(false), tuneOpen = ref(false), refreshing = ref(false)
 const sourceItems = ref([]), selectedFile = ref(null), fileRun = ref(null)
 const examples = ['summarize','weeklyReport','quickReply']
-const defaultOptions = { temperature:0.2, maxOutputTokens:null, maxIterations:6 }
+const defaultOptions = { temperature:0.2, maxOutputTokens:null, maxIterations:6, reasoningEffort:null }
 const options = reactive({ ...defaultOptions, ...agent.getComposerState?.(agent.sessionId)?.options }), tuning = reactive({ ...options })
 let restoringOptions = false
 watch(() => ({ ...options }), value => {
@@ -174,13 +179,13 @@ watch(() => ({ ...options }), value => {
 }, { flush: 'sync' })
 const lastReply = computed(() => agent.messages.findLast(m => m.role === 'assistant') || null)
 const files = computed(() => agent.messages.flatMap(m => m.artifacts || []))
-const modelConfiguration = computed(() => providers.configurationFor(agent.activeProviderId))
-const activeChannel = computed(() => modelConfiguration.value.provider)
+const activeChannel = computed(() => agent.activeProviderId == null ? providers.defaultProvider : providers.chatProviders.find(x => String(x.id) === String(agent.activeProviderId)) || null)
 const selectedProviderId = computed(() => activeChannel.value?.id ?? null)
-const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p.displayName || p.provider,p.defaultModel].filter(Boolean).join(' · ') : g('agent.providers.switcher.title') })
+const modelConfiguration = computed(() => providers.configurationFor?.(agent.activeProviderId) ?? null)
 watch(() => [providers.loaded, providers.loading, providers.lastError, providers.chatProviders, agent.activeProviderId], () => {
   if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null && !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
 }, { immediate: true, flush: 'sync' })
+const modelLabel = computed(() => { const p = activeChannel.value; return p ? [p.displayName || p.provider,p.defaultModel].filter(Boolean).join(' · ') : g('agent.providers.switcher.title') })
 const sessionTitle = computed(() => agent.activeSession?.title || g('agent.title'))
 const stateOfRun = run => buildRunPresentation(run.trace || [], { runId: run.runId, status: run.status, live: agent.streaming && run.status === 'streaming' }).summary.state
 function transportDiagnosticOf(msg) {
@@ -259,9 +264,20 @@ watch(() => Math.max(0, ...agent.messages.map(m => m.retryAt || 0)), until => {
   waitTimer = setInterval(() => { waitNow.value = Date.now(); if (waitNow.value >= until) clearInterval(waitTimer) }, 1000)
 }, { immediate: true })
 function webUrl(url) { if (!url) return null; try { const p = new URL(url); return ['http:','https:'].includes(p.protocol) ? p.href : null } catch { return null } }
-function startTuning() { Object.assign(tuning, options); tuneOpen.value = true }
-function saveTuning() { Object.assign(options,tuning); tuneOpen.value = false }
-function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => String(p.id) === String(id))) agent.setActiveProviderId(id) }
+const efforts = computed(() => providers.getCatalog(selectedProviderId.value)?.models
+  .find(model => model.id === activeChannel.value?.defaultModel)?.supportedReasoningEfforts ?? [])
+const effortLabel = computed(() => options.reasoningEffort || (efforts.value.length ? t('effortShort') : t('effortUnavailable')))
+watch([selectedProviderId, () => activeChannel.value?.revision, () => activeChannel.value?.defaultModel], () => {
+  options.reasoningEffort = tuning.reasoningEffort = null
+  if (tuneOpen.value && selectedProviderId.value != null) providers.fetchModels(selectedProviderId.value)
+}, { flush: 'sync' })
+function startTuning() {
+  Object.assign(tuning, options)
+  tuneOpen.value = true
+  if (selectedProviderId.value != null) providers.fetchModels(selectedProviderId.value)
+}
+function saveTuning() { Object.assign(options, tuning, { reasoningEffort: efforts.value.includes(tuning.reasoningEffort) ? tuning.reasoningEffort : null }); tuneOpen.value = false }
+function selectProvider(id) { if (id === 'settings') providersOpen.value = true; else if (!agent.streaming && !agent.switching && providers.chatProviders.some(p => p.id === id)) agent.setActiveProviderId(id) }
 // Only opening methods are public. Dialog state stays in this view; scope/files/MCP stay in Composer.
 function openWorkbenchAction(action) {
   if (!viewContext()() || !user.isLoggedIn) return false
@@ -285,6 +301,66 @@ async function refresh() {
   finally { if (current()) refreshing.value = false }
 }
 async function copyAnswer(msg) { const current = viewContext(); if (!current()) return; try { await navigator.clipboard.writeText(msg.content); if (current()) ElMessage.success(g('agent.copied')) } catch(e) { if (current()) fail(e) } }
+const publicationBusy = ref(''), publicationDrafts = new Map(), publicationSent = reactive(new Set())
+const publicationKey = msg => JSON.stringify([user.currentUser?.id, user.captureSession().revision, agent.sessionId, msg.runId])
+const publicationId = id => ['string', 'number'].includes(typeof id) && String(id).trim() !== ''
+function publicationName(item, id) {
+  const name = item?.name || item?.title || item?.displayName || item?.nickname
+  return name ? `${name} (${id})` : String(id)
+}
+function publicationChat(id) {
+  const item = chat.chats.find(c => String(c.id) === String(id)) || (String(chat.activeChat?.id) === String(id) ? chat.activeChat : null)
+  return publicationName(item, id)
+}
+async function sendPublication(msg) {
+  const owned = viewContext(), sid = agent.sessionId, runId = msg.runId, token = user.token, scope = msg.workbenchPublication, key = publicationKey(msg)
+  const current = () => owned() && user.token === token && !agent.switching && agent.messages.includes(msg) && msg.status === 'done' && msg.runId === runId && msg.workbenchPublication === scope
+  if (!current() || !sid || !runId || !token || !scope || publicationBusy.value || publicationSent.has(key) || confirmationPending) return
+  publicationBusy.value = key
+  let sending = false, keepAuthorization = false, resolved
+  try {
+    resolved = publicationDrafts.get(key)
+    if (!resolved) resolved = agentData(await agentAPI.resolveMessageDraft(sid, runId, { token }))
+    if (!current()) return
+    const { authorizationId, draft } = resolved || {}, sameId = (a, b) => publicationId(a) && publicationId(b) && String(a) === String(b)
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(authorizationId || '') ||
+        !sameId(draft?.source?.agentSessionId, sid) || !sameId(draft?.source?.runId, runId) ||
+        !sameId(draft?.actor?.id, scope.actorId) || draft?.actor?.type !== 'AGENT' ||
+        !sameId(draft?.targetChatId, scope.targetChatId) || typeof draft?.content !== 'string' || !draft.content.trim() ||
+        !Array.isArray(scope.chatIds) || !scope.chatIds.length || !scope.chatIds.every(publicationId) ||
+        !scope.timeRange || typeof scope.timeRange !== 'object' || Array.isArray(scope.timeRange)) throw new Error(t('publicationInvalid'))
+    const lines = [
+      `${t('publicationSources')}: ${scope.chatIds.map(publicationChat).join(', ')}`,
+      `${t('publicationRange')}: [${scope.timeRange.fromInclusive || t('publicationAnyStart')}, ${scope.timeRange.toExclusive || t('publicationAnyEnd')})`,
+      `${t('publicationRun')}: ${publicationName(agent.activeSession, draft.source.agentSessionId)} / ${draft.source.runId}`,
+      `${t('publicationTarget')}: ${publicationChat(draft.targetChatId)}`,
+      `${t('publicationAuthor')}: ${publicationName(draft.actor, draft.actor.id)} · ${draft.actor.type}`,
+      '', `${t('publicationContent')}:`, draft.content
+    ]
+    const body = h('div', { tabindex: 0, style: { whiteSpace: 'pre-wrap', maxHeight: '50vh', overflowY: 'auto', overflowWrap: 'anywhere' } }, lines.join('\n'))
+    const action = await confirmOwned(body, t('publicationSend'), {
+      confirmButtonText: t('publicationSend'), cancelButtonText: g('common.cancel'),
+      autofocus: false, closeOnClickModal: false, dangerouslyUseHTMLString: false, distinguishCancelAndClose: true
+    })
+    if (action !== 'confirm' || !current() || publicationSent.has(key)) return
+    // A lost network receipt reuses this authorization and stable client message ID.
+    publicationDrafts.set(key, resolved)
+    const clientMsgId = authorizationId; sending = true
+    const response = await agentAPI.confirmMessageDraft(sid, runId, { authorizationId, clientMsgId }, { token })
+    sending = false
+    const receipt = agentData(response)
+    if (!publicationId(receipt?.messageId) || !sameId(receipt?.chatId, draft.targetChatId) || receipt?.clientMsgId !== clientMsgId) throw new Error(t('publicationInvalid'))
+    if (publicationDrafts.get(key) === resolved) publicationSent.add(key)
+    if (current()) ElMessage.success(t('publicationSent'))
+  } catch (error) {
+    keepAuthorization = sending && !error?.response && error?.code !== 'ERR_CANCELED' &&
+      (Boolean(error?.request) || ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code) || /^(?:Network\s*Error|Failed to fetch)$/i.test(error?.message || ''))
+    if (current()) { if (keepAuthorization) ElMessage.warning(t('publicationUncertain')); else fail(error) }
+  } finally {
+    if (!keepAuthorization && publicationDrafts.get(key) === resolved) publicationDrafts.delete(key)
+    if (publicationBusy.value === key) publicationBusy.value = ''
+  }
+}
 async function confirmOwned(...args) {
   const current = viewContext()
   if (!current() || confirmationPending) throw 'close'
@@ -349,6 +425,7 @@ watch(() => [navigationGeneration.value, activeView.value, user.currentUser?.id,
   ++viewEpoch; closeOwnedPanels(); refreshing.value = false
 }, { flush: 'sync' })
 watch(() => [user.currentUser?.id, user.currentUser, user.token], () => {
+  publicationDrafts.clear(); publicationSent.clear()
   restoringOptions = true
   try { Object.assign(options, defaultOptions); Object.assign(tuning, defaultOptions) } finally { restoringOptions = false }
 }, { flush: 'sync' })
@@ -370,12 +447,18 @@ onMounted(() => {
   const current = viewContext(), sid = agent.sessionId
   mountHydration = (async () => {
     try {
-      await Promise.all([providers.fetchAll(), agent.hydrateActiveSession()])
+      const providerList = providers.loaded && !providers.loading && !providers.lastError
+        ? Promise.resolve(true) : providers.fetchAll()
+      await Promise.all([providerList, agent.hydrateActiveSession()])
       if (!current()) return
       // Older pickers also stored embedding credential IDs. Never send those for chat.
-      if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null && !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
-      if (sid) { await workspace.load(sid); if (!current()) return }
-    } catch(e) { if (current()) fail(e) }
+      // Clear only after an authoritative, current-account provider list finished loading.
+      if (providers.loaded && !providers.loading && !providers.lastError && agent.activeProviderId != null &&
+          !providers.chatProviders.some(p => String(p.id) === String(agent.activeProviderId))) agent.setActiveProviderId(null)
+      if (sid) { await workspace.load(sid); if (!current()) return false }
+      await nextTick()
+      return current() && Boolean(shell.value && composer.value)
+    } catch(e) { if (current()) fail(e); return false }
   })()
 })
 onBeforeUnmount(() => { alive = false; ++viewEpoch; closeOwnedPanels(); clearInterval(waitTimer); window.removeEventListener('keydown', shortcut) })
@@ -399,7 +482,13 @@ function prepareHandoff({ sid, targets, chatType = null, draftText, attachmentId
     }
   })
 }
-defineExpose({ openWorkbenchAction, prepareHandoff })
+async function waitUntilReady(sid, callerCurrent = () => true) {
+  const current = viewContext()
+  const ready = await mountHydration
+  await nextTick()
+  return ready === true && current() && callerCurrent() && agent.sessionId === sid && Boolean(shell.value && composer.value)
+}
+defineExpose({ openWorkbenchAction, prepareHandoff, waitUntilReady })
 </script>
 
 <style scoped>

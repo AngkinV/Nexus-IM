@@ -1,9 +1,11 @@
+export const MAX_WORKBENCH_TARGETS = 8
 export const emptyScope = () => ({ targets: [], timeRange: { fromInclusive: null, toExclusive: null, timeZone: 'UTC' } })
 export function normalizeScope(selection) {
   if (!selection || !Array.isArray(selection.targets)) throw new Error('Missing scope selection')
   const targets = selection.targets.map(({ type, id }) => {
     if (!['contact', 'group'].includes(type) || !['string', 'number'].includes(typeof id) || !String(id).trim()) throw new Error('Invalid scope target ID')
-    return { type, id }
+    const normalizedId = typeof id === 'string' && /^[1-9]\d*$/.test(id.trim()) && Number.isSafeInteger(Number(id.trim())) ? Number(id.trim()) : id
+    return { type, id: normalizedId }
   })
   const range = selection.timeRange
   if (!range?.timeZone) throw new Error('Missing time zone')
@@ -26,6 +28,30 @@ export function sameScopeSelection(left, right) {
     return JSON.stringify([targets, scope.timeRange])
   }
   return canonical(left) === canonical(right)
+}
+
+export function workbenchHistoryMode(timeRange, hint = 'all') {
+  if (hint === 'day' || hint === 'day1') return 'day1'
+  if (hint === 'week' || hint === 'day7') return 'day7'
+  if (timeRange?.fromInclusive && timeRange?.toExclusive) return 'custom'
+  return 'all'
+}
+export function workbenchSummaryRequest(selection, historyModeHint = 'all') {
+  const normalized = normalizeScope(selection)
+  if (!normalized.targets.length || normalized.targets.length > MAX_WORKBENCH_TARGETS) {
+    throw new Error(`Select between 1 and ${MAX_WORKBENCH_TARGETS} targets for full-history summary`)
+  }
+  if (normalized.targets.some(target => !Number.isSafeInteger(target.id) || target.id < 1)) {
+    throw new Error('Workbench targets require positive integer IDs')
+  }
+  return {
+    version: 2,
+    executionMode: 'single',
+    goals: ['summary'],
+    historyMode: workbenchHistoryMode(normalized.timeRange, historyModeHint),
+    mediaPolicy: 'metadata_only',
+    roleProfileIds: []
+  }
 }
 export function scopeRequest(selection, confirmed, version) {
   const scopeSelection = normalizeScope(selection)
@@ -88,7 +114,9 @@ export function observeScope(message, value, binding, { authoritative = false } 
 // name; the bare HTTP status is used only when no agent code was reported.
 export function scopeFailure(error) {
   const code = String(error?.response?.data?.code || error?.code || '')
-  if (/AUTHZ|SCOPE/i.test(code)) return true
+  const reason = String(error?.reason || error?.response?.data?.reason || '')
+  if (/AUTHZ|SCOPE/i.test(code) || code === 'AGENT_WORKBENCH_40303') return true
+  if (['scope_denied', 'input_scope_denied', 'projection_scope_denied', 'snapshot_not_usable', 'source_changed', 'snapshot_expired', 'manifest_expired'].includes(reason)) return true
   if (code.startsWith('AGENT_')) return false
   return [401, 403, 409].includes(error?.status ?? error?.response?.status)
 }

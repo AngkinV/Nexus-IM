@@ -47,7 +47,7 @@
             </button>
           </div>
 
-          <div class="members-grid" v-loading="loadingMembers">
+          <div class="members-grid">
             <div
               v-for="member in displayedMembers"
               :key="member.id"
@@ -102,6 +102,13 @@
             <button class="add-member-btn" @click="handleAddMember">
               <span class="material-symbols-outlined">add</span>
             </button>
+            <div v-if="loadingMembers" class="members-loading-overlay">
+              <ParticleSphereLoader
+                size="sm"
+                :visible="Boolean(loadingMembers)"
+                :active="Boolean(loadingMembers)"
+              />
+            </div>
           </div>
         </div>
 
@@ -206,6 +213,7 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import AddGroupMemberModal from '@/components/chat/AddGroupMemberModal.vue'
 import SearchMessagesModal from '@/components/chat/SearchMessagesModal.vue'
+import ParticleSphereLoader from '@/components/common/ParticleSphereLoader.vue'
 
 const { t } = useI18n()
 const chatStore = useChatStore()
@@ -731,9 +739,23 @@ const closePanel = () => {
 }
 
 .members-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+
+.members-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--el-mask-color, rgba(255, 255, 255, 0.78));
+  color: var(--nx-text-strong, var(--el-text-color-primary));
+  pointer-events: auto;
 }
 
 .member-grid-item {

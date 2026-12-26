@@ -86,6 +86,31 @@ public class LocalDiscoveryAccessService {
         return state.epoch;
     }
 
+    /** Explicit selection uses the same device proof, with the entire POST body signed. */
+    public synchronized String requireAuthorization(Authentication caller, HttpServletRequest request, String body) {
+        if (!"POST".equals(request.getMethod()) || body == null || body.length() > 128) {
+            throw denied(400, "LOCAL_DISCOVERY_INVALID_PRODUCTS");
+        }
+        verify(caller, request, body, true);
+        return state.epoch;
+    }
+
+    public List<String> readObservationProducts(String body) {
+        try {
+            JsonNode value = mapper.readTree(body);
+            // Native emits compact JSON; round-trip equality rejects duplicate keys and trailing material.
+            if (value == null || !value.isObject() || value.size() != 1 || !value.path("products").isArray() ||
+                    !value.toString().equals(body.trim())) throw denied(400, "LOCAL_DISCOVERY_INVALID_PRODUCTS");
+            List<String> products = new ArrayList<>();
+            for (JsonNode product : value.path("products")) {
+                if (!product.isTextual()) throw denied(400, "LOCAL_DISCOVERY_INVALID_PRODUCTS");
+                products.add(product.asText());
+            }
+            return LocalAgentDiscoveryService.normalizeObservationProducts(products);
+        } catch (Denied e) { throw e; }
+        catch (Exception e) { throw denied(400, "LOCAL_DISCOVERY_INVALID_PRODUCTS"); }
+    }
+
     private Proof verify(Authentication caller, HttpServletRequest request, String body, boolean grantRequired) {
         String owner = owner(caller); ensureState();
         String instance = header(request, "X-Nexus-Local-Instance");
