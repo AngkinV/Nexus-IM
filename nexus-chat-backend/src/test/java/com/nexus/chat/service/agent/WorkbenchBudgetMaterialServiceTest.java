@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.nexus.chat.exception.agent.AgentErrorCode;
+import com.nexus.chat.service.agent.AgentProviderService.ResolvedProvider;
 import com.nexus.chat.service.agent.workbench.CanonicalJsonV3;
 import com.nexus.chat.service.agent.workbench.WorkbenchBudgetMaterialService;
 import com.nexus.chat.service.agent.workbench.WorkbenchBudgetMaterialService.BudgetMaterial;
